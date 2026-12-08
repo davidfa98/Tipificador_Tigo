@@ -89,20 +89,40 @@ func (a *app) respondTaken(w http.ResponseWriter, r *http.Request, id int64) {
 // pendiente más antigua. FOR UPDATE SKIP LOCKED evita que dos asesores reciban
 // la misma solicitud y que uno espere al otro: cada uno obtiene la siguiente
 // más antigua disponible.
+//
+// Las solicitudes que el mismo asesor acaba de devolver a la cola se saltan
+// durante un rato, para que al devolver una reciba otra distinta y la devuelta
+// le llegue a otro asesor. Si no queda ninguna otra pendiente, se le asigna
+// igual: la cola nunca se queda con una solicitud sin atender por esta regla.
 func (a *app) takeNext(ctx context.Context, agentID int64) (int64, error) {
+	const tomar = `
+		UPDATE solicitudes_cancelacion s
+		   SET estado_gestion = 'EN_GESTION', prev_estado = 'PENDIENTE', assigned_agent_id = $1::bigint,
+		       assigned_at = now(), last_activity_at = now()
+		  FROM siguiente
+		 WHERE s.id = siguiente.id
+		RETURNING s.id`
+	id, err := a.take(ctx, agentID, "TOMA_AUTOMATICA", solicitud.EstadoPendiente, `
+		WITH siguiente AS (
+			SELECT p.id FROM solicitudes_cancelacion p
+			 WHERE p.estado_gestion = 'PENDIENTE'
+			   AND NOT EXISTS (
+			         SELECT 1 FROM gestion_historial h
+			          WHERE h.solicitud_id = p.id AND h.agent_id = $1::bigint AND h.accion = 'DEVOLUCION'
+			            AND h.created_at > now() - make_interval(secs => $2::int))
+			 ORDER BY p.created_at ASC, p.id ASC
+			 FOR UPDATE OF p SKIP LOCKED
+			 LIMIT 1)`+tomar, agentID, int(a.returnSkip.Seconds()))
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return id, err
+	}
 	return a.take(ctx, agentID, "TOMA_AUTOMATICA", solicitud.EstadoPendiente, `
 		WITH siguiente AS (
 			SELECT id FROM solicitudes_cancelacion
 			 WHERE estado_gestion = 'PENDIENTE'
 			 ORDER BY created_at ASC, id ASC
 			 FOR UPDATE SKIP LOCKED
-			 LIMIT 1)
-		UPDATE solicitudes_cancelacion s
-		   SET estado_gestion = 'EN_GESTION', prev_estado = 'PENDIENTE', assigned_agent_id = $1::bigint,
-		       assigned_at = now(), last_activity_at = now()
-		  FROM siguiente
-		 WHERE s.id = siguiente.id
-		RETURNING s.id`, agentID)
+			 LIMIT 1)`+tomar, agentID)
 }
 
 func (a *app) handleTakeNext(w http.ResponseWriter, r *http.Request) {

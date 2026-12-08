@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Form, Header, Icon, Label, Message, Segment, Table } from 'semantic-ui-react';
+import { Button, Form, Header, Icon, Label, Message, Modal, Segment, Table } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, patch, post } from '../api/client';
 import type { AgentSummary, MineResponse, QueueSnapshot, SolicitudDetail } from '../api/types';
 import { useUser } from '../auth/AuthContext';
@@ -27,6 +27,11 @@ export default function Gestion() {
   const [motivoId, setMotivoId] = useState<number | null>(null);
   const [observacion, setObservacion] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  // Devolver la gestión en curso para quedar libre y tomar otra.
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [returnReason, setReturnReason] = useState('');
+  const [returnError, setReturnError] = useState<string | null>(null);
 
   const actual = mine?.actual ?? null;
   const actualId = actual?.id ?? null;
@@ -123,6 +128,49 @@ export default function Gestion() {
           : `Solicitud #${d.solicitud.id} cerrada como gestionada.`,
     );
 
+  // Una solicitud tomada de la cola vuelve a la cola; una retomada vuelve a
+  // "por retomar" del mismo asesor. Es lo mismo que hace la liberación automática.
+  const esRetomada = useMemo(() => {
+    const tomas = (mine?.historial ?? []).filter((h) => h.estado_nuevo === 'EN_GESTION' && h.estado_anterior !== 'EN_GESTION');
+    const ultima = tomas.reduce<(typeof tomas)[number] | null>((a, b) => (!a || b.created_at > a.created_at ? b : a), null);
+    return ultima?.estado_anterior === 'RETOMAR';
+  }, [mine?.historial]);
+  const returnLen = [...returnReason.trim()].length;
+  const returnOk = returnLen >= OBS_MIN && returnLen <= OBS_MAX;
+
+  const openReturn = () => {
+    setReturnReason('');
+    setReturnError(null);
+    setReturnOpen(true);
+  };
+
+  const devolver = async () => {
+    if (busy || actualId == null || !returnOk) return;
+    setBusy('return');
+    setReturnError(null);
+    try {
+      const r = await post<{ id: number; estado_gestion: string }>(`/api/gestion/${actualId}/devolver`, { observacion: returnReason });
+      setReturnOpen(false);
+      setMine((prev) => (prev ? { ...prev, actual: null, historial: [] } : prev));
+      setNotice({
+        kind: 'positive',
+        text:
+          r.estado_gestion === 'RETOMAR'
+            ? `La solicitud #${r.id} volvió a tus solicitudes por retomar. Ya puedes tomar otra.`
+            : `Devolviste la solicitud #${r.id} a la cola, en su lugar original. Ya puedes tomar otra.`,
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.fields.observacion) setReturnError(e.fields.observacion);
+      else if (e instanceof ApiError && e.status === 409) {
+        setReturnOpen(false);
+        setNotice({ kind: 'warning', text: errorMessage(e) });
+      } else setReturnError(errorMessage(e));
+    } finally {
+      setBusy(null);
+      refreshAll();
+    }
+  };
+
   const resultados = catalogs?.RESULTADO_GESTION ?? [];
   const resultado = resultados.find((r) => r.id === resultadoId) ?? null;
   const obsLen = [...observacion.trim()].length;
@@ -218,9 +266,16 @@ export default function Gestion() {
                     <Button basic size="large" type="button" loading={busy === 'save'} disabled={!!busy || !obsOk} onClick={saveProgress}>
                       Guardar avance
                     </Button>
+                    <Button basic size="large" type="button" className="tt-return-button" disabled={!!busy} onClick={openReturn}>
+                      <Icon name="undo" />
+                      {esRetomada ? 'Dejar por retomar' : 'Devolver a la cola'}
+                    </Button>
                   </div>
                   <p className="tt-hint">
-                    Si pasan {mine?.abandono_minutos ?? 30} minutos sin actividad, la solicitud se libera y vuelve a su lugar en la cola.
+                    {esRetomada
+                      ? 'Si no puedes atenderla ahora, déjala por retomar y toma otra.'
+                      : 'Si no puedes atenderla ahora, devuélvela a la cola para que otro asesor la tome y tú puedas tomar otra.'}{' '}
+                    Si pasan {mine?.abandono_minutos ?? 30} minutos sin actividad, se libera sola.
                   </p>
                 </Form>
                 <Historial items={mine?.historial ?? []} />
@@ -287,7 +342,7 @@ export default function Gestion() {
               <Icon name="play" />
               Toma automática
             </Button>
-            {hasActive && <p className="tt-hint tt-hint-top">Registra el resultado de tu gestión en curso para tomar otra.</p>}
+            {hasActive && <p className="tt-hint tt-hint-top">Registra el resultado de tu gestión en curso, o devuélvela, para tomar otra.</p>}
             {queue && queue.items.length === 0 ? (
               <p className="tt-hint tt-hint-top">No hay solicitudes pendientes.</p>
             ) : (
@@ -349,6 +404,39 @@ export default function Gestion() {
           </Segment>
         </div>
       </div>
+
+      <Modal open={returnOpen} onClose={() => busy !== 'return' && setReturnOpen(false)} size="tiny" closeIcon>
+        <Modal.Header>{esRetomada ? 'Dejar por retomar' : 'Devolver a la cola'}</Modal.Header>
+        <Modal.Content>
+          <p>
+            {esRetomada
+              ? `La solicitud #${actualId ?? ''} vuelve a tus solicitudes por retomar y quedas libre para tomar otra.`
+              : `La solicitud #${actualId ?? ''} vuelve a la cola en su lugar original, disponible para cualquier asesor, y quedas libre para tomar otra.`}
+          </p>
+          <Form id="tt-return-form" error={!!returnError} onSubmit={(e) => { e.preventDefault(); void devolver(); }}>
+            <Form.TextArea
+              id="tt-gestion-motivo-devolucion"
+              required
+              label="¿Por qué la devuelves?"
+              placeholder="Queda en el historial de la solicitud."
+              rows={3}
+              maxLength={OBS_MAX}
+              value={returnReason}
+              onChange={(_, d) => setReturnReason(String(d.value ?? ''))}
+            />
+            <Message error size="small" content={returnError} />
+          </Form>
+        </Modal.Content>
+        <Modal.Actions>
+          <Button basic onClick={() => setReturnOpen(false)} disabled={busy === 'return'}>
+            Cancelar
+          </Button>
+          <Button primary type="submit" form="tt-return-form" loading={busy === 'return'} disabled={!!busy || !returnOk}>
+            <Icon name="undo" />
+            {esRetomada ? 'Dejar por retomar' : 'Devolver a la cola'}
+          </Button>
+        </Modal.Actions>
+      </Modal>
     </div>
   );
 }

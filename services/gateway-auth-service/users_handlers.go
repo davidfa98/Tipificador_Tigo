@@ -71,6 +71,8 @@ func tempPassword() (string, error) {
 	return string(out), nil
 }
 
+const cedulaTaken = "Ya existe un usuario con esa cédula."
+
 func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	roles := auth.CreatableRoles(c.Role)
@@ -153,9 +155,10 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	errs := map[string]string{}
+	// El usuario de ingreso es la cédula del empleado.
 	username := governance.NormalizeUsername(in.Username)
-	if !governance.ValidUsername(username) {
-		errs["username"] = "Usa 3 a 40 caracteres: letras minúsculas, números, punto, guion o guion bajo."
+	if !governance.ValidCedula(username) {
+		errs["username"] = governance.CedulaRuleMessage
 	}
 	fullName := governance.NormalizeLabel(in.FullName)
 	if n := len([]rune(fullName)); n < 3 || n > 80 {
@@ -189,7 +192,7 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		VALUES ($1, $2, $3, $4, $5::bigint, TRUE, $6::bigint) RETURNING id`,
 		username, string(hash), fullName, in.Role, tienda, c.UserID).Scan(&id)
 	if _, dup := db.IsUniqueViolation(err); dup {
-		httpx.FieldErrors(w, map[string]string{"username": "Ese nombre de usuario ya existe."})
+		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
 		return
 	}
 	if err != nil {
@@ -237,6 +240,7 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
+		Username *string `json:"username"`
 		FullName *string `json:"full_name"`
 		IsActive *bool   `json:"is_active"`
 		TiendaID *int64  `json:"tienda_id"`
@@ -245,6 +249,15 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	errs := map[string]string{}
+	// Corregir la cédula (usuario de ingreso). Sirve también para pasar a
+	// cédula a un usuario creado antes con letras.
+	username := target.Username
+	if in.Username != nil {
+		username = governance.NormalizeUsername(*in.Username)
+		if username != target.Username && !governance.ValidCedula(username) {
+			errs["username"] = governance.CedulaRuleMessage
+		}
+	}
 	fullName := target.FullName
 	if in.FullName != nil {
 		fullName = governance.NormalizeLabel(*in.FullName)
@@ -275,10 +288,15 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	// Al desactivar se revocan las sesiones abiertas del usuario.
 	_, err := a.pool.Exec(r.Context(), `
 		WITH upd AS (
-			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint WHERE id = $1::bigint)
+			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint, username = $5
+			 WHERE id = $1::bigint)
 		UPDATE user_sessions SET revoked_at = now()
 		 WHERE user_id = $1::bigint AND revoked_at IS NULL AND NOT $3::boolean`,
-		target.ID, fullName, isActive, tienda)
+		target.ID, fullName, isActive, tienda, username)
+	if _, dup := db.IsUniqueViolation(err); dup {
+		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return

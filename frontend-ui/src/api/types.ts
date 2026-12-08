@@ -17,6 +17,8 @@ export interface Profile {
   tienda: string | null;
   regional_id: number | null;
   must_change_password: boolean;
+  /** Usuario creado antes del ingreso con cédula: debe registrarla una vez. */
+  must_set_cedula: boolean;
   creatable_roles: Role[];
 }
 

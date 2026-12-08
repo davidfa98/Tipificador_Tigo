@@ -65,6 +65,12 @@ func IsUniqueViolation(err error) (string, bool) {
 	return "", false
 }
 
+// IsCheckViolation indica si el error es una violación de una restricción CHECK.
+func IsCheckViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23514"
+}
+
 // InTx ejecuta fn dentro de una transacción.
 func InTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)

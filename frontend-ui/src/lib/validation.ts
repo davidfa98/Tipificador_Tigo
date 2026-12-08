@@ -44,10 +44,19 @@ export function validPhone(s: string, digits = 10): boolean {
   return new RegExp(`^[0-9]{${digits}}$`).test(s);
 }
 
+/** Cédula con la que se ingresa: solo dígitos, sin puntos ni espacios. */
+export function normalizeCedula(s: string): string {
+  return s.replace(/\D/g, '').slice(0, 12);
+}
+
+export function validCedula(s: string): boolean {
+  return /^[0-9]{5,12}$/.test(s);
+}
+
 export function passwordProblem(password: string, username: string): string {
   if ([...password].length < 8) return 'La contraseña debe tener al menos 8 caracteres.';
   if (new TextEncoder().encode(password).length > 72) return 'La contraseña no puede superar 72 caracteres.';
   if (!/\p{L}/u.test(password) || !/\p{Nd}/u.test(password)) return 'La contraseña debe incluir letras y números.';
-  if (password.toLowerCase() === username.toLowerCase()) return 'La contraseña no puede ser igual al usuario.';
+  if (password.toLowerCase() === username.toLowerCase()) return 'La contraseña no puede ser igual a tu cédula.';
   return '';
 }
