@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Grid, Header, Icon, Message, Segment, Statistic, Table } from 'semantic-ui-react';
+import { Button, Header, Icon, Message, Segment, Table } from 'semantic-ui-react';
 import { errorMessage, get } from '../api/client';
 import type { Dashboard } from '../api/types';
 import { useUser } from '../auth/AuthContext';
+import PageHeader from '../components/PageHeader';
+import { StatTile, StatTiles } from '../components/StatTile';
 import { ago, formatDateTime, formatDuration } from '../lib/format';
 import { usePolling } from '../lib/useCatalogs';
 
@@ -50,7 +52,7 @@ export default function Informes() {
           <Header.Subheader>Asesores Call Center · {rangeLabel}</Header.Subheader>
         </Header.Content>
       </Header>
-      <Table compact basic="very" unstackable>
+      <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
         <Table.Header>
           <Table.Row>
             <Table.HeaderCell>Agente</Table.HeaderCell>
@@ -65,21 +67,21 @@ export default function Informes() {
         <Table.Body>
           {data?.agentes.length === 0 && (
             <Table.Row>
-              <Table.Cell colSpan={7} className="tt-hint">No hay asesores Call Center activos.</Table.Cell>
+              <Table.Cell colSpan={7} className="tt-hint tt-rt-title">No hay asesores Call Center activos.</Table.Cell>
             </Table.Row>
           )}
           {data?.agentes.map((a) => (
             <Table.Row key={a.agent_id}>
-              <Table.Cell>
+              <Table.Cell className="tt-rt-title">
                 {a.full_name}
                 {!a.is_active && <span className="tt-sub"> (inactivo)</span>}
               </Table.Cell>
-              <Table.Cell textAlign="right">{a.tomadas}</Table.Cell>
-              <Table.Cell textAlign="right"><strong>{a.cerradas}</strong></Table.Cell>
-              <Table.Cell textAlign="right">{a.seguimientos}</Table.Cell>
-              <Table.Cell textAlign="right">{a.en_gestion}</Table.Cell>
-              <Table.Cell textAlign="right">{a.por_retomar}</Table.Cell>
-              <Table.Cell textAlign="right">{formatDuration(a.promedio_gestion_segundos)}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Tomadas">{a.tomadas}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Cerradas"><strong>{a.cerradas}</strong></Table.Cell>
+              <Table.Cell textAlign="right" data-label="Seguimientos">{a.seguimientos}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="En gestión">{a.en_gestion}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Por retomar">{a.por_retomar}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Tiempo promedio">{formatDuration(a.promedio_gestion_segundos)}</Table.Cell>
             </Table.Row>
           ))}
         </Table.Body>
@@ -96,7 +98,7 @@ export default function Informes() {
           <Header.Subheader>Registradas y gestionadas · {rangeLabel}</Header.Subheader>
         </Header.Content>
       </Header>
-      <Table compact basic="very" unstackable>
+      <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
         <Table.Header>
           <Table.Row>
             <Table.HeaderCell>Tienda</Table.HeaderCell>
@@ -110,15 +112,15 @@ export default function Informes() {
         <Table.Body>
           {data?.tiendas.map((t) => (
             <Table.Row key={t.tienda_id}>
-              <Table.Cell>
+              <Table.Cell className="tt-rt-title">
                 {t.tienda}
                 <span className="tt-sub"> {t.regional ? `· ${t.regional}` : ''}</span>
               </Table.Cell>
-              <Table.Cell textAlign="right"><strong>{t.creadas}</strong></Table.Cell>
-              <Table.Cell textAlign="right">{t.gestionadas}</Table.Cell>
-              <Table.Cell textAlign="right">{t.pendientes}</Table.Cell>
-              <Table.Cell textAlign="right">{t.en_gestion}</Table.Cell>
-              <Table.Cell textAlign="right">{t.por_retomar}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Registradas"><strong>{t.creadas}</strong></Table.Cell>
+              <Table.Cell textAlign="right" data-label="Gestionadas">{t.gestionadas}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="En cola">{t.pendientes}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="En gestión">{t.en_gestion}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Por retomar">{t.por_retomar}</Table.Cell>
             </Table.Row>
           ))}
         </Table.Body>
@@ -135,7 +137,7 @@ export default function Informes() {
           <Header.Subheader>{rangeLabel}</Header.Subheader>
         </Header.Content>
       </Header>
-      <Table compact basic="very" unstackable>
+      <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
         <Table.Header>
           <Table.Row>
             <Table.HeaderCell>Asesor</Table.HeaderCell>
@@ -147,15 +149,15 @@ export default function Informes() {
         <Table.Body>
           {data?.asesores_tienda.length === 0 && (
             <Table.Row>
-              <Table.Cell colSpan={4} className="tt-hint">No hay asesores de tienda activos.</Table.Cell>
+              <Table.Cell colSpan={4} className="tt-hint tt-rt-title">No hay asesores de tienda activos.</Table.Cell>
             </Table.Row>
           )}
           {data?.asesores_tienda.map((a) => (
             <Table.Row key={a.user_id}>
-              <Table.Cell>{a.full_name}</Table.Cell>
-              <Table.Cell>{a.tienda ?? '—'}</Table.Cell>
-              <Table.Cell textAlign="right"><strong>{a.creadas}</strong></Table.Cell>
-              <Table.Cell textAlign="right">{a.gestionadas}</Table.Cell>
+              <Table.Cell className="tt-rt-title">{a.full_name}</Table.Cell>
+              <Table.Cell data-label="Tienda">{a.tienda ?? '—'}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Registradas"><strong>{a.creadas}</strong></Table.Cell>
+              <Table.Cell textAlign="right" data-label="Ya gestionadas">{a.gestionadas}</Table.Cell>
             </Table.Row>
           ))}
         </Table.Body>
@@ -195,70 +197,56 @@ export default function Informes() {
 
   return (
     <div className="tt-page">
-      <div className="tt-page-head">
-        <Header as="h2" className="tt-page-title">
-          Informes de supervisión
-          <Header.Subheader>
+      <PageHeader
+        icon="chart bar outline"
+        title="Informes de supervisión"
+        subtitle={
+          <>
             {data ? `Actualizado ${formatDateTime(data.generado_en)}` : 'Cargando…'}
             {data?.tienda_scope_id != null && user.tienda ? ` · Solo tienda ${user.tienda}` : ''}
-          </Header.Subheader>
-        </Header>
-        <div className="tt-page-tools">
-          <Button.Group size="small">
-            {RANGES.map((r) => (
-              <Button key={r.value} primary={range === r.value} basic={range !== r.value} onClick={() => setRange(r.value)}>
-                {r.label}
-              </Button>
-            ))}
-          </Button.Group>
-          <Button size="small" basic icon="refresh" aria-label="Actualizar" loading={loading} onClick={load} />
+          </>
+        }
+      >
+        <div className="tt-segmented" role="group" aria-label="Periodo">
+          {RANGES.map((r) => (
+            <button
+              key={r.value}
+              type="button"
+              className={`tt-segmented-item${range === r.value ? ' active' : ''}`}
+              aria-pressed={range === r.value}
+              onClick={() => setRange(r.value)}
+            >
+              {r.label}
+            </button>
+          ))}
         </div>
-      </div>
+        <Button className="tt-hero-button" icon="refresh" aria-label="Actualizar" loading={loading} onClick={load} />
+      </PageHeader>
 
       {error && <Message negative content={error} />}
 
-      <Segment className="tt-stats" loading={loading && !data}>
-        <Header as="h4" className="tt-section">Estado actual de la cola</Header>
-        <Statistic.Group widths={4} size="small">
-          <Statistic className="tt-stat-pending">
-            <Statistic.Value>{g?.pendientes ?? '—'}</Statistic.Value>
-            <Statistic.Label>En cola</Statistic.Label>
-          </Statistic>
-          <Statistic className="tt-stat-info">
-            <Statistic.Value>{g?.en_gestion ?? '—'}</Statistic.Value>
-            <Statistic.Label>En gestión</Statistic.Label>
-          </Statistic>
-          <Statistic className="tt-stat-pending">
-            <Statistic.Value>{g?.por_retomar ?? '—'}</Statistic.Value>
-            <Statistic.Label>Por retomar</Statistic.Label>
-          </Statistic>
-          <Statistic>
-            <Statistic.Value className="tt-stat-text">{g?.pendiente_mas_antigua ? ago(g.pendiente_mas_antigua).replace('hace ', '') : '—'}</Statistic.Value>
-            <Statistic.Label>Espera de la más antigua</Statistic.Label>
-          </Statistic>
-        </Statistic.Group>
-        <Header as="h4" className="tt-section">Actividad · {rangeLabel}</Header>
-        <Statistic.Group widths={3} size="small">
-          <Statistic>
-            <Statistic.Value>{g?.creadas_en_rango ?? '—'}</Statistic.Value>
-            <Statistic.Label>Solicitudes registradas</Statistic.Label>
-          </Statistic>
-          <Statistic className="tt-stat-done">
-            <Statistic.Value>{g?.gestionadas_en_rango ?? '—'}</Statistic.Value>
-            <Statistic.Label>Gestionadas (cerradas)</Statistic.Label>
-          </Statistic>
-          <Statistic>
-            <Statistic.Value className="tt-stat-text">{formatDuration(g?.promedio_cierre_segundos)}</Statistic.Value>
-            <Statistic.Label>Tiempo promedio hasta el cierre</Statistic.Label>
-          </Statistic>
-        </Statistic.Group>
-      </Segment>
+      <StatTiles title="Estado actual de la cola">
+        <StatTile tone="amber" icon="clock outline" label="En cola" value={g?.pendientes ?? '—'} />
+        <StatTile tone="cyan" icon="headphones" label="En gestión" value={g?.en_gestion ?? '—'} />
+        <StatTile tone="amber" icon="redo" label="Por retomar" value={g?.por_retomar ?? '—'} />
+        <StatTile
+          icon="hourglass half"
+          label="Espera de la más antigua"
+          text
+          value={g?.pendiente_mas_antigua ? ago(g.pendiente_mas_antigua).replace('hace ', '') : '—'}
+        />
+      </StatTiles>
+      <StatTiles title={`Actividad · ${rangeLabel}`}>
+        <StatTile tone="blue" icon="edit outline" label="Solicitudes registradas" value={g?.creadas_en_rango ?? '—'} />
+        <StatTile tone="green" icon="check" label="Gestionadas (cerradas)" value={g?.gestionadas_en_rango ?? '—'} />
+        <StatTile icon="stopwatch" label="Tiempo promedio hasta el cierre" text value={formatDuration(g?.promedio_cierre_segundos)} />
+      </StatTiles>
 
       {data && (
-        <Grid stackable>
-          <Grid.Column width={10}>{storeFirst ? [tiendas, asesoresTienda, agentes] : [agentes, tiendas, asesoresTienda]}</Grid.Column>
-          <Grid.Column width={6}>{resultados}</Grid.Column>
-        </Grid>
+        <div className="tt-cols">
+          <div className="tt-col">{storeFirst ? [tiendas, asesoresTienda, agentes] : [agentes, tiendas, asesoresTienda]}</div>
+          <div className="tt-col">{resultados}</div>
+        </div>
       )}
     </div>
   );

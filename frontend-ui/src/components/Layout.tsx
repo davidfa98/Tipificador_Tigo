@@ -32,6 +32,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const user = useUser();
   const { logout } = useAuth();
   const navigate = useNavigate();
+  const nav = NAV.filter((n) => n.roles.includes(user.role));
 
   return (
     <div className="tt-app">
@@ -41,7 +42,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             <Logo height={30} inverted />
             <span className="tt-brand-name">{APP_NAME}</span>
           </Menu.Item>
-          {NAV.filter((n) => n.roles.includes(user.role)).map((n) => (
+          {nav.map((n) => (
             <Menu.Item key={n.to} as={NavLink} to={n.to} className="tt-nav-item">
               <Icon name={n.icon} />
               {n.label}
@@ -51,18 +52,22 @@ export default function Layout({ children }: { children: ReactNode }) {
             <Dropdown
               item
               className="tt-user-menu"
+              aria-label="Menú de usuario"
               trigger={
-                <span>
-                  <Icon name="user circle" />
-                  <span className="tt-user-name">{user.full_name}</span>
-                  <span className="tt-user-role">{ROLE_LABEL[user.role]}{user.tienda ? ` · ${user.tienda}` : ''}</span>
+                <span className="tt-user-trigger">
+                  <span className="tt-user-avatar" aria-hidden="true">{initials(user.full_name)}</span>
+                  <span className="tt-user-text">
+                    <span className="tt-user-name">{user.full_name}</span>
+                    <span className="tt-user-role">{ROLE_LABEL[user.role]}{user.tienda ? ` · ${user.tienda}` : ''}</span>
+                  </span>
                 </span>
               }
             >
               <Dropdown.Menu>
-                <Dropdown.Header content={`Usuario: ${user.username}`} />
-                <Dropdown.Item icon="key" text="Cambiar contraseña" onClick={() => navigate('/cambiar-clave')} />
+                <Dropdown.Header content={user.full_name} />
+                <Dropdown.Header className="tt-user-menu-role" content={`${ROLE_LABEL[user.role]}${user.tienda ? ` · ${user.tienda}` : ''} · ${user.username}`} />
                 <Dropdown.Divider />
+                <Dropdown.Item icon="key" text="Cambiar contraseña" onClick={() => navigate('/cambiar-clave')} />
                 <Dropdown.Item icon="sign-out" text="Cerrar sesión" onClick={() => void logout()} />
               </Dropdown.Menu>
             </Dropdown>
@@ -70,6 +75,22 @@ export default function Layout({ children }: { children: ReactNode }) {
         </Container>
       </Menu>
       <main className="tt-main">{children}</main>
+      {/* En celular la navegación va abajo, al alcance del pulgar. */}
+      <nav className="tt-bottomnav" aria-label="Módulos">
+        {nav.map((n) => (
+          <NavLink key={n.to} to={n.to} className="tt-bottomnav-item">
+            <Icon name={n.icon} />
+            <span>{n.label}</span>
+          </NavLink>
+        ))}
+      </nav>
     </div>
   );
+}
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const first = parts[0]?.[0] ?? '';
+  const last = parts.length > 1 ? parts[parts.length - 1][0] : '';
+  return (first + last).toUpperCase() || '?';
 }

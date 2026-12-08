@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button, Checkbox, Form, Header, Icon, Menu, Message, Modal, Segment, Table } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, patch, post } from '../api/client';
 import type { CatalogItem, CatalogType } from '../api/types';
+import PageHeader from '../components/PageHeader';
 import { collapseSpaces } from '../lib/validation';
 
 const TYPES: { type: CatalogType; label: string; help: string }[] = [
@@ -187,13 +188,14 @@ export default function Catalogos() {
 
   return (
     <div className="tt-page">
-      <Header as="h2" className="tt-page-title">
-        Catálogos
-        <Header.Subheader>Los cambios se guardan en la base de datos y aplican de inmediato, sin tocar código.</Header.Subheader>
-      </Header>
+      <PageHeader
+        icon="list alternate outline"
+        title="Catálogos"
+        subtitle="Los cambios se guardan en la base de datos y aplican de inmediato, sin tocar código."
+      />
 
       <div className="tt-catalogs">
-        <Menu vertical className="tt-catalog-menu">
+        <Menu vertical className="tt-catalog-menu" aria-label="Tipo de catálogo">
           {TYPES.map((t) => (
             <Menu.Item key={t.type} active={t.type === type} onClick={() => setType(t.type)}>
               {t.label}
@@ -234,7 +236,7 @@ export default function Catalogos() {
           </Segment>
 
           <Segment className="tt-card" loading={!items}>
-            <Table compact basic="very">
+            <Table compact basic="very" unstackable className="tt-rtable">
               <Table.Header>
                 <Table.Row>
                   <Table.HeaderCell>Nombre</Table.HeaderCell>
@@ -248,13 +250,13 @@ export default function Catalogos() {
               <Table.Body>
                 {items?.map((it) => (
                   <Table.Row key={it.id} className={it.is_active ? '' : 'tt-row-inactive'}>
-                    <Table.Cell>{it.label}</Table.Cell>
-                    <Table.Cell>
+                    <Table.Cell className="tt-rt-title">{it.label}</Table.Cell>
+                    <Table.Cell data-label="Código">
                       <code>{it.code}</code>
                     </Table.Cell>
-                    {extraHeader && <Table.Cell>{extraCell(it)}</Table.Cell>}
-                    <Table.Cell textAlign="right">{it.sort_order}</Table.Cell>
-                    <Table.Cell>
+                    {extraHeader && <Table.Cell data-label={extraHeader}>{extraCell(it)}</Table.Cell>}
+                    <Table.Cell textAlign="right" data-label="Orden">{it.sort_order}</Table.Cell>
+                    <Table.Cell data-label="Activo">
                       <Checkbox
                         toggle
                         checked={it.is_active}
@@ -263,7 +265,7 @@ export default function Catalogos() {
                         onChange={() => void toggle(it)}
                       />
                     </Table.Cell>
-                    <Table.Cell collapsing textAlign="right">
+                    <Table.Cell collapsing textAlign="right" className="tt-rt-actions">
                       <Button size="tiny" basic onClick={() => startEdit(it)}>
                         Editar
                       </Button>

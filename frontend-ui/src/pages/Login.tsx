@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { Button, Form, Message, Segment } from 'semantic-ui-react';
+import { Button, Form, Message } from 'semantic-ui-react';
 import { errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { APP_NAME } from '../branding';
-import Logo from '../components/Logo';
+import AuthShell from '../components/AuthShell';
 
 export default function Login() {
   const { login, notice } = useAuth();
@@ -27,48 +26,40 @@ export default function Login() {
   };
 
   return (
-    <div className="tt-login">
-      <div className="tt-login-box">
-        <div className="tt-login-logo">
-          <Logo height={72} />
-        </div>
-        <h1 className="tt-login-title">{APP_NAME}</h1>
-        <p className="tt-login-subtitle">Plataforma operativa interna</p>
-        <Segment className="tt-login-card">
-          {notice && !error && <Message warning size="small" content={notice} />}
-          <Form onSubmit={submit} error={!!error}>
-            <Form.Input
-              id="tt-login-usuario"
-              label="Usuario"
-              icon="user"
-              iconPosition="left"
-              placeholder="nombre.apellido"
-              autoComplete="username"
-              autoCapitalize="none"
-              autoFocus
-              value={username}
-              onChange={(_, d) => setUsername(d.value)}
-            />
-            <Form.Input
-              id="tt-login-contrasena"
-              label="Contraseña"
-              icon="lock"
-              iconPosition="left"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(_, d) => setPassword(d.value)}
-            />
-            <Message error size="small" content={error} />
-            <Button primary fluid size="large" type="submit" loading={loading} disabled={loading || !username.trim() || !password}>
-              Ingresar
-            </Button>
-          </Form>
-        </Segment>
-        <p className="tt-login-foot">
-          Uso exclusivo de personal autorizado. La actividad queda registrada.
-        </p>
-      </div>
-    </div>
+    <AuthShell
+      title="Ingresar"
+      subtitle="Usa el usuario y la contraseña que te entregó tu supervisor."
+      foot="Uso exclusivo de personal autorizado. La actividad queda registrada."
+    >
+      {notice && !error && <Message warning size="small" content={notice} />}
+      <Form onSubmit={submit} error={!!error}>
+        <Form.Input
+          id="tt-login-usuario"
+          label="Usuario"
+          icon="user"
+          iconPosition="left"
+          placeholder="nombre.apellido"
+          autoComplete="username"
+          autoCapitalize="none"
+          autoFocus
+          value={username}
+          onChange={(_, d) => setUsername(d.value)}
+        />
+        <Form.Input
+          id="tt-login-contrasena"
+          label="Contraseña"
+          icon="lock"
+          iconPosition="left"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(_, d) => setPassword(d.value)}
+        />
+        <Message error size="small" content={error} />
+        <Button primary fluid size="large" type="submit" loading={loading} disabled={loading || !username.trim() || !password}>
+          Ingresar
+        </Button>
+      </Form>
+    </AuthShell>
   );
 }

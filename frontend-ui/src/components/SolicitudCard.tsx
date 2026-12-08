@@ -1,4 +1,4 @@
-import { Feed, Grid, Header, Icon, Segment } from 'semantic-ui-react';
+import { Feed, Header, Icon } from 'semantic-ui-react';
 import type { HistoryEntry, Solicitud } from '../api/types';
 import { ACCION_LABEL, ESTADO_LABEL, ago, formatDateTime } from '../lib/format';
 import EstadoLabel from './EstadoLabel';
@@ -6,72 +6,61 @@ import EstadoLabel from './EstadoLabel';
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="tt-field">
-      <div className="tt-field-label">{label}</div>
-      <div className="tt-field-value">{children}</div>
+      <dt className="tt-field-label">{label}</dt>
+      <dd className="tt-field-value">{children}</dd>
     </div>
+  );
+}
+
+/** Teléfono grande y tocable: en celular abre la llamada directamente. */
+function CallLink({ label, phone }: { label: string; phone: string }) {
+  return (
+    <a className="tt-call" href={`tel:${phone}`}>
+      <span className="tt-call-icon" aria-hidden="true">
+        <Icon name="phone" />
+      </span>
+      <span className="tt-call-text">
+        <span className="tt-call-label">{label}</span>
+        <span className="tt-call-number">{phone}</span>
+      </span>
+    </a>
   );
 }
 
 /** Datos clave del cliente y estado actual de la gestión (solo lectura). */
 export function SolicitudData({ s }: { s: Solicitud }) {
   return (
-    <div>
+    <div className="tt-solicitud">
       <div className="tt-solicitud-head">
-        <Header as="h3" className="tt-solicitud-title">
-          {s.nombre_cliente}
-          <Header.Subheader>
+        <div>
+          <h3 className="tt-solicitud-title">{s.nombre_cliente}</h3>
+          <p className="tt-solicitud-meta">
             Solicitud #{s.id} · registrada {ago(s.created_at)} ({formatDateTime(s.created_at)}) por {s.created_by}
-          </Header.Subheader>
-        </Header>
+          </p>
+        </div>
         <EstadoLabel estado={s.estado_gestion} size="medium" />
       </div>
-      <Grid columns={4} stackable doubling className="tt-data-grid">
-        <Grid.Column>
-          <Field label={s.tipo_documento}>{s.numero_documento}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Contacto 1">
-            <a href={`tel:${s.numero_contacto_1}`}>{s.numero_contacto_1}</a>
-          </Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Contacto 2">
-            {s.numero_contacto_2 ? <a href={`tel:${s.numero_contacto_2}`}>{s.numero_contacto_2}</a> : '—'}
-          </Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Número del QR">{s.numero_qr}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Operación">{s.operacion}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Producto">{s.producto}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Regional">{s.regional}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Tienda">{s.tienda}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Asesor de gestión">{s.assigned_agent ?? 'Sin asignar'}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Resultado">{s.resultado ?? '—'}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Motivo">{s.motivo ?? '—'}</Field>
-        </Grid.Column>
-        <Grid.Column>
-          <Field label="Fecha de cierre">{formatDateTime(s.managed_at)}</Field>
-        </Grid.Column>
-      </Grid>
+      <div className="tt-contactos">
+        <CallLink label="Contacto 1" phone={s.numero_contacto_1} />
+        {s.numero_contacto_2 && <CallLink label="Contacto 2" phone={s.numero_contacto_2} />}
+      </div>
+      <dl className="tt-datos">
+        <Field label={s.tipo_documento}>{s.numero_documento}</Field>
+        <Field label="Número del QR">{s.numero_qr}</Field>
+        <Field label="Operación">{s.operacion}</Field>
+        <Field label="Producto">{s.producto}</Field>
+        <Field label="Regional">{s.regional}</Field>
+        <Field label="Tienda">{s.tienda}</Field>
+        <Field label="Asesor de gestión">{s.assigned_agent ?? 'Sin asignar'}</Field>
+        <Field label="Resultado">{s.resultado ?? '—'}</Field>
+        <Field label="Motivo">{s.motivo ?? '—'}</Field>
+        <Field label="Fecha de cierre">{formatDateTime(s.managed_at)}</Field>
+      </dl>
       {s.observaciones_gestion && (
-        <Segment className="tt-observacion">
+        <div className="tt-observacion">
           <div className="tt-field-label">Última observación</div>
           {s.observaciones_gestion}
-        </Segment>
+        </div>
       )}
     </div>
   );

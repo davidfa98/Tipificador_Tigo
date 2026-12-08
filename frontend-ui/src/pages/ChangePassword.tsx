@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Form, Header, Message, Segment } from 'semantic-ui-react';
+import { Button, Form, Message, Segment } from 'semantic-ui-react';
 import { ApiError, errorMessage, post } from '../api/client';
 import type { Session } from '../api/types';
 import { useAuth, useUser } from '../auth/AuthContext';
-import Logo from '../components/Logo';
+import AuthShell from '../components/AuthShell';
+import PageHeader from '../components/PageHeader';
 import { homeFor } from '../lib/format';
 import { passwordProblem } from '../lib/validation';
 
@@ -95,26 +96,18 @@ export default function ChangePassword({ forced }: { forced?: boolean }) {
 
   if (forced) {
     return (
-      <div className="tt-login">
-        <div className="tt-login-box">
-          <div className="tt-login-logo">
-            <Logo height={56} />
-          </div>
-          <h1 className="tt-login-title">Crea tu contraseña</h1>
-          <p className="tt-login-subtitle">
-            Hola, {user.full_name}. Por seguridad debes cambiar la contraseña temporal antes de continuar.
-          </p>
-          <Segment className="tt-login-card">{form}</Segment>
-        </div>
-      </div>
+      <AuthShell
+        title="Crea tu contraseña"
+        subtitle={`Hola, ${user.full_name}. Por seguridad debes cambiar la contraseña temporal antes de continuar.`}
+      >
+        {form}
+      </AuthShell>
     );
   }
   return (
     <div className="tt-page tt-page-narrow">
-      <Header as="h2" className="tt-page-title">
-        Cambiar contraseña
-      </Header>
-      <Segment>{form}</Segment>
+      <PageHeader icon="key" title="Cambiar contraseña" />
+      <Segment className="tt-card">{form}</Segment>
     </div>
   );
 }
