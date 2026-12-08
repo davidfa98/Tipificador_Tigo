@@ -18,11 +18,11 @@ envs:
   - key: DATABASE_URL
     scope: RUN_TIME
     type: SECRET
-    value: REEMPLAZAR_EN_DIGITALOCEAN
+    value: "REEMPLAZAR_EN_DIGITALOCEAN"
   - key: JWT_SECRET
     scope: RUN_TIME
     type: SECRET
-    value: REEMPLAZAR_EN_DIGITALOCEAN
+    value: "REEMPLAZAR_EN_DIGITALOCEAN"
   - key: DB_MAX_CONNS
     scope: RUN_TIME
     value: "5"
@@ -72,7 +72,7 @@ services:
       - key: BOOTSTRAP_ADMIN_PASSWORD
         scope: RUN_TIME
         type: SECRET
-        value: REEMPLAZAR_EN_DIGITALOCEAN
+        value: "REEMPLAZAR_EN_DIGITALOCEAN"
       - key: CATALOG_SERVICE_URL
         scope: RUN_TIME
         value: http://catalog-form-service:8082
