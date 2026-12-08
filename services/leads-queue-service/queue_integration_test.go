@@ -41,7 +41,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 	}
 	t.Cleanup(pool.Close)
 	return &app{
-		pool: pool, loc: time.UTC, abandonAfter: 30 * time.Minute,
+		pool: pool, loc: time.UTC, abandonAfter: 30 * time.Minute, returnSkip: 30 * time.Minute,
 		summaryCache: httpx.NewTTLCache[[]agentSummary](time.Second),
 		queueCache:   httpx.NewTTLCache[queueSnapshot](time.Second), queueMaxItems: 50,
 	}, ctx
@@ -190,5 +190,82 @@ func TestReleaseAbandonedReturnsToQueue(t *testing.T) {
 	}
 	if _, err := a.takeNext(ctx, f.agents[0]); !isOneActiveViolation(err) && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("error inesperado: %v", err)
+	}
+}
+
+// Devolver una gestión la deja de inmediato en la cola, en su lugar original y
+// sin asesor. Quien la devolvió recibe otra en la toma automática y la devuelta
+// le llega a otro asesor.
+func TestReturnToQueue(t *testing.T) {
+	a, ctx := testApp(t)
+	if err := ensureHistorialActions(ctx, a.pool); err != nil {
+		t.Fatal(err)
+	}
+	f := seed(t, a, ctx, 2, 2)
+
+	first, err := a.takeNext(ctx, f.agents[0])
+	if err != nil || first != f.leads[0] {
+		t.Fatalf("toma inicial: id=%d err=%v", first, err)
+	}
+	// Otro asesor no puede devolver una gestión ajena.
+	if _, err := a.returnToQueue(ctx, f.agents[1], first, "no es mía"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("se esperaba rechazo por gestión ajena, se obtuvo: %v", err)
+	}
+	destino, err := a.returnToQueue(ctx, f.agents[0], first, "El cliente pide que lo llame otro asesor")
+	if err != nil || destino != "PENDIENTE" {
+		t.Fatalf("devolución: destino=%s err=%v", destino, err)
+	}
+	var estado string
+	var agent *int64
+	if err := a.pool.QueryRow(ctx, `SELECT estado_gestion, assigned_agent_id FROM solicitudes_cancelacion WHERE id = $1::bigint`, first).Scan(&estado, &agent); err != nil {
+		t.Fatal(err)
+	}
+	if estado != "PENDIENTE" || agent != nil {
+		t.Fatalf("debía volver a PENDIENTE sin asesor: estado=%s agente=%v", estado, agent)
+	}
+	var devoluciones int
+	if err := a.pool.QueryRow(ctx, `SELECT count(*) FROM gestion_historial WHERE solicitud_id = $1::bigint AND accion = 'DEVOLUCION' AND agent_id = $2::bigint AND observacion <> ''`, first, f.agents[0]).Scan(&devoluciones); err != nil || devoluciones != 1 {
+		t.Fatalf("falta el registro de la devolución: n=%d err=%v", devoluciones, err)
+	}
+	// Ya no está en gestión: no se puede devolver dos veces.
+	if _, err := a.returnToQueue(ctx, f.agents[0], first, "otra vez"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("se esperaba rechazo por no estar en gestión, se obtuvo: %v", err)
+	}
+	// Quien la devolvió queda libre y recibe la siguiente, no la misma.
+	next, err := a.takeNext(ctx, f.agents[0])
+	if err != nil || next != f.leads[1] {
+		t.Fatalf("debía recibir otra solicitud: id=%d (devuelta %d) err=%v", next, first, err)
+	}
+	// La devuelta conservó su lugar: a otro asesor le sale de primera.
+	other, err := a.takeNext(ctx, f.agents[1])
+	if err != nil || other != first {
+		t.Fatalf("la devuelta debía salirle primero a otro asesor: id=%d err=%v", other, err)
+	}
+}
+
+// Una solicitud retomada que se devuelve vuelve a RETOMAR con el mismo asesor.
+func TestReturnRetomadaKeepsAgent(t *testing.T) {
+	a, ctx := testApp(t)
+	if err := ensureHistorialActions(ctx, a.pool); err != nil {
+		t.Fatal(err)
+	}
+	f := seed(t, a, ctx, 1, 1)
+	if _, err := a.pool.Exec(ctx, `
+		UPDATE solicitudes_cancelacion
+		   SET estado_gestion = 'EN_GESTION', prev_estado = 'RETOMAR', assigned_agent_id = $2::bigint,
+		       assigned_at = now(), last_activity_at = now()
+		 WHERE id = $1::bigint`, f.leads[0], f.agents[0]); err != nil {
+		t.Fatal(err)
+	}
+	destino, err := a.returnToQueue(ctx, f.agents[0], f.leads[0], "La dejo para más tarde")
+	if err != nil || destino != "RETOMAR" {
+		t.Fatalf("devolución de retomada: destino=%s err=%v", destino, err)
+	}
+	var agent *int64
+	if err := a.pool.QueryRow(ctx, `SELECT assigned_agent_id FROM solicitudes_cancelacion WHERE id = $1::bigint`, f.leads[0]).Scan(&agent); err != nil {
+		t.Fatal(err)
+	}
+	if agent == nil || *agent != f.agents[0] {
+		t.Fatalf("debía seguir a nombre del mismo asesor: %v", agent)
 	}
 }

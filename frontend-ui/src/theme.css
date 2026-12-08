@@ -1245,6 +1245,11 @@ code {
 .tt-login-card .ui.button {
   margin-bottom: 8px;
 }
+.tt-login-alt {
+  margin: 14px 0 0;
+  text-align: center;
+  font-size: 0.92rem;
+}
 .tt-login-foot {
   color: var(--tt-muted);
   font-size: 0.86rem;
@@ -1336,11 +1341,13 @@ code {
   }
   .ui.table.tt-rtable > tbody > tr > td.tt-rt-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     padding-top: 10px !important;
   }
   .ui.table.tt-rtable > tbody > tr > td.tt-rt-actions > .ui.button {
-    flex: 1;
+    flex: 1 1 auto;
+    min-width: 0;
     margin: 0;
   }
   .ui.table.tt-rtable.selectable > tbody > tr:active {

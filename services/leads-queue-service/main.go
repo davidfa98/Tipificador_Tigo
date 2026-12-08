@@ -21,9 +21,12 @@ import (
 const serviceName = "leads-queue-service"
 
 type app struct {
-	pool          *pgxpool.Pool
-	loc           *time.Location
-	abandonAfter  time.Duration
+	pool         *pgxpool.Pool
+	loc          *time.Location
+	abandonAfter time.Duration
+	// returnSkip: tiempo durante el que la toma automática evita darle a un
+	// asesor una solicitud que él mismo devolvió a la cola.
+	returnSkip    time.Duration
 	summaryCache  *httpx.TTLCache[[]agentSummary]
 	queueCache    *httpx.TTLCache[queueSnapshot]
 	queueMaxItems int
@@ -63,9 +66,16 @@ func run() error {
 		pool:          pool,
 		loc:           loc,
 		abandonAfter:  config.Minutes("LEAD_ABANDON_MINUTES", 30),
+		returnSkip:    config.Minutes("LEAD_RETURN_SKIP_MINUTES", 30),
 		summaryCache:  httpx.NewTTLCache[[]agentSummary](config.Seconds("AGENT_SUMMARY_CACHE_SECONDS", 15)),
 		queueCache:    httpx.NewTTLCache[queueSnapshot](config.Seconds("QUEUE_CACHE_SECONDS", 3)),
 		queueMaxItems: config.Int("QUEUE_PAGE_SIZE", 50),
+	}
+	// Bases creadas antes de la acción DEVOLUCION: se actualiza la regla del
+	// historial sin intervención manual. Si no se puede, el servicio arranca
+	// igual y solo el botón de devolver avisa que falta actualizar la base.
+	if err := ensureHistorialActions(ctx, pool); err != nil {
+		slog.Error("no se pudo actualizar la regla de acciones del historial; ejecuta database/schema.sql", "err", err)
 	}
 	go a.releaseAbandonedLoop(ctx)
 
@@ -86,6 +96,7 @@ func run() error {
 	mux.Handle("POST /api/gestion/{id}/heartbeat", guard.Require(g, a.handleHeartbeat))
 	mux.Handle("PATCH /api/gestion/{id}", guard.Require(g, a.handleSaveProgress))
 	mux.Handle("POST /api/gestion/{id}/close", guard.Require(g, a.handleClose))
+	mux.Handle("POST /api/gestion/{id}/devolver", guard.Require(g, a.handleReturn))
 	mux.Handle("POST /api/gestion/{id}/reopen", guard.Require(g, a.handleReopen))
 
 	// Resumen rápido por agente (solo lectura).

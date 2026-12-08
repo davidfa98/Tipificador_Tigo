@@ -116,6 +116,37 @@ func TestPasswordAndUsername(t *testing.T) {
 	}
 }
 
+func TestCedulaAsUsername(t *testing.T) {
+	for in, want := range map[string]string{
+		" 1023456789 ":  "1023456789",
+		"1.023.456.789": "1023456789",
+		"79 456 123":    "79456123",
+		"1,023,456":     "1023456",
+		"Admin":         "admin",
+		"sup.call":      "sup.call",
+		"qa.call1":      "qa.call1",
+	} {
+		if got := NormalizeUsername(in); got != want {
+			t.Errorf("NormalizeUsername(%q) = %q, se esperaba %q", in, got, want)
+		}
+	}
+	for _, ok := range []string{"12345", "79456123", "1023456789", "123456789012"} {
+		if !ValidCedula(ok) {
+			t.Errorf("ValidCedula(%q) debería ser válida", ok)
+		}
+	}
+	for _, bad := range []string{"", "1234", "1234567890123", "admin", "qa.call1", "10234567a9", "1.023.456", " 1023456789"} {
+		if ValidCedula(bad) {
+			t.Errorf("ValidCedula(%q) debería ser inválida", bad)
+		}
+	}
+	// Los usuarios anteriores con letras siguen teniendo un formato aceptado
+	// para poder ingresar y registrar su cédula.
+	if !ValidUsername("admin") || !ValidUsername("1023456789") {
+		t.Error("el formato general de usuario debe aceptar cédulas y usuarios anteriores")
+	}
+}
+
 func TestObservation(t *testing.T) {
 	if got := NormalizeObservation("  cliente   acepta \r\n  oferta  \n"); got != "cliente acepta\noferta" {
 		t.Errorf("NormalizeObservation = %q", got)

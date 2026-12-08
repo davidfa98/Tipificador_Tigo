@@ -108,6 +108,8 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 - **Retomar:** sirve para hacer una gestión adicional. Un Asesor Call Center (o el Administrador) puede reabrir desde Búsqueda una solicitud ya gestionada, con observación obligatoria, y queda por retomar a su nombre. Si el asesor asignado está inactivo, otro asesor puede asumirla.
 - **Duplicados:** no se puede registrar una solicitud si el mismo documento ya tiene una abierta para el mismo producto y operación.
 - **Liberación automática:** una solicitud en gestión sin actividad durante 30 minutos vuelve a la cola y conserva su posición original. Si venía de retomar, vuelve a retomar con el mismo asesor.
+- **Devolver a la cola:** el asesor no tiene que esperar esos 30 minutos. Con el botón **Devolver a la cola** libera de inmediato su gestión en curso, con un motivo obligatorio que queda en el historial, y puede tomar otra. La solicitud vuelve a su posición original, disponible para cualquier asesor (si venía de retomar, vuelve a sus solicitudes por retomar). Durante 30 minutos la toma automática no le entrega a ese asesor la solicitud que devolvió, salvo que sea la única pendiente.
+- **Ingreso con cédula:** el usuario de ingreso de cada persona es su cédula, solo números. Quien fue creado antes con un usuario con letras entra una última vez con ese usuario y la plataforma le pide registrar su cédula; quien lo administra también puede ponérsela desde **Usuarios**, con el botón Editar.
 - **Gobernanza de datos:** nombres en mayúsculas, sin tildes ni espacios dobles; teléfonos de exactamente 10 dígitos; documento validado según su tipo; solo valores de catálogos activos. Las reglas se aplican en la interfaz y otra vez en el backend, y la base de datos las refuerza con restricciones `CHECK`.
 - **Tratamiento de datos (Ley 1581 de 2012):** el formulario exige marcar la autorización del cliente. Se guarda la fecha, el usuario que la registró y la versión del aviso aceptado.
 - **Tienda asignada:** los asesores y supervisores de tienda tienen una tienda. El formulario la carga sola y el backend no acepta otra.
@@ -134,15 +136,17 @@ docker compose up --build
 
 Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los catálogos y estos usuarios de prueba (contraseña `Prueba2026*` para todos):
 
-| Usuario | Rol |
+| Cédula (usuario de ingreso) | Rol |
 | --- | --- |
-| `admin` | Administrador |
-| `coordinador` | Coordinador |
-| `sup.call` | Supervisor Call |
-| `sup.tienda` | Supervisor Tienda (Bogota) |
-| `asesor.call1`, `asesor.call2` | Asesor Call Center |
-| `asesor.tienda1` | Asesor Tienda (Bogota) |
-| `asesor.tienda2` | Asesor Tienda (Medellin) |
+| `1000000001` | Administrador |
+| `1000000002` | Coordinador |
+| `1000000003` | Supervisor Call |
+| `1000000004` | Supervisor Tienda (Bogota) |
+| `1000000005`, `1000000006` | Asesor Call Center |
+| `1000000007` | Asesor Tienda (Bogota) |
+| `1000000008` | Asesor Tienda (Medellin) |
+
+Son cédulas inventadas, solo para desarrollo.
 
 Para empezar de cero: `docker compose down -v`.
 
@@ -217,7 +221,7 @@ El primer despliegue falla a propósito mientras esas variables tengan el texto 
 
 ### 3. Primer ingreso
 
-1. Entra con el usuario `admin` (o el que pusiste en `BOOTSTRAP_ADMIN_USERNAME`) y la contraseña temporal. La plataforma te obliga a cambiarla.
+1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. La plataforma te obliga a cambiarla. Si en esa variable quedó un usuario con letras (por ejemplo `admin`), entra con él: la plataforma te pide registrar tu cédula una sola vez y desde ahí ingresas con ella.
 2. Crea al Coordinador. El Coordinador crea a los supervisores y cada supervisor crea a sus asesores.
 3. Cuando el Administrador ya exista puedes borrar `BOOTSTRAP_ADMIN_PASSWORD` en DigitalOcean; solo se usa si no hay ningún Administrador.
 

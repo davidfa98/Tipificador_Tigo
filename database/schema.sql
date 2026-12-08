@@ -60,6 +60,9 @@ CREATE TRIGGER catalog_items_set_updated_at BEFORE UPDATE ON catalog_items
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
   id                   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  -- Usuario de ingreso: la cédula del empleado (solo dígitos). El formato
+  -- admite letras para no bloquear a los usuarios creados antes de ese cambio;
+  -- la aplicación exige cédula al crear o corregir un usuario.
   username             TEXT        NOT NULL,
   password_hash        TEXT        NOT NULL,
   full_name            TEXT        NOT NULL,
@@ -234,8 +237,26 @@ CREATE TABLE IF NOT EXISTS gestion_historial (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT gestion_historial_accion_chk CHECK (accion IN (
     'CREACION', 'TOMA_MANUAL', 'TOMA_AUTOMATICA', 'RETOMA', 'ACTUALIZACION',
-    'SEGUIMIENTO', 'CIERRE', 'REAPERTURA', 'LIBERACION_AUTOMATICA'))
+    'SEGUIMIENTO', 'CIERRE', 'REAPERTURA', 'LIBERACION_AUTOMATICA', 'DEVOLUCION'))
 );
+
+-- Bases creadas antes de la acción DEVOLUCION (devolver una gestión a la cola):
+-- se actualiza la restricción. leads-queue-service ejecuta esta misma sentencia
+-- al arrancar, así que normalmente no hace falta correrla a mano.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'gestion_historial_accion_chk'
+       AND conrelid = 'gestion_historial'::regclass
+       AND pg_get_constraintdef(oid) LIKE '%DEVOLUCION%') THEN
+    ALTER TABLE gestion_historial DROP CONSTRAINT IF EXISTS gestion_historial_accion_chk;
+    ALTER TABLE gestion_historial ADD CONSTRAINT gestion_historial_accion_chk CHECK (accion IN (
+      'CREACION', 'TOMA_MANUAL', 'TOMA_AUTOMATICA', 'RETOMA', 'ACTUALIZACION',
+      'SEGUIMIENTO', 'CIERRE', 'REAPERTURA', 'LIBERACION_AUTOMATICA', 'DEVOLUCION'));
+  END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS gestion_historial_solicitud_idx
   ON gestion_historial (solicitud_id, created_at DESC);

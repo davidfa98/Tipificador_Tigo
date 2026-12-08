@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"unicode/utf8"
@@ -145,6 +146,77 @@ func (a *app) handleSaveProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.respondTaken(w, r, id)
+}
+
+// handleReturn devuelve de inmediato la gestión en curso, sin esperar la
+// liberación por inactividad. Hace lo mismo que esa liberación: una solicitud
+// tomada de la cola vuelve a PENDIENTE sin asesor y conserva su created_at,
+// así que recupera su lugar en la cola FIFO y cualquier asesor puede tomarla;
+// una que se había retomado vuelve a RETOMAR a nombre del mismo asesor. El
+// motivo es obligatorio y queda en el historial.
+func (a *app) handleReturn(w http.ResponseWriter, r *http.Request) {
+	c := auth.From(r.Context())
+	id, ok := httpx.PathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Observacion string `json:"observacion"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	obs, msg := observation(in.Observacion, true)
+	if msg != "" {
+		httpx.FieldErrors(w, map[string]string{"observacion": msg})
+		return
+	}
+	destino, err := a.returnToQueue(r.Context(), c.UserID, id, obs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		notMine(w)
+		return
+	}
+	if db.IsCheckViolation(err) {
+		// La base todavía no acepta la acción DEVOLUCION (esquema anterior).
+		httpx.Error(w, http.StatusServiceUnavailable, "schema_outdated",
+			"Falta actualizar la base de datos para devolver solicitudes. Avisa al administrador: debe ejecutar database/schema.sql.")
+		return
+	}
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"id": id, "estado_gestion": destino})
+}
+
+// returnToQueue ejecuta la devolución y deja el rastro en el historial.
+// Devuelve el estado en el que quedó la solicitud, o pgx.ErrNoRows si no está
+// en gestión a nombre del asesor.
+func (a *app) returnToQueue(ctx context.Context, agentID, id int64, obs string) (string, error) {
+	var destino string
+	err := db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			UPDATE solicitudes_cancelacion s
+			   SET estado_gestion = COALESCE(s.prev_estado, 'PENDIENTE'),
+			       prev_estado = NULL,
+			       assigned_agent_id = CASE WHEN s.prev_estado = 'RETOMAR' THEN s.assigned_agent_id END,
+			       assigned_at = CASE WHEN s.prev_estado = 'RETOMAR' THEN s.assigned_at END,
+			       last_activity_at = now()
+			 WHERE s.id = $1::bigint AND s.estado_gestion = 'EN_GESTION' AND s.assigned_agent_id = $2::bigint
+			RETURNING s.estado_gestion`, id, agentID).Scan(&destino)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO gestion_historial (solicitud_id, agent_id, accion, estado_anterior, estado_nuevo, observacion)
+			VALUES ($1::bigint, $2::bigint, 'DEVOLUCION', 'EN_GESTION', $3, $4)`, id, agentID, destino, obs)
+		return err
+	})
+	if err == nil {
+		a.queueCache.Clear()
+		a.summaryCache.Clear()
+	}
+	return destino, err
 }
 
 // handleClose registra el resultado de la gestión. El resultado elegido define

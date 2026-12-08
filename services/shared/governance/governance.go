@@ -24,11 +24,13 @@ const (
 )
 
 var (
-	phoneRe    = regexp.MustCompile(`^[0-9]{10}$`)
-	nameRe     = regexp.MustCompile(`^[A-ZÑ][A-ZÑ '.\-]*$`)
-	usernameRe = regexp.MustCompile(`^[a-z0-9._-]{3,40}$`)
-	emailRe    = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$`)
-	codeRe     = regexp.MustCompile(`^[A-Z0-9_]{1,40}$`)
+	phoneRe     = regexp.MustCompile(`^[0-9]{10}$`)
+	nameRe      = regexp.MustCompile(`^[A-ZÑ][A-ZÑ '.\-]*$`)
+	usernameRe  = regexp.MustCompile(`^[a-z0-9._-]{3,40}$`)
+	cedulaRe    = regexp.MustCompile(`^[0-9]{5,12}$`)
+	cedulaSepRe = regexp.MustCompile(`^[0-9][0-9 .,'-]*$`)
+	emailRe     = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$`)
+	codeRe      = regexp.MustCompile(`^[A-Z0-9_]{1,40}$`)
 )
 
 var accentMap = map[rune]rune{
@@ -158,11 +160,33 @@ func NormalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(
 // formulario lo usa; queda disponible para futuras extensiones.
 func ValidEmail(s string) bool { return len(s) <= 254 && emailRe.MatchString(s) }
 
-// NormalizeUsername recorta y pasa a minúsculas.
-func NormalizeUsername(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+// CedulaRuleMessage describe la regla de la cédula con la que se ingresa.
+const CedulaRuleMessage = "Escribe la cédula solo con números, entre 5 y 12 dígitos."
 
-// ValidUsername valida el nombre de usuario normalizado.
+// NormalizeUsername recorta y pasa a minúsculas. El usuario de ingreso es la
+// cédula: si el texto es un número con separadores (1.023.456.789) deja solo
+// los dígitos. Los usuarios anteriores con letras se conservan tal cual.
+func NormalizeUsername(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if cedulaSepRe.MatchString(s) {
+		return strings.Map(func(r rune) rune {
+			if r < '0' || r > '9' {
+				return -1
+			}
+			return r
+		}, s)
+	}
+	return s
+}
+
+// ValidUsername valida el formato general del usuario de ingreso. Lo cumplen
+// las cédulas y también los usuarios con letras creados antes de que el
+// ingreso pasara a ser con la cédula.
 func ValidUsername(s string) bool { return usernameRe.MatchString(s) }
+
+// ValidCedula valida la cédula normalizada con la que ingresa un usuario:
+// solo dígitos, de 5 a 12. Es la regla para crear o corregir usuarios.
+func ValidCedula(s string) bool { return cedulaRe.MatchString(s) }
 
 // NormalizeObservation recorta la observación y unifica saltos de línea.
 func NormalizeObservation(s string) string {
@@ -198,7 +222,7 @@ func ValidatePassword(password, username string) string {
 		return "La contraseña debe incluir letras y números."
 	}
 	if username != "" && strings.EqualFold(password, username) {
-		return "La contraseña no puede ser igual al usuario."
+		return "La contraseña no puede ser igual a tu cédula."
 	}
 	return ""
 }

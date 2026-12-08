@@ -7,6 +7,7 @@ import { FORMULARIO_ROLES, GESTION_ROLES, homeFor, SUPERVISION_ROLES } from './l
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import ChangePassword from './pages/ChangePassword';
+import RegistrarCedula from './pages/RegistrarCedula';
 import Formulario from './pages/Formulario';
 import Gestion from './pages/Gestion';
 import Busqueda from './pages/Busqueda';
@@ -29,6 +30,8 @@ export default function App() {
   if (status === 'anonymous' || !user) return <Login />;
   // Primer ingreso o contraseña restablecida: no se muestra ningún módulo.
   if (user.must_change_password) return <ChangePassword forced />;
+  // Usuario creado antes del ingreso con cédula: la registra una sola vez.
+  if (user.must_set_cedula) return <RegistrarCedula />;
 
   // El menú y las rutas se limitan al rol. El backend aplica los mismos permisos.
   const guard = (roles: Role[], el: ReactElement) =>

@@ -87,6 +87,7 @@ func run() error {
 	mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
 	mux.Handle("GET /api/auth/me", guard.RequireAllowPending(auth.AllRoles, a.handleMe))
 	mux.Handle("POST /api/auth/change-password", guard.RequireAllowPending(auth.AllRoles, a.handleChangePassword))
+	mux.Handle("POST /api/auth/set-cedula", guard.Require(auth.AllRoles, a.handleSetCedula))
 
 	// Usuarios: solo roles de supervisión, cada uno dentro de su alcance.
 	mux.Handle("GET /api/users", guard.Require(auth.RolesSupervision, a.handleListUsers))

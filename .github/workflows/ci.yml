@@ -80,7 +80,7 @@ jobs:
           for i in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/api/auth/login \
               -H 'Content-Type: application/json' \
-              -d '{"username":"admin","password":"Prueba2026*"}' || true)
+              -d '{"username":"1000000001","password":"Prueba2026*"}' || true)
             [ "$code" = "200" ] && break
             sleep 3
           done

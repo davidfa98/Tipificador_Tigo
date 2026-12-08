@@ -4,6 +4,7 @@
 -- En producción el primer Administrador se crea con las variables
 -- BOOTSTRAP_ADMIN_USERNAME y BOOTSTRAP_ADMIN_PASSWORD de gateway-auth-service.
 --
+-- El usuario de ingreso es la cédula. Estas son cédulas inventadas.
 -- Contraseña de todos los usuarios de prueba: Prueba2026*
 -- =============================================================================
 
@@ -14,13 +15,13 @@ SELECT u.username, crypt('Prueba2026*', gen_salt('bf', 10)), u.full_name, u.role
        (SELECT id FROM catalog_items WHERE catalog_type = 'TIENDA' AND code = u.tienda_code),
        FALSE
 FROM (VALUES
-  ('admin',          'Administrador General',  'ADMINISTRADOR',     NULL),
-  ('coordinador',    'Coordinador Operativo',  'COORDINADOR',       NULL),
-  ('sup.call',       'Supervisor Call Center', 'SUPERVISOR_CALL',   NULL),
-  ('sup.tienda',     'Supervisor Tienda Bogota', 'SUPERVISOR_TIENDA', 'BOGOTA'),
-  ('asesor.call1',   'Asesor Call Uno',        'ASESOR_CALL',       NULL),
-  ('asesor.call2',   'Asesor Call Dos',        'ASESOR_CALL',       NULL),
-  ('asesor.tienda1', 'Asesor Tienda Bogota',   'ASESOR_TIENDA',     'BOGOTA'),
-  ('asesor.tienda2', 'Asesor Tienda Medellin', 'ASESOR_TIENDA',     'MEDELLIN')
+  ('1000000001', 'Administrador General',    'ADMINISTRADOR',     NULL),
+  ('1000000002', 'Coordinador Operativo',    'COORDINADOR',       NULL),
+  ('1000000003', 'Supervisor Call Center',   'SUPERVISOR_CALL',   NULL),
+  ('1000000004', 'Supervisor Tienda Bogota', 'SUPERVISOR_TIENDA', 'BOGOTA'),
+  ('1000000005', 'Asesor Call Uno',          'ASESOR_CALL',       NULL),
+  ('1000000006', 'Asesor Call Dos',          'ASESOR_CALL',       NULL),
+  ('1000000007', 'Asesor Tienda Bogota',     'ASESOR_TIENDA',     'BOGOTA'),
+  ('1000000008', 'Asesor Tienda Medellin',   'ASESOR_TIENDA',     'MEDELLIN')
 ) AS u (username, full_name, role, tienda_code)
 ON CONFLICT (username) DO NOTHING;

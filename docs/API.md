@@ -35,14 +35,15 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 
 | Método y ruta | Roles | Descripción |
 | --- | --- | --- |
-| `POST /api/auth/login` | Público | `{username, password}`. Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`. |
+| `POST /api/auth/login` | Público | `{username, password}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`. `user.must_set_cedula` es `true` si la persona aún entra con un usuario anterior con letras. |
 | `POST /api/auth/refresh` | Sesión | Renueva el token de acceso. |
 | `POST /api/auth/logout` | Sesión | Revoca la sesión. |
 | `GET /api/auth/me` | Todos | Perfil, tienda asignada y roles que puede crear. |
 | `POST /api/auth/change-password` | Todos | `{current_password, new_password}`. Cierra las demás sesiones. |
+| `POST /api/auth/set-cedula` | Todos | `{cedula, current_password}`. Solo para quien aún entra con un usuario con letras: deja la cédula como su usuario de ingreso, una única vez. Devuelve la sesión renovada. `409 cedula_already_set` si ya ingresa con cédula. |
 | `GET /api/users` | Supervisión | Usuarios dentro del alcance de quien consulta. |
-| `POST /api/users` | Supervisión | `{username, full_name, role, tienda_id?}`. Devuelve el usuario y `temporary_password` una sola vez. |
-| `PATCH /api/users/{id}` | Supervisión | `{full_name?, is_active?, tienda_id?}`. |
+| `POST /api/users` | Supervisión | `{username, full_name, role, tienda_id?}`. `username` es la cédula: 5 a 12 dígitos. Devuelve el usuario y `temporary_password` una sola vez. |
+| `PATCH /api/users/{id}` | Supervisión | `{username?, full_name?, is_active?, tienda_id?}`. `username` corrige la cédula de ingreso. |
 | `POST /api/users/{id}/reset-password` | Supervisión | Genera una contraseña temporal y desbloquea la cuenta. |
 
 "Supervisión" es Administrador, Coordinador, Supervisor Call y Supervisor Tienda. Cada uno solo ve y administra los roles que puede crear.
@@ -75,6 +76,7 @@ Tipos de catálogo: `REGIONAL`, `TIENDA`, `OPERACION`, `PRODUCTO`, `TIPO_DOCUMEN
 | `GET /api/gestion/mine` | Asesor Call, Administrador | Gestión en curso, solicitudes por retomar y resumen del día. |
 | `PATCH /api/gestion/{id}` | Asesor Call, Administrador | `{observacion}`. Guarda el avance. |
 | `POST /api/gestion/{id}/close` | Asesor Call, Administrador | `{resultado_id, motivo_id?, observacion}`. Registra el resultado. |
+| `POST /api/gestion/{id}/devolver` | Asesor Call, Administrador | `{observacion}`. Devuelve de inmediato la gestión en curso: vuelve a `PENDIENTE` en su lugar de la cola (o a `RETOMAR` con el mismo asesor si venía de retomar). Responde `{id, estado_gestion}`. |
 | `POST /api/gestion/{id}/retomar` | Asesor Call, Administrador | Pasa de `RETOMAR` a `EN_GESTION`. |
 | `POST /api/gestion/{id}/reopen` | Asesor Call, Administrador | `{observacion}`. Reabre una solicitud `GESTIONADO`. |
 | `POST /api/gestion/{id}/heartbeat` | Asesor Call, Administrador | Marca actividad para evitar la liberación automática. |

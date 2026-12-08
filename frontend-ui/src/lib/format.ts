@@ -52,6 +52,7 @@ export const ACCION_LABEL: Record<string, string> = {
   CIERRE: 'Gestión cerrada',
   REAPERTURA: 'Solicitud reabierta',
   LIBERACION_AUTOMATICA: 'Liberada por inactividad',
+  DEVOLUCION: 'Devuelta por el asesor',
 };
 
 // El Administrador tiene acceso a todos los módulos. Deben coincidir con
