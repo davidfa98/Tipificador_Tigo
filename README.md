@@ -69,14 +69,15 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 
 | Rol | Formulario | Gestión | Búsqueda | Informes | Catálogos | Crea y administra usuarios |
 | --- | :-: | :-: | :-: | :-: | :-: | --- |
-| Administrador | | | Lectura | Sí | Sí | Todos los roles |
+| Administrador | Sí | Sí | Lectura y acciones de gestión | Sí | Sí | Todos los roles |
 | Coordinador | | | Lectura | Sí | Sí | Supervisor Call y Supervisor Tienda |
 | Supervisor Call | | | Lectura | Sí | Sí | Solo Asesor Call Center |
 | Supervisor Tienda | | | Lectura | Sí | Sí | Solo Asesor Tienda de su tienda |
 | Asesor Call Center | | Sí | Lectura y acciones de gestión | | | |
 | Asesor Tienda | Sí | | Lectura | | | |
 
-- **Bloqueo duro de gestión:** solo el Asesor Call Center puede tomar, actualizar, cerrar, retomar o reabrir una solicitud. Cualquier otro rol recibe `403` del backend aunque llame a la API directamente.
+- **El Administrador usa todos los módulos.** Como no pertenece a una tienda, en el Formulario elige la regional y la tienda. Lo que gestione o registre aparece a su nombre en los informes.
+- **Bloqueo duro de gestión:** solo el Asesor Call Center y el Administrador pueden tomar, actualizar, cerrar, retomar o reabrir una solicitud. Los roles de tienda, los supervisores y el Coordinador reciben `403` del backend aunque llamen a la API directamente.
 - **Sin escalamiento de privilegios:** el backend rechaza crear o modificar un usuario cuyo rol no esté en la lista permitida para quien lo crea. La interfaz solo ofrece esos roles.
 - La matriz vive en un solo lugar: `services/shared/auth/auth.go`.
 
@@ -87,7 +88,7 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 - **Toma manual:** el asesor elige una de la cola. Si otro la tomó primero recibe un aviso claro.
 - **Una gestión a la vez:** un asesor no puede tener dos solicitudes en gestión. Lo garantiza un índice único en la base de datos.
 - **Resultado de la gestión:** cada resultado del catálogo define si la solicitud queda `GESTIONADO` (cerrada) o `RETOMAR` (requiere otra gestión, por ejemplo "No contesta").
-- **Retomar:** sirve para hacer una gestión adicional. Un Asesor Call Center puede reabrir desde Búsqueda una solicitud ya gestionada, con observación obligatoria, y queda por retomar a su nombre. Si el asesor asignado está inactivo, otro asesor puede asumirla.
+- **Retomar:** sirve para hacer una gestión adicional. Un Asesor Call Center (o el Administrador) puede reabrir desde Búsqueda una solicitud ya gestionada, con observación obligatoria, y queda por retomar a su nombre. Si el asesor asignado está inactivo, otro asesor puede asumirla.
 - **Duplicados:** no se puede registrar una solicitud si el mismo documento ya tiene una abierta para el mismo producto y operación.
 - **Liberación automática:** una solicitud en gestión sin actividad durante 30 minutos vuelve a la cola y conserva su posición original. Si venía de retomar, vuelve a retomar con el mismo asesor.
 - **Gobernanza de datos:** nombres en mayúsculas, sin tildes ni espacios dobles; teléfonos de exactamente 10 dígitos; documento validado según su tipo; solo valores de catálogos activos. Las reglas se aplican en la interfaz y otra vez en el backend, y la base de datos las refuerza con restricciones `CHECK`.

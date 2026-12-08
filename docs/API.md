@@ -53,7 +53,7 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | --- | --- | --- |
 | `GET /api/catalogs` | Todos | Catálogos activos agrupados por tipo. |
 | `GET /api/form/rules` | Todos | Reglas de validación y aviso de tratamiento de datos vigente. |
-| `POST /api/form/validate` | Asesor Tienda | Valida y normaliza el formulario sin guardarlo. |
+| `POST /api/form/validate` | Asesor Tienda, Administrador | Valida y normaliza el formulario sin guardarlo. |
 | `GET /api/catalogs/items?type=` | Supervisión | Valores de un tipo, incluidos los inactivos. |
 | `POST /api/catalogs/items` | Supervisión | `{catalog_type, label, parent_id?, validation_pattern?, estado_resultante?, sort_order?}`. |
 | `PATCH /api/catalogs/items/{id}` | Supervisión | `{label?, is_active?, sort_order?, parent_id?, validation_pattern?, estado_resultante?}`. |
@@ -68,16 +68,16 @@ Tipos de catálogo: `REGIONAL`, `TIENDA`, `OPERACION`, `PRODUCTO`, `TIPO_DOCUMEN
 
 | Método y ruta | Roles | Descripción |
 | --- | --- | --- |
-| `POST /api/solicitudes` | Asesor Tienda | Registra una solicitud. |
-| `GET /api/queue` | Asesor Call | Cola de pendientes en orden FIFO y total. |
-| `POST /api/queue/take-next` | Asesor Call | Toma automática de la más antigua. |
-| `POST /api/queue/{id}/take` | Asesor Call | Toma manual. |
-| `GET /api/gestion/mine` | Asesor Call | Gestión en curso, solicitudes por retomar y resumen del día. |
-| `PATCH /api/gestion/{id}` | Asesor Call | `{observacion}`. Guarda el avance. |
-| `POST /api/gestion/{id}/close` | Asesor Call | `{resultado_id, motivo_id?, observacion}`. Registra el resultado. |
-| `POST /api/gestion/{id}/retomar` | Asesor Call | Pasa de `RETOMAR` a `EN_GESTION`. |
-| `POST /api/gestion/{id}/reopen` | Asesor Call | `{observacion}`. Reabre una solicitud `GESTIONADO`. |
-| `POST /api/gestion/{id}/heartbeat` | Asesor Call | Marca actividad para evitar la liberación automática. |
+| `POST /api/solicitudes` | Asesor Tienda, Administrador | Registra una solicitud. |
+| `GET /api/queue` | Asesor Call, Administrador | Cola de pendientes en orden FIFO y total. |
+| `POST /api/queue/take-next` | Asesor Call, Administrador | Toma automática de la más antigua. |
+| `POST /api/queue/{id}/take` | Asesor Call, Administrador | Toma manual. |
+| `GET /api/gestion/mine` | Asesor Call, Administrador | Gestión en curso, solicitudes por retomar y resumen del día. |
+| `PATCH /api/gestion/{id}` | Asesor Call, Administrador | `{observacion}`. Guarda el avance. |
+| `POST /api/gestion/{id}/close` | Asesor Call, Administrador | `{resultado_id, motivo_id?, observacion}`. Registra el resultado. |
+| `POST /api/gestion/{id}/retomar` | Asesor Call, Administrador | Pasa de `RETOMAR` a `EN_GESTION`. |
+| `POST /api/gestion/{id}/reopen` | Asesor Call, Administrador | `{observacion}`. Reabre una solicitud `GESTIONADO`. |
+| `POST /api/gestion/{id}/heartbeat` | Asesor Call, Administrador | Marca actividad para evitar la liberación automática. |
 | `GET /api/gestion/agents-summary` | Asesor Call, Supervisor Call, Coordinador, Administrador | Resumen del día por agente. |
 
 Cuerpo de `POST /api/solicitudes`:

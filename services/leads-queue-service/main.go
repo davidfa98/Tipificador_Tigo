@@ -75,8 +75,8 @@ func run() error {
 	// Captura desde el Módulo Formulario.
 	mux.Handle("POST /api/solicitudes", guard.Require(auth.RolesFormulario, a.handleCreate))
 
-	// Módulo Gestión. BLOQUEO DURO: solo ASESOR_CALL. Ningún rol de tienda ni
-	// de supervisión puede tomar, actualizar, cerrar, retomar o reabrir.
+	// Módulo Gestión. BLOQUEO DURO: solo ASESOR_CALL y ADMINISTRADOR. Ningún rol
+	// de tienda ni de supervisión puede tomar, actualizar, cerrar, retomar o reabrir.
 	g := auth.RolesGestion
 	mux.Handle("GET /api/queue", guard.Require(g, a.handleQueue))
 	mux.Handle("POST /api/queue/take-next", guard.Require(g, a.handleTakeNext))
