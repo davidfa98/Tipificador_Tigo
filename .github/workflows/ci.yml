@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (Go)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tipificador
+          POSTGRES_PASSWORD: tipificador
+          POSTGRES_DB: tipificador
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tipificador -d tipificador"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      PGPASSWORD: tipificador
+      TEST_DATABASE_URL: postgres://tipificador:tipificador@localhost:5432/tipificador?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/go.mod
+          cache-dependency-path: services/go.sum
+      - name: Aplicar esquema y catálogos (dos veces, para comprobar que es idempotente)
+        run: |
+          for f in schema.sql seed_catalogs.sql schema.sql seed_catalogs.sql; do
+            psql -h localhost -U tipificador -d tipificador -v ON_ERROR_STOP=1 -q -f "database/$f"
+          done
+      - name: Formato
+        working-directory: services
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: go vet
+        working-directory: services
+        run: go vet ./...
+      - name: Pruebas (unitarias y de integración de la cola)
+        working-directory: services
+        run: go test -race -count=1 ./...
+
+  frontend:
+    name: Frontend (React)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend-ui/package-lock.json
+      - name: Instalar dependencias
+        working-directory: frontend-ui
+        run: npm ci
+      - name: Verificar tipos y compilar
+        working-directory: frontend-ui
+        run: npm run build
+
+  docker:
+    name: Docker Compose (arranque completo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir y levantar toda la plataforma
+        run: |
+          cp .env.example .env
+          docker compose up -d --build
+      - name: Probar la interfaz y el inicio de sesión a través del gateway
+        run: |
+          code=000
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/api/auth/login \
+              -H 'Content-Type: application/json' \
+              -d '{"username":"admin","password":"Prueba2026*"}' || true)
+            [ "$code" = "200" ] && break
+            sleep 3
+          done
+          if [ "$code" != "200" ]; then
+            echo "El inicio de sesión respondió $code"
+            docker compose ps
+            docker compose logs --tail=80
+            exit 1
+          fi
+          curl -sf http://localhost:8080/ | grep -q '<div id="root">'
+          curl -sf http://localhost:8080/formulario | grep -q '<div id="root">'
