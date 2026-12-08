@@ -1,0 +1,17 @@
+# Secretos y configuración local
+.env
+.env.*
+!.env.example
+
+# Dependencias y compilados
+node_modules/
+dist/
+/bin/
+*.test
+*.out
+
+# Sistema y editores
+.DS_Store
+.idea/
+.vscode/
+*.log
