@@ -45,7 +45,9 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 		          FROM solicitudes_cancelacion
 		         WHERE estado_gestion IN ('EN_GESTION', 'RETOMAR')
 		         GROUP BY assigned_agent_id) s ON s.assigned_agent_id = u.id
-		 WHERE u.role = 'ASESOR_CALL' AND u.is_active
+		 WHERE u.is_active
+		   AND (u.role = 'ASESOR_CALL'
+		        OR (u.role = 'ADMINISTRADOR' AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL)))
 		 ORDER BY COALESCE(h.cierres, 0) DESC, u.full_name ASC
 		 LIMIT 500`, a.startOfToday())
 	if err != nil {

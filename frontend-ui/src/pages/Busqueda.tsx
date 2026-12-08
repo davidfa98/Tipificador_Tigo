@@ -6,7 +6,7 @@ import type { Solicitud, SolicitudDetail } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import EstadoLabel from '../components/EstadoLabel';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, GESTION_ROLES } from '../lib/format';
 
 const CRITERIA = [
   { key: 'auto', value: 'auto', text: 'Todo' },
@@ -34,9 +34,9 @@ export default function Busqueda() {
   const [reopenObs, setReopenObs] = useState('');
   const [reopening, setReopening] = useState(false);
 
-  // Solo el Asesor Call Center puede gestionar. Para los demás roles la
-  // búsqueda es de solo lectura (y el backend rechaza cualquier intento).
-  const canManage = user.role === 'ASESOR_CALL';
+  // Solo el Asesor Call Center y el Administrador pueden gestionar. Para los
+  // demás roles la búsqueda es de solo lectura (y el backend rechaza cualquier intento).
+  const canManage = GESTION_ROLES.includes(user.role);
 
   const search = useCallback(async (text: string, criterion: string) => {
     const term = text.trim();

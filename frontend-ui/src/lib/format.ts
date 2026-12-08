@@ -54,6 +54,10 @@ export const ACCION_LABEL: Record<string, string> = {
   LIBERACION_AUTOMATICA: 'Liberada por inactividad',
 };
 
+// El Administrador tiene acceso a todos los módulos. Deben coincidir con
+// services/shared/auth/auth.go, que es donde se hace cumplir.
+export const FORMULARIO_ROLES: Role[] = ['ASESOR_TIENDA', 'ADMINISTRADOR'];
+export const GESTION_ROLES: Role[] = ['ASESOR_CALL', 'ADMINISTRADOR'];
 export const SUPERVISION_ROLES: Role[] = ['ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA'];
 
 export function homeFor(role: Role): string {

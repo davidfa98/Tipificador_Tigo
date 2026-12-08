@@ -197,7 +197,8 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		          FROM solicitudes_cancelacion
 		         WHERE managed_at >= $1::timestamptz AND assigned_at IS NOT NULL AND `+inScope+`
 		         GROUP BY assigned_agent_id) g ON g.assigned_agent_id = u.id
-		 WHERE u.role = 'ASESOR_CALL' AND (u.is_active OR h.agent_id IS NOT NULL)
+		 WHERE (u.role = 'ASESOR_CALL' AND (u.is_active OR h.agent_id IS NOT NULL))
+		    OR (u.role = 'ADMINISTRADOR' AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL))
 		 ORDER BY COALESCE(h.cierres, 0) DESC, u.full_name ASC
 		 LIMIT 500`, since, scope)
 	if err != nil {
@@ -264,8 +265,9 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		               FROM solicitudes_cancelacion
 		              WHERE created_at >= $1::timestamptz
 		              GROUP BY created_by_user_id) c ON c.created_by_user_id = u.id
-		 WHERE u.role = 'ASESOR_TIENDA' AND (u.is_active OR c.creadas > 0)
-		   AND ($2::bigint IS NULL OR u.tienda_id = $2::bigint)
+		 WHERE ((u.role = 'ASESOR_TIENDA' AND (u.is_active OR c.creadas > 0)
+		         AND ($2::bigint IS NULL OR u.tienda_id = $2::bigint))
+		     OR (u.role = 'ADMINISTRADOR' AND c.creadas > 0 AND $2::bigint IS NULL))
 		 ORDER BY COALESCE(c.creadas, 0) DESC, u.full_name ASC
 		 LIMIT 500`, since, scope)
 	if err != nil {

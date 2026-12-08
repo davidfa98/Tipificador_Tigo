@@ -33,10 +33,12 @@ var AllRoles = []string{
 
 // Grupos de roles por permiso. Son la única fuente de verdad del RBAC.
 var (
-	// Registran solicitudes en el Módulo Formulario.
-	RolesFormulario = []string{RoleAsesorTienda}
-	// Gestionan leads. Bloqueo duro: ningún rol de tienda ni de supervisión.
-	RolesGestion = []string{RoleAsesorCall}
+	// Registran solicitudes en el Módulo Formulario. El Administrador tiene
+	// acceso a todos los módulos.
+	RolesFormulario = []string{RoleAsesorTienda, RoleAdministrador}
+	// Gestionan leads. Bloqueo duro: ningún rol de tienda, ningún supervisor
+	// y tampoco el Coordinador. El Administrador tiene acceso a todos los módulos.
+	RolesGestion = []string{RoleAsesorCall, RoleAdministrador}
 	// Consultan el resumen rápido por agente del Módulo Gestión.
 	RolesResumenAgentes = []string{RoleAsesorCall, RoleSupervisorCall, RoleCoordinador, RoleAdministrador}
 	// Usan el Módulo Búsqueda (solo lectura).

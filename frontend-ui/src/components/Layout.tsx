@@ -4,7 +4,7 @@ import { Container, Dropdown, Icon, Menu, type SemanticICONS } from 'semantic-ui
 import { useAuth, useUser } from '../auth/AuthContext';
 import type { Role } from '../api/types';
 import { APP_NAME } from '../branding';
-import { ROLE_LABEL, SUPERVISION_ROLES } from '../lib/format';
+import { FORMULARIO_ROLES, GESTION_ROLES, ROLE_LABEL, SUPERVISION_ROLES } from '../lib/format';
 import Logo from './Logo';
 
 interface NavItem {
@@ -15,8 +15,8 @@ interface NavItem {
 }
 
 const NAV: NavItem[] = [
-  { to: '/formulario', label: 'Formulario', icon: 'edit outline', roles: ['ASESOR_TIENDA'] },
-  { to: '/gestion', label: 'Gestión', icon: 'headphones', roles: ['ASESOR_CALL'] },
+  { to: '/formulario', label: 'Formulario', icon: 'edit outline', roles: FORMULARIO_ROLES },
+  { to: '/gestion', label: 'Gestión', icon: 'headphones', roles: GESTION_ROLES },
   { to: '/informes', label: 'Informes', icon: 'chart bar outline', roles: SUPERVISION_ROLES },
   {
     to: '/busqueda',

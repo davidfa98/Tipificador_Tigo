@@ -26,8 +26,30 @@ func TestCreationMatrix(t *testing.T) {
 }
 
 func TestGestionIsExclusive(t *testing.T) {
-	if !slices.Equal(RolesGestion, []string{RoleAsesorCall}) {
-		t.Fatalf("solo ASESOR_CALL puede gestionar, hay: %v", RolesGestion)
+	want := []string{RoleAsesorCall, RoleAdministrador}
+	if !slices.Equal(RolesGestion, want) {
+		t.Fatalf("solo %v pueden gestionar, hay: %v", want, RolesGestion)
+	}
+	// Bloqueo duro: los roles de tienda y de supervisión nunca gestionan.
+	for _, r := range []string{RoleAsesorTienda, RoleSupervisorTienda, RoleSupervisorCall, RoleCoordinador} {
+		if slices.Contains(RolesGestion, r) {
+			t.Errorf("%s no puede gestionar", r)
+		}
+	}
+}
+
+func TestAdministradorUsaTodosLosModulos(t *testing.T) {
+	grupos := map[string][]string{
+		"formulario": RolesFormulario, "gestión": RolesGestion, "resumen de agentes": RolesResumenAgentes,
+		"búsqueda": RolesBusqueda, "supervisión": RolesSupervision,
+	}
+	for nombre, roles := range grupos {
+		if !slices.Contains(roles, RoleAdministrador) {
+			t.Errorf("el Administrador debe tener acceso a %s", nombre)
+		}
+	}
+	if !slices.Equal(RolesFormulario, []string{RoleAsesorTienda, RoleAdministrador}) {
+		t.Errorf("solo ASESOR_TIENDA y ADMINISTRADOR registran solicitudes, hay: %v", RolesFormulario)
 	}
 }
 

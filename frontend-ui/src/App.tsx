@@ -3,7 +3,7 @@ import { Dimmer, Loader } from 'semantic-ui-react';
 import type { ReactElement } from 'react';
 import { useAuth } from './auth/AuthContext';
 import type { Role } from './api/types';
-import { homeFor, SUPERVISION_ROLES } from './lib/format';
+import { FORMULARIO_ROLES, GESTION_ROLES, homeFor, SUPERVISION_ROLES } from './lib/format';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import ChangePassword from './pages/ChangePassword';
@@ -37,8 +37,8 @@ export default function App() {
   return (
     <Layout>
       <Routes>
-        <Route path="/formulario" element={guard(['ASESOR_TIENDA'], <Formulario />)} />
-        <Route path="/gestion" element={guard(['ASESOR_CALL'], <Gestion />)} />
+        <Route path="/formulario" element={guard(FORMULARIO_ROLES, <Formulario />)} />
+        <Route path="/gestion" element={guard(GESTION_ROLES, <Gestion />)} />
         <Route path="/busqueda" element={guard(ALL, <Busqueda />)} />
         <Route path="/informes" element={guard(SUPERVISION_ROLES, <Informes />)} />
         <Route path="/usuarios" element={guard(SUPERVISION_ROLES, <Usuarios />)} />
