@@ -1,0 +1,194 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+)
+
+// Pruebas de integración de la cola. Requieren una base con el esquema y los
+// catálogos cargados:
+//
+//	TEST_DATABASE_URL=postgres://... go test ./leads-queue-service/
+//
+// Sin la variable se omiten. Crean sus propios datos y los borran al terminar.
+func testApp(t *testing.T) (*app, context.Context) {
+	t.Helper()
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL no definida")
+	}
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 20
+	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return &app{
+		pool: pool, loc: time.UTC, abandonAfter: 30 * time.Minute,
+		summaryCache: httpx.NewTTLCache[[]agentSummary](time.Second),
+		queueCache:   httpx.NewTTLCache[queueSnapshot](time.Second), queueMaxItems: 50,
+	}, ctx
+}
+
+type fixture struct {
+	agents []int64
+	leads  []int64 // en orden FIFO (más antigua primero)
+}
+
+// seed crea asesores y solicitudes pendientes con created_at muy antiguo, para
+// que queden al frente de la cola sin importar qué más haya en la base.
+func seed(t *testing.T, a *app, ctx context.Context, nAgents, nLeads int) fixture {
+	t.Helper()
+	tag := fmt.Sprintf("it%d", time.Now().UnixNano()%1_000_000_000)
+	var f fixture
+	for i := 0; i < nAgents; i++ {
+		var id int64
+		if err := a.pool.QueryRow(ctx, `
+			INSERT INTO users (username, password_hash, full_name, role)
+			VALUES ($1, 'x', 'Agente De Prueba', 'ASESOR_CALL') RETURNING id`,
+			fmt.Sprintf("%s.a%d", tag, i)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		f.agents = append(f.agents, id)
+	}
+	base := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < nLeads; i++ {
+		var id int64
+		if err := a.pool.QueryRow(ctx, `
+			INSERT INTO solicitudes_cancelacion (
+				regional_id, tienda_id, operacion_id, producto_id, nombre_cliente, tipo_documento_id,
+				numero_documento, numero_contacto_1, numero_qr, habeas_data_notice_id,
+				habeas_data_accepted_at, created_by_user_id, created_at)
+			SELECT t.parent_id, t.id,
+			       (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' ORDER BY id LIMIT 1),
+			       (SELECT id FROM catalog_items WHERE catalog_type = 'PRODUCTO' ORDER BY id LIMIT 1),
+			       'CLIENTE DE PRUEBA',
+			       (SELECT id FROM catalog_items WHERE catalog_type = 'TIPO_DOCUMENTO' ORDER BY id LIMIT 1),
+			       $1, '3000000000', '3000000000',
+			       (SELECT id FROM legal_notices ORDER BY id LIMIT 1), now(), $2::bigint, $3::timestamptz
+			  FROM catalog_items t WHERE t.catalog_type = 'TIENDA' AND t.parent_id IS NOT NULL ORDER BY t.id LIMIT 1
+			RETURNING id`,
+			fmt.Sprintf("IT%d%04d", time.Now().UnixNano()%1_000_000_000, i), f.agents[0],
+			base.Add(time.Duration(i)*time.Second)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		f.leads = append(f.leads, id)
+	}
+	t.Cleanup(func() {
+		_, _ = a.pool.Exec(ctx, `DELETE FROM solicitudes_cancelacion WHERE id = ANY($1::bigint[])`, f.leads)
+		_, _ = a.pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, f.agents)
+	})
+	return f
+}
+
+// Veinte asesores piden a la vez la siguiente solicitud: nadie recibe una
+// repetida y entre todos se llevan exactamente las más antiguas.
+func TestTakeNextIsAtomicAndFIFO(t *testing.T) {
+	a, ctx := testApp(t)
+	const agents, leads = 20, 30
+	f := seed(t, a, ctx, agents, leads)
+
+	got := make([]int64, agents)
+	errs := make([]error, agents)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range f.agents {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			got[i], errs[i] = a.takeNext(ctx, f.agents[i])
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	seen := map[int64]bool{}
+	for i, id := range got {
+		if errs[i] != nil {
+			t.Fatalf("agente %d: %v", i, errs[i])
+		}
+		if seen[id] {
+			t.Fatalf("la solicitud %d se asignó a dos asesores", id)
+		}
+		seen[id] = true
+	}
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	for i, id := range got {
+		if id != f.leads[i] {
+			t.Fatalf("no se respetó FIFO: tomadas %v, las más antiguas eran %v", got, f.leads[:agents])
+		}
+	}
+
+	// Un asesor con gestión en curso no puede tomar otra.
+	if _, err := a.takeNext(ctx, f.agents[0]); !isOneActiveViolation(err) {
+		t.Fatalf("se esperaba bloqueo por gestión en curso, se obtuvo: %v", err)
+	}
+}
+
+// Una solicitud abandonada vuelve a PENDIENTE sin asesor y recupera su lugar.
+func TestReleaseAbandonedReturnsToQueue(t *testing.T) {
+	a, ctx := testApp(t)
+	f := seed(t, a, ctx, 2, 2)
+
+	first, err := a.takeNext(ctx, f.agents[0])
+	if err != nil || first != f.leads[0] {
+		t.Fatalf("toma inicial: id=%d err=%v", first, err)
+	}
+	// Con actividad reciente no se libera.
+	if _, err := a.releaseAbandoned(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var estado string
+	if err := a.pool.QueryRow(ctx, `SELECT estado_gestion FROM solicitudes_cancelacion WHERE id = $1::bigint`, first).Scan(&estado); err != nil || estado != "EN_GESTION" {
+		t.Fatalf("no debía liberarse: estado=%s err=%v", estado, err)
+	}
+	// Se simula inactividad superior al límite.
+	if _, err := a.pool.Exec(ctx, `UPDATE solicitudes_cancelacion SET last_activity_at = now() - interval '31 minutes' WHERE id = $1::bigint`, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.releaseAbandoned(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var agent *int64
+	if err := a.pool.QueryRow(ctx, `SELECT estado_gestion, assigned_agent_id FROM solicitudes_cancelacion WHERE id = $1::bigint`, first).Scan(&estado, &agent); err != nil {
+		t.Fatal(err)
+	}
+	if estado != "PENDIENTE" || agent != nil {
+		t.Fatalf("debía volver a PENDIENTE sin asesor: estado=%s agente=%v", estado, agent)
+	}
+	var liberaciones int
+	if err := a.pool.QueryRow(ctx, `SELECT count(*) FROM gestion_historial WHERE solicitud_id = $1::bigint AND accion = 'LIBERACION_AUTOMATICA' AND agent_id = $2::bigint`, first, f.agents[0]).Scan(&liberaciones); err != nil || liberaciones != 1 {
+		t.Fatalf("falta el registro de liberación: n=%d err=%v", liberaciones, err)
+	}
+	// Otro asesor la recibe de primera: conservó su posición original.
+	again, err := a.takeNext(ctx, f.agents[1])
+	if err != nil || again != first {
+		t.Fatalf("la liberada debía salir primero: id=%d err=%v", again, err)
+	}
+	// El primer asesor quedó libre y recibe la siguiente.
+	next, err := a.takeNext(ctx, f.agents[0])
+	if err != nil || next != f.leads[1] {
+		t.Fatalf("siguiente toma: id=%d err=%v", next, err)
+	}
+	if _, err := a.takeNext(ctx, f.agents[0]); !isOneActiveViolation(err) && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("error inesperado: %v", err)
+	}
+}
