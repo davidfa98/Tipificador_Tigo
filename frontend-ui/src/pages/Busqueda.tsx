@@ -1,0 +1,278 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Button, Form, Header, Icon, Message, Modal, Segment, Table } from 'semantic-ui-react';
+import { errorMessage, get, post } from '../api/client';
+import type { Solicitud, SolicitudDetail } from '../api/types';
+import { useUser } from '../auth/AuthContext';
+import EstadoLabel from '../components/EstadoLabel';
+import { Historial, SolicitudData } from '../components/SolicitudCard';
+import { formatDateTime } from '../lib/format';
+
+const CRITERIA = [
+  { key: 'auto', value: 'auto', text: 'Todo' },
+  { key: 'documento', value: 'documento', text: 'Documento' },
+  { key: 'telefono', value: 'telefono', text: 'Teléfono' },
+  { key: 'nombre', value: 'nombre', text: 'Nombre' },
+  { key: 'id', value: 'id', text: 'ID de solicitud' },
+];
+
+export default function Busqueda() {
+  const user = useUser();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const [q, setQ] = useState(params.get('q') ?? '');
+  const [by, setBy] = useState(params.get('by') ?? 'auto');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [results, setResults] = useState<Solicitud[] | null>(null);
+  const [truncated, setTruncated] = useState(false);
+
+  const [detail, setDetail] = useState<SolicitudDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [reopenObs, setReopenObs] = useState('');
+  const [reopening, setReopening] = useState(false);
+
+  // Solo el Asesor Call Center puede gestionar. Para los demás roles la
+  // búsqueda es de solo lectura (y el backend rechaza cualquier intento).
+  const canManage = user.role === 'ASESOR_CALL';
+
+  const search = useCallback(async (text: string, criterion: string) => {
+    const term = text.trim();
+    if (!term) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await get<{ items: Solicitud[]; truncated: boolean }>(
+        `/api/search?q=${encodeURIComponent(term)}&by=${encodeURIComponent(criterion)}`,
+      );
+      setResults(res.items);
+      setTruncated(res.truncated);
+    } catch (e) {
+      setResults(null);
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Permite llegar con la búsqueda ya hecha (por ejemplo, desde un aviso de duplicado).
+  useEffect(() => {
+    const initial = params.get('q');
+    if (initial) void search(initial, params.get('by') ?? 'auto');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!q.trim()) return;
+    setParams({ q: q.trim(), by }, { replace: true });
+    void search(q, by);
+  };
+
+  const openDetail = async (id: number) => {
+    setDetailLoading(true);
+    setActionError(null);
+    setReopening(false);
+    setReopenObs('');
+    try {
+      setDetail(await get<SolicitudDetail>(`/api/search/solicitudes/${id}`));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const act = async (fn: () => Promise<SolicitudDetail>, goToGestion: boolean) => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const d = await fn();
+      if (goToGestion) {
+        navigate('/gestion');
+        return;
+      }
+      setDetail(d);
+      setReopening(false);
+      setResults((prev) => prev?.map((s) => (s.id === d.solicitud.id ? d.solicitud : s)) ?? prev);
+    } catch (e) {
+      setActionError(errorMessage(e));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const s = detail?.solicitud;
+  const canRetomar =
+    s?.estado_gestion === 'RETOMAR' &&
+    (s.assigned_agent_id === user.id || s.assigned_agent_id == null || s.assigned_agent_active === false);
+
+  return (
+    <div className="tt-page">
+      <Header as="h2" className="tt-page-title">
+        Búsqueda de clientes
+        <Header.Subheader>Busca por documento, teléfono, nombre o ID de solicitud.</Header.Subheader>
+      </Header>
+
+      <Segment className="tt-card">
+        <Form onSubmit={submit}>
+          <Form.Group>
+            <Form.Select
+              id="tt-busqueda-criterio"
+              width={3}
+              aria-label="Criterio"
+              options={CRITERIA}
+              value={by}
+              onChange={(_, d) => setBy(String(d.value))}
+            />
+            <Form.Input
+              id="tt-busqueda-input"
+              width={10}
+              icon="search"
+              iconPosition="left"
+              placeholder="Ej.: 1032456789, 3001234567, María Pérez"
+              autoFocus
+              value={q}
+              onChange={(_, d) => setQ(d.value)}
+            />
+            <Form.Button width={3} primary fluid type="submit" loading={loading} disabled={loading || !q.trim()}>
+              Buscar
+            </Form.Button>
+          </Form.Group>
+        </Form>
+      </Segment>
+
+      {error && <Message negative content={error} />}
+
+      {results && (
+        <Segment className="tt-card" loading={detailLoading}>
+          {results.length === 0 ? (
+            <div className="tt-empty">
+              <Icon name="search" size="big" />
+              <p>No se encontraron solicitudes con ese dato.</p>
+            </div>
+          ) : (
+            <>
+              <Table selectable compact basic="very" className="tt-results">
+                <Table.Header>
+                  <Table.Row>
+                    <Table.HeaderCell>ID</Table.HeaderCell>
+                    <Table.HeaderCell>Cliente</Table.HeaderCell>
+                    <Table.HeaderCell>Documento</Table.HeaderCell>
+                    <Table.HeaderCell>Contacto</Table.HeaderCell>
+                    <Table.HeaderCell>Producto</Table.HeaderCell>
+                    <Table.HeaderCell>Tienda</Table.HeaderCell>
+                    <Table.HeaderCell>Estado</Table.HeaderCell>
+                    <Table.HeaderCell>Registrada</Table.HeaderCell>
+                    <Table.HeaderCell />
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
+                  {results.map((r) => (
+                    <Table.Row key={r.id} onClick={() => void openDetail(r.id)} className="tt-clickable">
+                      <Table.Cell>#{r.id}</Table.Cell>
+                      <Table.Cell>{r.nombre_cliente}</Table.Cell>
+                      <Table.Cell>
+                        {r.numero_documento}
+                        <div className="tt-sub">{r.tipo_documento}</div>
+                      </Table.Cell>
+                      <Table.Cell>{r.numero_contacto_1}</Table.Cell>
+                      <Table.Cell>
+                        {r.producto}
+                        <div className="tt-sub">{r.operacion}</div>
+                      </Table.Cell>
+                      <Table.Cell>
+                        {r.tienda}
+                        <div className="tt-sub">{r.regional}</div>
+                      </Table.Cell>
+                      <Table.Cell>
+                        <EstadoLabel estado={r.estado_gestion} />
+                        {r.resultado && <div className="tt-sub">{r.resultado}</div>}
+                      </Table.Cell>
+                      <Table.Cell>{formatDateTime(r.created_at)}</Table.Cell>
+                      <Table.Cell collapsing>
+                        <Button size="tiny" basic primary type="button" onClick={(e) => { e.stopPropagation(); void openDetail(r.id); }}>
+                          Ver
+                        </Button>
+                      </Table.Cell>
+                    </Table.Row>
+                  ))}
+                </Table.Body>
+              </Table>
+              {truncated && <p className="tt-hint">Se muestran las 50 más recientes. Afina la búsqueda para ver menos resultados.</p>}
+            </>
+          )}
+        </Segment>
+      )}
+
+      <Modal open={!!detail} onClose={() => setDetail(null)} size="large" closeIcon>
+        <Modal.Header>Detalle de la solicitud</Modal.Header>
+        {s && detail && (
+          <Modal.Content scrolling>
+            <SolicitudData s={s} />
+            {actionError && <Message negative content={actionError} />}
+            {canManage ? (
+              <div className="tt-detail-actions">
+                {s.estado_gestion === 'PENDIENTE' && (
+                  <Button primary loading={actionBusy} disabled={actionBusy} onClick={() => act(() => post(`/api/queue/${s.id}/take`), true)}>
+                    Tomar y gestionar
+                  </Button>
+                )}
+                {canRetomar && (
+                  <Button primary loading={actionBusy} disabled={actionBusy} onClick={() => act(() => post(`/api/gestion/${s.id}/retomar`), true)}>
+                    <Icon name="redo" />
+                    Retomar gestión
+                  </Button>
+                )}
+                {s.estado_gestion === 'GESTIONADO' && !reopening && (
+                  <Button basic primary onClick={() => setReopening(true)}>
+                    <Icon name="redo" />
+                    Reabrir para una gestión adicional
+                  </Button>
+                )}
+                {s.estado_gestion === 'GESTIONADO' && reopening && (
+                  <Form className="tt-reopen">
+                    <Form.TextArea
+              id="tt-busqueda-por-que-se-reabre"
+                      required
+                      label="¿Por qué se reabre?"
+                      placeholder="Explica qué quedó pendiente o qué hay que corregir."
+                      rows={2}
+                      maxLength={2000}
+                      value={reopenObs}
+                      onChange={(_, d) => setReopenObs(String(d.value ?? ''))}
+                    />
+                    <Button
+                      primary
+                      type="button"
+                      loading={actionBusy}
+                      disabled={actionBusy || reopenObs.trim().length < 5}
+                      onClick={() => act(() => post(`/api/gestion/${s.id}/reopen`, { observacion: reopenObs }), false)}
+                    >
+                      Reabrir y dejar por retomar a mi nombre
+                    </Button>
+                    <Button basic type="button" disabled={actionBusy} onClick={() => setReopening(false)}>
+                      Cancelar
+                    </Button>
+                  </Form>
+                )}
+              </div>
+            ) : (
+              <Message info size="small" className="tt-readonly">
+                <Icon name="eye" />
+                Consulta de solo lectura. La gestión la realiza el Call Center.
+              </Message>
+            )}
+            <Historial items={detail.historial} />
+          </Modal.Content>
+        )}
+        <Modal.Actions>
+          <Button onClick={() => setDetail(null)}>Cerrar</Button>
+        </Modal.Actions>
+      </Modal>
+    </div>
+  );
+}
