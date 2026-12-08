@@ -4,6 +4,7 @@ import { Button, Checkbox, Form, Header, Icon, Message, Modal, Segment } from 's
 import { ApiError, errorMessage, get, post } from '../api/client';
 import type { CatalogItem, FormRules, Solicitud } from '../api/types';
 import { useUser } from '../auth/AuthContext';
+import PageHeader from '../components/PageHeader';
 import { ESTADO_LABEL } from '../lib/format';
 import { useCatalogs } from '../lib/useCatalogs';
 import { normalizeDocument, normalizeName, onlyDigits, validDocument, validName, validPhone } from '../lib/validation';
@@ -150,10 +151,11 @@ export default function Formulario() {
 
   return (
     <div className="tt-page tt-page-medium">
-      <Header as="h2" className="tt-page-title">
-        Nueva solicitud de cancelación
-        <Header.Subheader>Los campos con * son obligatorios. La solicitud entra a la cola del Call Center.</Header.Subheader>
-      </Header>
+      <PageHeader
+        icon="edit outline"
+        title="Nueva solicitud de cancelación"
+        subtitle="Los campos con * son obligatorios. La solicitud entra a la cola del Call Center."
+      />
 
       {loadError && <Message negative content={loadError} />}
       {created && (

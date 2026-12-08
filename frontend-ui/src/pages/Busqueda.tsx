@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Button, Form, Header, Icon, Message, Modal, Segment, Table } from 'semantic-ui-react';
+import { Button, Form, Icon, Message, Modal, Segment, Table } from 'semantic-ui-react';
 import { errorMessage, get, post } from '../api/client';
 import type { Solicitud, SolicitudDetail } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import EstadoLabel from '../components/EstadoLabel';
+import PageHeader from '../components/PageHeader';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
 import { formatDateTime, GESTION_ROLES } from '../lib/format';
 
@@ -112,10 +113,7 @@ export default function Busqueda() {
 
   return (
     <div className="tt-page">
-      <Header as="h2" className="tt-page-title">
-        Búsqueda de clientes
-        <Header.Subheader>Busca por documento, teléfono, nombre o ID de solicitud.</Header.Subheader>
-      </Header>
+      <PageHeader icon="search" title="Búsqueda de clientes" subtitle="Busca por documento, teléfono, nombre o ID de solicitud." />
 
       <Segment className="tt-card">
         <Form onSubmit={submit}>
@@ -156,7 +154,7 @@ export default function Busqueda() {
             </div>
           ) : (
             <>
-              <Table selectable compact basic="very" className="tt-results">
+              <Table selectable compact basic="very" unstackable className="tt-results tt-rtable">
                 <Table.Header>
                   <Table.Row>
                     <Table.HeaderCell>ID</Table.HeaderCell>
@@ -173,27 +171,27 @@ export default function Busqueda() {
                 <Table.Body>
                   {results.map((r) => (
                     <Table.Row key={r.id} onClick={() => void openDetail(r.id)} className="tt-clickable">
-                      <Table.Cell>#{r.id}</Table.Cell>
-                      <Table.Cell>{r.nombre_cliente}</Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell className="tt-rt-id"><span className="tt-id">#{r.id}</span></Table.Cell>
+                      <Table.Cell className="tt-rt-title">{r.nombre_cliente}</Table.Cell>
+                      <Table.Cell data-label="Documento">
                         {r.numero_documento}
                         <div className="tt-sub">{r.tipo_documento}</div>
                       </Table.Cell>
-                      <Table.Cell>{r.numero_contacto_1}</Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell data-label="Contacto">{r.numero_contacto_1}</Table.Cell>
+                      <Table.Cell data-label="Producto">
                         {r.producto}
                         <div className="tt-sub">{r.operacion}</div>
                       </Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell data-label="Tienda">
                         {r.tienda}
                         <div className="tt-sub">{r.regional}</div>
                       </Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell data-label="Estado" className="tt-rt-estado">
                         <EstadoLabel estado={r.estado_gestion} />
                         {r.resultado && <div className="tt-sub">{r.resultado}</div>}
                       </Table.Cell>
-                      <Table.Cell>{formatDateTime(r.created_at)}</Table.Cell>
-                      <Table.Cell collapsing>
+                      <Table.Cell data-label="Registrada">{formatDateTime(r.created_at)}</Table.Cell>
+                      <Table.Cell collapsing className="tt-rt-actions">
                         <Button size="tiny" basic primary type="button" onClick={(e) => { e.stopPropagation(); void openDetail(r.id); }}>
                           Ver
                         </Button>

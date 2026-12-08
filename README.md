@@ -6,6 +6,7 @@ No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herr
 
 ## Contenido
 
+- [Celular y escritorio](#celular-y-escritorio)
 - [Arquitectura](#arquitectura)
 - [Roles y permisos](#roles-y-permisos)
 - [Reglas de negocio](#reglas-de-negocio)
@@ -18,6 +19,22 @@ No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herr
 - [Pendientes y límites conocidos](#pendientes-y-límites-conocidos)
 
 La referencia de la API está en [docs/API.md](docs/API.md).
+
+## Celular y escritorio
+
+La interfaz se adapta sola al tamaño de la pantalla, sin instalar nada: se entra por la misma dirección desde el navegador del celular o del computador.
+
+- **Celular y tableta vertical (hasta 860 px de ancho):** el menú de módulos pasa a una barra inferior, las tablas se muestran como tarjetas, los campos y botones tienen tamaño cómodo para el dedo y los teléfonos del cliente se pueden tocar para llamar.
+- **Tableta horizontal y ventanas angostas (hasta 1020 px):** las tablas siguen como tarjetas, en dos columnas.
+- **Escritorio:** menú superior, tablas completas y dos columnas de trabajo.
+
+Todo el tema visual (paleta Tigo, encabezados, tarjetas y reglas de celular) vive en `frontend-ui/src/theme.css`.
+
+![Ingreso y gestión en celular](docs/capturas/celular-1-ingreso-y-gestion.png)
+
+![Gestión en escritorio](docs/capturas/escritorio-2-gestion.png)
+
+Hay más capturas en [docs/capturas](docs/capturas).
 
 ## Arquitectura
 

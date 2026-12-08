@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Button, Confirm, Form, Header, Icon, Label, Message, Modal, Segment, Table } from 'semantic-ui-react';
+import { Button, Confirm, Form, Icon, Label, Message, Modal, Segment, Table } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, patch, post } from '../api/client';
 import type { Role, UserView } from '../api/types';
 import { useUser } from '../auth/AuthContext';
+import PageHeader from '../components/PageHeader';
 import { ROLE_LABEL, formatDateTime } from '../lib/format';
 import { useCatalogs } from '../lib/useCatalogs';
 
@@ -123,21 +124,16 @@ export default function Usuarios() {
 
   return (
     <div className="tt-page">
-      <div className="tt-page-head">
-        <Header as="h2" className="tt-page-title">
-          Usuarios
-          <Header.Subheader>
-            Puedes crear y administrar: {roles.map((r) => ROLE_LABEL[r]).join(', ')}
-            {fixedTienda && me.tienda ? ` de la tienda ${me.tienda}` : ''}.
-          </Header.Subheader>
-        </Header>
-        <div className="tt-page-tools">
-          <Button primary onClick={openCreate}>
-            <Icon name="user plus" />
-            Nuevo usuario
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        icon="users"
+        title="Usuarios"
+        subtitle={`Puedes crear y administrar: ${roles.map((r) => ROLE_LABEL[r]).join(', ')}${fixedTienda && me.tienda ? ` de la tienda ${me.tienda}` : ''}.`}
+      >
+        <Button className="tt-hero-button" onClick={openCreate}>
+          <Icon name="user plus" />
+          Nuevo usuario
+        </Button>
+      </PageHeader>
 
       {error && <Message negative content={error} onDismiss={() => setError(null)} />}
 
@@ -148,7 +144,7 @@ export default function Usuarios() {
             <p>Aún no hay usuarios a tu cargo.</p>
           </div>
         ) : (
-          <Table compact basic="very">
+          <Table compact basic="very" unstackable className="tt-rtable">
             <Table.Header>
               <Table.Row>
                 <Table.HeaderCell>Nombre</Table.HeaderCell>
@@ -163,11 +159,11 @@ export default function Usuarios() {
             <Table.Body>
               {users?.map((u) => (
                 <Table.Row key={u.id} disabled={busyId === u.id}>
-                  <Table.Cell>{u.full_name}</Table.Cell>
-                  <Table.Cell>{u.username}</Table.Cell>
-                  <Table.Cell>{ROLE_LABEL[u.role]}</Table.Cell>
-                  <Table.Cell>{u.tienda ?? '—'}</Table.Cell>
-                  <Table.Cell>
+                  <Table.Cell className="tt-rt-title">{u.full_name}</Table.Cell>
+                  <Table.Cell data-label="Usuario">{u.username}</Table.Cell>
+                  <Table.Cell data-label="Rol">{ROLE_LABEL[u.role]}</Table.Cell>
+                  <Table.Cell data-label="Tienda">{u.tienda ?? '—'}</Table.Cell>
+                  <Table.Cell data-label="Estado" className="tt-rt-estado">
                     {u.is_active ? (
                       <Label size="small" className="tt-estado tt-estado-gestionado">Activo</Label>
                     ) : (
@@ -176,8 +172,8 @@ export default function Usuarios() {
                     {u.locked && <Label size="small" className="tt-estado tt-estado-pendiente">Bloqueado</Label>}
                     {u.must_change_password && u.is_active && <div className="tt-sub">Debe cambiar la contraseña</div>}
                   </Table.Cell>
-                  <Table.Cell>{formatDateTime(u.last_login_at)}</Table.Cell>
-                  <Table.Cell collapsing textAlign="right">
+                  <Table.Cell data-label="Último ingreso">{formatDateTime(u.last_login_at)}</Table.Cell>
+                  <Table.Cell collapsing textAlign="right" className="tt-rt-actions">
                     <Button size="tiny" basic onClick={() => setConfirmReset(u)} disabled={busyId != null}>
                       Restablecer contraseña
                     </Button>
