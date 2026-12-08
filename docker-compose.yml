@@ -1,0 +1,101 @@
+# Ejecución local completa:
+#   cp .env.example .env
+#   docker compose up --build
+# Interfaz: http://localhost:8080   (usuarios de prueba en database/seed_dev_users.sql)
+
+x-service-env: &service-env
+  DATABASE_URL: ${DATABASE_URL}
+  DB_MAX_CONNS: ${DB_MAX_CONNS:-5}
+  DB_EXEC_MODE: ${DB_EXEC_MODE:-exec}
+  JWT_SECRET: ${JWT_SECRET}
+  APP_TIMEZONE: ${APP_TIMEZONE:-America/Bogota}
+
+x-service: &service
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tipificador
+      POSTGRES_PASSWORD: tipificador
+      POSTGRES_DB: tipificador
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # Se ejecutan en orden solo la primera vez que se crea el volumen.
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./database/seed_catalogs.sql:/docker-entrypoint-initdb.d/02-seed_catalogs.sql:ro
+      - ./database/seed_dev_users.sql:/docker-entrypoint-initdb.d/03-seed_dev_users.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tipificador -d tipificador"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  gateway-auth-service:
+    <<: *service
+    build:
+      context: ./services
+      dockerfile: gateway-auth-service/Dockerfile
+    environment:
+      <<: *service-env
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-10}
+      SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-30}
+      SESSION_MAX_MINUTES: ${SESSION_MAX_MINUTES:-480}
+      LOGIN_MAX_ATTEMPTS: ${LOGIN_MAX_ATTEMPTS:-5}
+      LOGIN_LOCK_MINUTES: ${LOGIN_LOCK_MINUTES:-15}
+      LOGIN_RATE_PER_MINUTE: ${LOGIN_RATE_PER_MINUTE:-20}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      CATALOG_SERVICE_URL: http://catalog-form-service:8082
+      LEADS_SERVICE_URL: http://leads-queue-service:8083
+      SEARCH_SERVICE_URL: http://search-reporting-service:8084
+
+  catalog-form-service:
+    <<: *service
+    build:
+      context: ./services
+      dockerfile: catalog-form-service/Dockerfile
+    environment:
+      <<: *service-env
+      CATALOG_CACHE_SECONDS: ${CATALOG_CACHE_SECONDS:-30}
+
+  leads-queue-service:
+    <<: *service
+    build:
+      context: ./services
+      dockerfile: leads-queue-service/Dockerfile
+    environment:
+      <<: *service-env
+      LEAD_ABANDON_MINUTES: ${LEAD_ABANDON_MINUTES:-30}
+      QUEUE_PAGE_SIZE: ${QUEUE_PAGE_SIZE:-50}
+      QUEUE_CACHE_SECONDS: ${QUEUE_CACHE_SECONDS:-3}
+      AGENT_SUMMARY_CACHE_SECONDS: ${AGENT_SUMMARY_CACHE_SECONDS:-15}
+
+  search-reporting-service:
+    <<: *service
+    build:
+      context: ./services
+      dockerfile: search-reporting-service/Dockerfile
+    environment:
+      <<: *service-env
+      REPORT_CACHE_SECONDS: ${REPORT_CACHE_SECONDS:-30}
+      REPORT_SCOPE_SUPERVISOR_TIENDA: ${REPORT_SCOPE_SUPERVISOR_TIENDA:-ALL}
+
+  frontend-ui:
+    build:
+      context: ./frontend-ui
+    restart: unless-stopped
+    depends_on:
+      - gateway-auth-service
+    ports:
+      - "8080:8080"
+
+volumes:
+  db-data:

@@ -1,0 +1,183 @@
+# Especificación de DigitalOcean App Platform.
+#
+# Arquitectura en producción:
+#   Internet -> ingress de App Platform
+#                 /api  -> gateway-auth-service (único servicio público)
+#                 /     -> frontend-ui (sitio estático, sin costo)
+#   gateway-auth-service -> catalog-form / leads-queue / search-reporting
+#                           por la red interna de la app (no son públicos)
+#   Los 4 servicios -> Supabase Postgres por el pooler (puerto 6543)
+#
+# Los valores REEMPLAZAR_EN_DIGITALOCEAN son secretos: NO los escribas en este
+# archivo. Cárgalos en el panel (Settings > App-Level Environment Variables,
+# marcando "Encrypt") o con doctl al crear la app. Ver README, sección Despliegue.
+name: tipificador-tigo
+region: nyc
+
+envs:
+  - key: DATABASE_URL
+    scope: RUN_TIME
+    type: SECRET
+    value: REEMPLAZAR_EN_DIGITALOCEAN
+  - key: JWT_SECRET
+    scope: RUN_TIME
+    type: SECRET
+    value: REEMPLAZAR_EN_DIGITALOCEAN
+  - key: DB_MAX_CONNS
+    scope: RUN_TIME
+    value: "5"
+  - key: DB_EXEC_MODE
+    scope: RUN_TIME
+    value: exec
+  - key: APP_TIMEZONE
+    scope: RUN_TIME
+    value: America/Bogota
+
+services:
+  - name: gateway-auth-service
+    github:
+      repo: davidfa98/Tipificador_Tigo
+      branch: main
+      deploy_on_push: true
+    source_dir: services
+    dockerfile_path: services/gateway-auth-service/Dockerfile
+    http_port: 8081
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    instance_count: 1
+    health_check:
+      http_path: /healthz
+      initial_delay_seconds: 10
+    envs:
+      - key: PORT
+        scope: RUN_TIME
+        value: "8081"
+      - key: COOKIE_SECURE
+        scope: RUN_TIME
+        value: "true"
+      - key: SESSION_IDLE_MINUTES
+        scope: RUN_TIME
+        value: "30"
+      - key: SESSION_MAX_MINUTES
+        scope: RUN_TIME
+        value: "480"
+      - key: LOGIN_MAX_ATTEMPTS
+        scope: RUN_TIME
+        value: "5"
+      - key: LOGIN_LOCK_MINUTES
+        scope: RUN_TIME
+        value: "15"
+      - key: BOOTSTRAP_ADMIN_USERNAME
+        scope: RUN_TIME
+        value: admin
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        scope: RUN_TIME
+        type: SECRET
+        value: REEMPLAZAR_EN_DIGITALOCEAN
+      - key: CATALOG_SERVICE_URL
+        scope: RUN_TIME
+        value: http://catalog-form-service:8082
+      - key: LEADS_SERVICE_URL
+        scope: RUN_TIME
+        value: http://leads-queue-service:8083
+      - key: SEARCH_SERVICE_URL
+        scope: RUN_TIME
+        value: http://search-reporting-service:8084
+
+  - name: catalog-form-service
+    github:
+      repo: davidfa98/Tipificador_Tigo
+      branch: main
+      deploy_on_push: true
+    source_dir: services
+    dockerfile_path: services/catalog-form-service/Dockerfile
+    internal_ports:
+      - 8082
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    instance_count: 1
+    health_check:
+      http_path: /healthz
+      port: 8082
+      initial_delay_seconds: 10
+    envs:
+      - key: PORT
+        scope: RUN_TIME
+        value: "8082"
+
+  - name: leads-queue-service
+    github:
+      repo: davidfa98/Tipificador_Tigo
+      branch: main
+      deploy_on_push: true
+    source_dir: services
+    dockerfile_path: services/leads-queue-service/Dockerfile
+    internal_ports:
+      - 8083
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    instance_count: 1
+    health_check:
+      http_path: /healthz
+      port: 8083
+      initial_delay_seconds: 10
+    envs:
+      - key: PORT
+        scope: RUN_TIME
+        value: "8083"
+      - key: LEAD_ABANDON_MINUTES
+        scope: RUN_TIME
+        value: "30"
+
+  - name: search-reporting-service
+    github:
+      repo: davidfa98/Tipificador_Tigo
+      branch: main
+      deploy_on_push: true
+    source_dir: services
+    dockerfile_path: services/search-reporting-service/Dockerfile
+    internal_ports:
+      - 8084
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    instance_count: 1
+    health_check:
+      http_path: /healthz
+      port: 8084
+      initial_delay_seconds: 10
+    envs:
+      - key: PORT
+        scope: RUN_TIME
+        value: "8084"
+      - key: REPORT_SCOPE_SUPERVISOR_TIENDA
+        scope: RUN_TIME
+        value: ALL
+
+static_sites:
+  - name: frontend-ui
+    github:
+      repo: davidfa98/Tipificador_Tigo
+      branch: main
+      deploy_on_push: true
+    source_dir: frontend-ui
+    environment_slug: node-js
+    build_command: npm ci && npm run build
+    output_dir: dist
+    catchall_document: index.html
+    envs:
+      - key: VITE_LOGO_URL
+        scope: BUILD_TIME
+        value: /logo.png
+      - key: VITE_APP_NAME
+        scope: BUILD_TIME
+        value: Gestión de Cancelaciones
+
+ingress:
+  rules:
+    - match:
+        path:
+          prefix: /api
+      component:
+        name: gateway-auth-service
+        preserve_path_prefix: true
+    - match:
+        path:
+          prefix: /
+      component:
+        name: frontend-ui
