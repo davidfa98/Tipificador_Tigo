@@ -6,7 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -73,27 +77,132 @@ func tempPassword() (string, error) {
 
 const cedulaTaken = "Ya existe un usuario con esa cédula."
 
+// Listado de usuarios: se busca y se pagina en la base de datos, así la
+// pantalla responde igual con veinte usuarios que con varios miles.
+const (
+	usersPageSizeDefault = 20
+	usersPageSizeMax     = 100
+	usersSearchMaxLen    = 80
+	usersSearchMaxTerms  = 5
+)
+
+// foldNameSQL deja el nombre en minúsculas y sin tildes para comparar. Debe dar
+// el mismo resultado que foldSearch, que hace lo mismo con el texto buscado.
+const foldNameSQL = `translate(lower(u.full_name),
+	'áàäâéèëêíìïîóòöôúùüûñÁÀÄÂÉÈËÊÍÌÏÎÓÒÖÔÚÙÜÛÑ', 'aaaaeeeeiiiioooouuuunaaaaeeeeiiiioooouuuun')`
+
+var searchFolder = strings.NewReplacer(
+	"á", "a", "à", "a", "ä", "a", "â", "a", "é", "e", "è", "e", "ë", "e", "ê", "e",
+	"í", "i", "ì", "i", "ï", "i", "î", "i", "ó", "o", "ò", "o", "ö", "o", "ô", "o",
+	"ú", "u", "ù", "u", "ü", "u", "û", "u", "ñ", "n")
+
+// foldSearch pasa el texto a minúsculas y le quita las tildes.
+func foldSearch(s string) string {
+	return searchFolder.Replace(strings.ToLower(s))
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// searchTerms convierte el texto buscado en patrones LIKE. Un usuario coincide
+// si cada palabra aparece en su nombre o en su cédula, sin importar el orden,
+// las mayúsculas ni las tildes. Una cédula escrita con puntos o espacios se
+// busca solo con sus dígitos.
+func searchTerms(q string) []string {
+	// Los caracteres de control no forman parte de un nombre y la base no
+	// acepta algunos (como el nulo) dentro de un texto.
+	q = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, q))
+	if utf8.RuneCountInString(q) > usersSearchMaxLen {
+		q = string([]rune(q)[:usersSearchMaxLen])
+	}
+	if q == "" {
+		return nil
+	}
+	words := strings.Fields(foldSearch(q))
+	if n := governance.NormalizeUsername(q); strings.Trim(n, "0123456789") == "" {
+		words = []string{n}
+	}
+	if len(words) > usersSearchMaxTerms {
+		words = words[:usersSearchMaxTerms]
+	}
+	for i, w := range words {
+		words[i] = "%" + likeEscaper.Replace(w) + "%"
+	}
+	return words
+}
+
+// queryInt lee un entero positivo de la consulta; si falta o es inválido usa def.
+func queryInt(r *http.Request, name string, def int) int {
+	n, err := strconv.Atoi(r.URL.Query().Get(name))
+	if err != nil || n < 1 {
+		return def
+	}
+	return n
+}
+
+// handleListUsers entrega una página de los usuarios que el actor administra.
+// Parámetros opcionales: q (nombre o cédula), role, estado (activos o
+// inactivos), page y page_size.
 func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
+	query := r.URL.Query()
+	page := queryInt(r, "page", 1)
+	pageSize := min(queryInt(r, "page_size", usersPageSizeDefault), usersPageSizeMax)
+	respond := func(users []userView, total int64) {
+		httpx.JSON(w, http.StatusOK, map[string]any{
+			"users": users, "total": total, "page": page, "page_size": pageSize,
+		})
+	}
+
 	roles := auth.CreatableRoles(c.Role)
-	if want := r.URL.Query().Get("role"); want != "" {
+	if want := query.Get("role"); want != "" {
 		if !slices.Contains(roles, want) {
-			httpx.JSON(w, http.StatusOK, map[string]any{"users": []userView{}})
+			respond([]userView{}, 0)
 			return
 		}
 		roles = []string{want}
 	}
-	rows, err := a.pool.Query(r.Context(), userViewSelect+`
+	var active *bool
+	switch query.Get("estado") {
+	case "activos":
+		active = new(bool)
+		*active = true
+	case "inactivos":
+		active = new(bool)
+	}
+
+	const where = `
 		 WHERE u.role = ANY($1::text[]) AND u.id <> $2::bigint
 		   AND ($3::bigint IS NULL OR u.tienda_id = $3::bigint)
-		 ORDER BY u.is_active DESC, u.full_name ASC
-		 LIMIT 1000`, roles, c.UserID, scopeTienda(c))
+		   AND ($4::boolean IS NULL OR u.is_active = $4::boolean)
+		   AND NOT EXISTS (
+		         SELECT 1 FROM unnest($5::text[]) AS term
+		          WHERE NOT (u.username LIKE term ESCAPE '\' OR ` + foldNameSQL + ` LIKE term ESCAPE '\'))`
+	args := []any{roles, c.UserID, scopeTienda(c), active, searchTerms(query.Get("q"))}
+
+	var total int64
+	if err := a.pool.QueryRow(r.Context(), `SELECT count(*) FROM users u`+where, args...).Scan(&total); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	users := []userView{}
+	offset := int64(page-1) * int64(pageSize)
+	if offset >= total {
+		respond(users, total)
+		return
+	}
+	rows, err := a.pool.Query(r.Context(), userViewSelect+where+`
+		 ORDER BY u.is_active DESC, u.full_name ASC, u.id ASC
+		 LIMIT $6::int OFFSET $7::bigint`, append(args, pageSize, offset)...)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
 	defer rows.Close()
-	users := []userView{}
 	for rows.Next() {
 		v, err := scanUserView(rows)
 		if err != nil {
@@ -106,7 +215,7 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"users": users})
+	respond(users, total)
 }
 
 // resolveTienda aplica las reglas de tienda para el rol destino y devuelve la
@@ -249,8 +358,7 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	errs := map[string]string{}
-	// Corregir la cédula (usuario de ingreso). Sirve también para pasar a
-	// cédula a un usuario creado antes con letras.
+	// Corregir la cédula, que es el usuario de ingreso.
 	username := target.Username
 	if in.Username != nil {
 		username = governance.NormalizeUsername(*in.Username)

@@ -66,9 +66,11 @@ services:
       - key: LOGIN_LOCK_MINUTES
         scope: RUN_TIME
         value: "15"
+      # Cédula del primer Administrador, solo números. Solo se usa si todavía no
+      # existe ningún Administrador.
       - key: BOOTSTRAP_ADMIN_USERNAME
         scope: RUN_TIME
-        value: admin
+        value: "REEMPLAZAR_POR_LA_CEDULA_DEL_ADMINISTRADOR"
       - key: BOOTSTRAP_ADMIN_PASSWORD
         scope: RUN_TIME
         type: SECRET

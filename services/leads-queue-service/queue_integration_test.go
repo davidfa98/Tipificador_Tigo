@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
 
@@ -40,6 +41,10 @@ func testApp(t *testing.T) (*app, context.Context) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	// La base de pruebas puede venir de una versión anterior del esquema.
+	if pending := dbschema.Apply(ctx, pool, schemaSteps(), 2*schemaCleanupAfter); len(pending) > 0 {
+		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
+	}
 	return &app{
 		pool: pool, loc: time.UTC, abandonAfter: 30 * time.Minute, returnSkip: 30 * time.Minute,
 		summaryCache: httpx.NewTTLCache[[]agentSummary](time.Second),
@@ -56,14 +61,15 @@ type fixture struct {
 // que queden al frente de la cola sin importar qué más haya en la base.
 func seed(t *testing.T, a *app, ctx context.Context, nAgents, nLeads int) fixture {
 	t.Helper()
-	tag := fmt.Sprintf("it%d", time.Now().UnixNano()%1_000_000_000)
+	// El usuario de ingreso es una cédula: solo dígitos.
+	tag := time.Now().UnixNano() % 1_000_000_000
 	var f fixture
 	for i := 0; i < nAgents; i++ {
 		var id int64
 		if err := a.pool.QueryRow(ctx, `
 			INSERT INTO users (username, password_hash, full_name, role)
 			VALUES ($1, 'x', 'Agente De Prueba', 'ASESOR_CALL') RETURNING id`,
-			fmt.Sprintf("%s.a%d", tag, i)).Scan(&id); err != nil {
+			fmt.Sprintf("%09d%02d", tag, i)).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		f.agents = append(f.agents, id)
@@ -74,15 +80,13 @@ func seed(t *testing.T, a *app, ctx context.Context, nAgents, nLeads int) fixtur
 		if err := a.pool.QueryRow(ctx, `
 			INSERT INTO solicitudes_cancelacion (
 				regional_id, tienda_id, operacion_id, producto_id, nombre_cliente, tipo_documento_id,
-				numero_documento, numero_contacto_1, numero_qr, habeas_data_notice_id,
-				habeas_data_accepted_at, created_by_user_id, created_at)
+				numero_documento, numero_contacto_1, numero_qr, created_by_user_id, created_at)
 			SELECT t.parent_id, t.id,
 			       (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' ORDER BY id LIMIT 1),
 			       (SELECT id FROM catalog_items WHERE catalog_type = 'PRODUCTO' ORDER BY id LIMIT 1),
 			       'CLIENTE DE PRUEBA',
 			       (SELECT id FROM catalog_items WHERE catalog_type = 'TIPO_DOCUMENTO' ORDER BY id LIMIT 1),
-			       $1, '3000000000', '3000000000',
-			       (SELECT id FROM legal_notices ORDER BY id LIMIT 1), now(), $2::bigint, $3::timestamptz
+			       $1, '3000000000', '3000000000', $2::bigint, $3::timestamptz
 			  FROM catalog_items t WHERE t.catalog_type = 'TIENDA' AND t.parent_id IS NOT NULL ORDER BY t.id LIMIT 1
 			RETURNING id`,
 			fmt.Sprintf("IT%d%04d", time.Now().UnixNano()%1_000_000_000, i), f.agents[0],
@@ -198,9 +202,6 @@ func TestReleaseAbandonedReturnsToQueue(t *testing.T) {
 // le llega a otro asesor.
 func TestReturnToQueue(t *testing.T) {
 	a, ctx := testApp(t)
-	if err := ensureHistorialActions(ctx, a.pool); err != nil {
-		t.Fatal(err)
-	}
 	f := seed(t, a, ctx, 2, 2)
 
 	first, err := a.takeNext(ctx, f.agents[0])
@@ -246,9 +247,6 @@ func TestReturnToQueue(t *testing.T) {
 // Una solicitud retomada que se devuelve vuelve a RETOMAR con el mismo asesor.
 func TestReturnRetomadaKeepsAgent(t *testing.T) {
 	a, ctx := testApp(t)
-	if err := ensureHistorialActions(ctx, a.pool); err != nil {
-		t.Fatal(err)
-	}
 	f := seed(t, a, ctx, 1, 1)
 	if _, err := a.pool.Exec(ctx, `
 		UPDATE solicitudes_cancelacion

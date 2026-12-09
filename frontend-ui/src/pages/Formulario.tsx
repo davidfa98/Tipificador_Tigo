@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { Button, Checkbox, Form, Header, Icon, Message, Modal, Segment } from 'semantic-ui-react';
+import { Button, Form, Header, Icon, Message, Segment } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, post } from '../api/client';
-import type { CatalogItem, FormRules, Solicitud } from '../api/types';
+import type { CatalogItem, Estado, FormRules, Solicitud } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
-import { ESTADO_LABEL } from '../lib/format';
+import { ESTADO_LABEL, formatDateTime } from '../lib/format';
 import { useCatalogs } from '../lib/useCatalogs';
 import { normalizeDocument, normalizeName, onlyDigits, validDocument, validName, validPhone } from '../lib/validation';
-import type { Estado } from '../api/types';
 
 interface Values {
   regional_id: number | null;
@@ -21,10 +20,38 @@ interface Values {
   numero_contacto_1: string;
   numero_contacto_2: string;
   numero_qr: string;
-  acepta_habeas_data: boolean;
 }
 
 type Errors = Partial<Record<keyof Values, string>>;
+
+// Orden de los campos en pantalla y el control que le corresponde a cada uno,
+// para llevar al asesor al primero que tenga un error.
+const FIELD_IDS: [keyof Values, string][] = [
+  ['regional_id', 'tt-formulario-regional'],
+  ['tienda_id', 'tt-formulario-tienda'],
+  ['operacion_id', 'tt-formulario-operacion'],
+  ['producto_id', 'tt-formulario-producto'],
+  ['nombre_cliente', 'tt-formulario-nombre-del-cliente'],
+  ['tipo_documento_id', 'tt-formulario-tipo-de-documento'],
+  ['numero_documento', 'tt-formulario-numero-de-documento'],
+  ['numero_contacto_1', 'tt-formulario-numero-de-contacto-1'],
+  ['numero_contacto_2', 'tt-formulario-numero-de-contacto-2-opcional'],
+  ['numero_qr', 'tt-formulario-numero-desde-donde-se-escaneo-el-qr'],
+];
+
+/** Solicitud abierta de un cliente: mientras exista no se puede registrar otra. */
+interface OpenRequest {
+  /** Tipo y número de documento a los que corresponde el aviso. */
+  key: string;
+  id: number;
+  estado: Estado;
+  created_at: string | null;
+}
+
+const clientKey = (tipo: number | null, doc: string) => `${tipo ?? ''}:${normalizeDocument(doc)}`;
+
+// Tiempo que el botón se queda mostrando la confirmación de registro.
+const SAVED_MS = 2800;
 
 const options = (items: CatalogItem[]) => items.map((i) => ({ key: i.id, value: i.id, text: i.label }));
 
@@ -46,7 +73,6 @@ export default function Formulario() {
       numero_contacto_1: '',
       numero_contacto_2: '',
       numero_qr: '',
-      acepta_habeas_data: false,
     }),
     [user.regional_id, user.tienda_id],
   );
@@ -55,17 +81,29 @@ export default function Formulario() {
   const [serverErrors, setServerErrors] = useState<Errors>({});
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false); // evita el doble envío aunque se haga doble clic
+  // Resultado del último envío. Se muestra junto al botón, que es donde el
+  // asesor tiene la vista al registrar.
   const [created, setCreated] = useState<Solicitud | null>(null);
-  const [duplicate, setDuplicate] = useState<{ id: number; estado: Estado } | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
+  const [duplicate, setDuplicate] = useState<OpenRequest | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [noticeOpen, setNoticeOpen] = useState(false);
+  // Aviso anticipado: el cliente que se está digitando ya tiene una solicitud abierta.
+  const [openRequest, setOpenRequest] = useState<OpenRequest | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
+  const savedTimer = useRef<number | undefined>(undefined);
+  const lastCheck = useRef('');
 
   useEffect(() => {
     get<FormRules>('/api/form/rules')
       .then(setRules)
       .catch((e) => setRulesError(errorMessage(e)));
   }, []);
+  useEffect(() => () => window.clearTimeout(savedTimer.current), []);
+  // El resultado queda a la vista aunque el botón esté al borde de la pantalla.
+  useEffect(() => {
+    if (created || duplicate || error) statusRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [created, duplicate, error]);
 
   const digits = rules?.phone_digits ?? 10;
   const tipoDoc = catalogs?.TIPO_DOCUMENTO.find((t) => t.id === v.tipo_documento_id) ?? null;
@@ -95,7 +133,6 @@ export default function Formulario() {
       else if (v.numero_contacto_2 === v.numero_contacto_1) e.numero_contacto_2 = 'Debe ser distinto al contacto 1.';
     }
     if (!validPhone(v.numero_qr, digits)) e.numero_qr = `Debe tener exactamente ${digits} dígitos.`;
-    if (!v.acepta_habeas_data) e.acepta_habeas_data = 'El cliente debe autorizar el tratamiento de sus datos.';
     return e;
   }, [v, tipoDoc, rules, digits]);
 
@@ -108,36 +145,85 @@ export default function Formulario() {
   const phoneIcon = (key: 'numero_contacto_1' | 'numero_contacto_2' | 'numero_qr') =>
     v[key] && validPhone(v[key], digits) && !errors[key] ? <Icon name="check circle" className="tt-ok-icon" /> : undefined;
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (submittingRef.current) return;
+  const clearResult = () => {
+    window.clearTimeout(savedTimer.current);
+    setJustSaved(false);
     setCreated(null);
     setDuplicate(null);
     setError(null);
+  };
+
+  // Lleva la vista y el cursor al primer campo con error.
+  const focusFirstError = (withErrors: Errors) => {
+    const first = FIELD_IDS.find(([key]) => withErrors[key]);
+    const el = first && document.getElementById(first[1]);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    (el.matches('input') ? el : (el.querySelector<HTMLElement>('input') ?? el)).focus({ preventScroll: true });
+  };
+
+  // Consulta si el cliente ya tiene una solicitud abierta, para avisar antes de
+  // que el asesor llene el resto. Es una ayuda: quien decide es el servidor al
+  // registrar, así que si la consulta falla no se muestra nada.
+  const checkOpenRequest = (tipoId: number | null, rawDoc: string) => {
+    const doc = normalizeDocument(rawDoc);
+    const tipo = catalogs?.TIPO_DOCUMENTO.find((t) => t.id === tipoId);
+    const key = clientKey(tipoId, doc);
+    lastCheck.current = key;
+    if (!tipo || !validDocument(doc, tipo.validation_pattern, rules?.default_document_pattern ?? '^[A-Z0-9]{5,15}$')) return;
+    get<{ abierta: { id: number; estado_gestion: Estado; created_at: string } | null }>(
+      `/api/solicitudes/abierta?tipo_documento_id=${tipo.id}&numero_documento=${encodeURIComponent(doc)}`,
+    )
+      .then((r) => {
+        if (lastCheck.current !== key) return;
+        setOpenRequest(r.abierta ? { key, id: r.abierta.id, estado: r.abierta.estado_gestion, created_at: r.abierta.created_at } : null);
+      })
+      .catch(() => undefined);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submittingRef.current) return;
+    clearResult();
     if (Object.keys(errors).length > 0) {
       setTouched(Object.fromEntries(Object.keys(v).map((k) => [k, true])));
+      setError('Faltan datos o hay datos con error. Revisa los campos marcados en rojo.');
+      focusFirstError(errors);
       return;
     }
     submittingRef.current = true;
     setSubmitting(true);
+    const key = clientKey(v.tipo_documento_id, v.numero_documento);
+    lastCheck.current = key; // una consulta previa que llegue tarde ya no aplica
     try {
-      const res = await post<{ solicitud: Solicitud }>('/api/solicitudes', {
-        ...v,
-        habeas_data_notice_id: rules?.habeas_data?.id ?? 0,
-      });
+      const res = await post<{ solicitud: Solicitud }>('/api/solicitudes', v);
       setCreated(res.solicitud);
+      setJustSaved(true);
+      savedTimer.current = window.setTimeout(() => setJustSaved(false), SAVED_MS);
       // Limpieza tras guardar: se conservan regional, tienda y operación para
       // registrar al siguiente cliente más rápido.
       setV({ ...empty, regional_id: v.regional_id, tienda_id: v.tienda_id, operacion_id: v.operacion_id });
       setTouched({});
       setServerErrors({});
-      nameRef.current?.focus();
+      setOpenRequest(null);
+      // Con teclado físico el cursor queda listo en el nombre del siguiente
+      // cliente, sin mover la pantalla para que se vea la confirmación. En
+      // celular no se enfoca: abriría el teclado encima de la confirmación.
+      if (window.matchMedia('(pointer: fine)').matches) nameRef.current?.focus({ preventScroll: true });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'duplicate_request') {
-        setDuplicate({ id: Number(err.data.solicitud_id), estado: err.data.estado as Estado });
+        const open: OpenRequest = {
+          key,
+          id: Number(err.data.solicitud_id),
+          estado: err.data.estado as Estado,
+          created_at: typeof err.data.created_at === 'string' ? err.data.created_at : null,
+        };
+        setDuplicate(open);
+        setOpenRequest(open);
       } else if (err instanceof ApiError && Object.keys(err.fields).length > 0) {
         setServerErrors(err.fields as Errors);
-        setError('Revisa los campos marcados.');
+        setError('Revisa los campos marcados en rojo.');
+        focusFirstError(err.fields as Errors);
       } else {
         setError(errorMessage(err));
       }
@@ -148,6 +234,11 @@ export default function Formulario() {
   };
 
   const loadError = catalogError || rulesError;
+  // El aviso anticipado solo vale para el documento que está escrito ahora.
+  const openNow = openRequest && openRequest.key === clientKey(v.tipo_documento_id, v.numero_documento) ? openRequest : null;
+  const openLink = (o: OpenRequest) => <Link to={`/busqueda?q=${o.id}&by=id`}>Ver la solicitud</Link>;
+  const openDetail = (o: OpenRequest) =>
+    `${ESTADO_LABEL[o.estado] ?? o.estado}${o.created_at ? `, registrada el ${formatDateTime(o.created_at)}` : ''}`;
 
   return (
     <div className="tt-page tt-page-medium">
@@ -158,20 +249,6 @@ export default function Formulario() {
       />
 
       {loadError && <Message negative content={loadError} />}
-      {created && (
-        <Message positive className="tt-success" onDismiss={() => setCreated(null)}>
-          <Message.Header>Solicitud #{created.id} registrada</Message.Header>
-          {created.nombre_cliente} · {created.tipo_documento} {created.numero_documento}. Quedó pendiente en la cola de gestión.
-        </Message>
-      )}
-      {duplicate && (
-        <Message warning onDismiss={() => setDuplicate(null)}>
-          <Message.Header>Este cliente ya tiene una solicitud abierta</Message.Header>
-          La solicitud #{duplicate.id} está en estado {ESTADO_LABEL[duplicate.estado] ?? duplicate.estado} para el mismo producto y
-          operación. No se creó una nueva. <Link to={`/busqueda?q=${duplicate.id}&by=id`}>Ver la solicitud</Link>
-        </Message>
-      )}
-      {error && <Message negative content={error} />}
 
       <Segment loading={!catalogs || !rules} className="tt-card">
         <Form onSubmit={submit} noValidate>
@@ -254,7 +331,10 @@ export default function Formulario() {
               placeholder="Selecciona"
               options={options(catalogs?.TIPO_DOCUMENTO ?? [])}
               value={v.tipo_documento_id ?? ''}
-              onChange={(_, d) => set('tipo_documento_id', Number(d.value))}
+              onChange={(_, d) => {
+                set('tipo_documento_id', Number(d.value));
+                checkOpenRequest(Number(d.value), v.numero_documento);
+              }}
               onBlur={() => touch('tipo_documento_id')}
               error={show('tipo_documento_id')}
             />
@@ -270,10 +350,20 @@ export default function Formulario() {
               onBlur={() => {
                 set('numero_documento', normalizeDocument(v.numero_documento));
                 touch('numero_documento');
+                checkOpenRequest(v.tipo_documento_id, v.numero_documento);
               }}
               error={show('numero_documento')}
             />
           </Form.Group>
+          {openNow && (
+            <div className="tt-form-note tt-form-note-warning" role="status">
+              <Icon name="warning circle" />
+              <span>
+                Este cliente ya tiene abierta la solicitud <strong>#{openNow.id}</strong> ({openDetail(openNow)}). No se puede
+                registrar otra hasta que el Call Center la cierre. {openLink(openNow)}
+              </span>
+            </div>
+          )}
           <Form.Group widths="equal">
             <Form.Input
               id="tt-formulario-numero-de-contacto-1"
@@ -315,32 +405,28 @@ export default function Formulario() {
             />
           </Form.Group>
 
-          <Segment className={`tt-habeas${show('acepta_habeas_data') ? ' tt-habeas-error' : ''}`}>
-            <Checkbox
-              checked={v.acepta_habeas_data}
-              disabled={!rules?.habeas_data}
-              onChange={(_, d) => {
-                set('acepta_habeas_data', !!d.checked);
-                touch('acepta_habeas_data');
-              }}
-              label="El cliente autoriza el tratamiento de sus datos personales (Ley 1581 de 2012). *"
-            />
-            <div className="tt-habeas-actions">
-              {rules?.habeas_data ? (
-                <button type="button" className="tt-link" onClick={() => setNoticeOpen(true)}>
-                  Leer el aviso de tratamiento de datos (versión {rules.habeas_data.version})
-                </button>
-              ) : (
-                rules && <span className="tt-error-text">No hay un aviso vigente. Avisa a tu supervisor.</span>
-              )}
-            </div>
-            {show('acepta_habeas_data') && <div className="tt-error-text">{show('acepta_habeas_data')}</div>}
-          </Segment>
-
           <div className="tt-form-actions">
-            <Button primary size="large" type="submit" loading={submitting} disabled={submitting || !catalogs || !rules}>
-              <Icon name="save" />
-              Registrar solicitud
+            <Button
+              primary
+              size="large"
+              type="submit"
+              className={`tt-submit${justSaved ? ' tt-saved' : ''}`}
+              loading={submitting}
+              disabled={submitting || !catalogs || !rules}
+            >
+              {justSaved && created ? (
+                <>
+                  <svg className="tt-check" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                  Solicitud #{created.id} registrada
+                </>
+              ) : (
+                <>
+                  <Icon name="save" />
+                  Registrar solicitud
+                </>
+              )}
             </Button>
             <Button
               type="button"
@@ -350,27 +436,43 @@ export default function Formulario() {
                 setV(empty);
                 setTouched({});
                 setServerErrors({});
-                setError(null);
+                setOpenRequest(null);
+                clearResult();
               }}
             >
               Limpiar
             </Button>
           </div>
+
+          {/* Resultado del envío, junto al botón. */}
+          <div className="tt-form-status" ref={statusRef} role="status" aria-live="polite">
+            {created && (
+              <div className="tt-form-note tt-form-note-ok">
+                <Icon name="check circle" />
+                <span>
+                  <strong>Solicitud #{created.id} registrada.</strong> {created.nombre_cliente} · {created.tipo_documento}{' '}
+                  {created.numero_documento}. Ya está en la cola del Call Center.
+                </span>
+              </div>
+            )}
+            {duplicate && (
+              <div className="tt-form-note tt-form-note-warning">
+                <Icon name="warning circle" />
+                <span>
+                  <strong>No se registró.</strong> Este cliente ya tiene abierta la solicitud #{duplicate.id} (
+                  {openDetail(duplicate)}). Podrás registrarlo de nuevo cuando esa solicitud se cierre. {openLink(duplicate)}
+                </span>
+              </div>
+            )}
+            {error && (
+              <div className="tt-form-note tt-form-note-error">
+                <Icon name="times circle" />
+                <span>{error}</span>
+              </div>
+            )}
+          </div>
         </Form>
       </Segment>
-
-      <Modal open={noticeOpen} onClose={() => setNoticeOpen(false)} size="small" closeIcon>
-        <Modal.Header>{rules?.habeas_data?.title}</Modal.Header>
-        <Modal.Content scrolling>
-          <p className="tt-legal">{rules?.habeas_data?.body}</p>
-          <p className="tt-hint">Versión {rules?.habeas_data?.version}. Lee este aviso al cliente antes de marcar la autorización.</p>
-        </Modal.Content>
-        <Modal.Actions>
-          <Button primary onClick={() => setNoticeOpen(false)}>
-            Entendido
-          </Button>
-        </Modal.Actions>
-      </Modal>
     </div>
   );
 }

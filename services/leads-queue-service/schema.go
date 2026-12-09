@@ -2,29 +2,49 @@ package main
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 )
 
-// ensureHistorialActions deja la restricción de acciones de gestion_historial
-// con la acción DEVOLUCION (devolver una gestión a la cola). Es la misma
-// sentencia idempotente de database/schema.sql: en una base ya actualizada no
-// cambia nada. Evita tener que ejecutar SQL a mano al desplegar esta versión.
-func ensureHistorialActions(ctx context.Context, pool *pgxpool.Pool) error {
-	_, err := pool.Exec(ctx, `
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-     WHERE conname = 'gestion_historial_accion_chk'
-       AND conrelid = 'gestion_historial'::regclass
-       AND pg_get_constraintdef(oid) LIKE '%DEVOLUCION%') THEN
-    ALTER TABLE gestion_historial DROP CONSTRAINT IF EXISTS gestion_historial_accion_chk;
-    ALTER TABLE gestion_historial ADD CONSTRAINT gestion_historial_accion_chk CHECK (accion IN (
-      'CREACION', 'TOMA_MANUAL', 'TOMA_AUTOMATICA', 'RETOMA', 'ACTUALIZACION',
-      'SEGUIMIENTO', 'CIERRE', 'REAPERTURA', 'LIBERACION_AUTOMATICA', 'DEVOLUCION'));
-  END IF;
-END
-$$`)
-	return err
+const (
+	// Tiempo que el servicio debe llevar en ejecución antes de borrar lo que la
+	// versión anterior todavía usa (las columnas y la tabla del tratamiento de
+	// datos). Para entonces el despliegue ya terminó y no hay vuelta atrás.
+	schemaCleanupAfter = 30 * time.Minute
+	// Cada cuánto se reintenta un ajuste del esquema que quedó pendiente.
+	schemaRetryEvery = time.Minute
+)
+
+// schemaSteps son los ajustes que dejan una base creada con una versión
+// anterior como la espera este servicio. En una base al día no cambian nada.
+func schemaSteps() []dbschema.Step {
+	cleanup := dbschema.DropHabeas
+	cleanup.After = schemaCleanupAfter
+	return []dbschema.Step{
+		dbschema.HistorialActions,
+		dbschema.HabeasOptional,
+		dbschema.OneOpenPerClient,
+		cleanup,
+	}
+}
+
+// prepareSchema aplica los ajustes al arrancar y deja reintentando en segundo
+// plano los que queden pendientes. Solo uno es indispensable: mientras el
+// tratamiento de datos siga siendo obligatorio en la base, esta versión no
+// puede registrar solicitudes, así que es mejor no arrancar (en un despliegue
+// la versión anterior sigue atendiendo) que arrancar con el formulario roto.
+func prepareSchema(ctx context.Context, pool *pgxpool.Pool, started time.Time) error {
+	pending := dbschema.Apply(ctx, pool, schemaSteps(), time.Since(started))
+	for _, st := range pending {
+		if st.Name == dbschema.HabeasOptional.Name {
+			return errors.New("la base de datos no está lista para esta versión: revisa el error anterior " +
+				"(¿se ejecutó database/schema.sql? ¿el usuario de DATABASE_URL es el dueño de las tablas?)")
+		}
+	}
+	go dbschema.Maintain(ctx, pool, pending, started, schemaRetryEvery)
+	return nil
 }

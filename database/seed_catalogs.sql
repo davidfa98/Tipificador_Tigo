@@ -1,5 +1,5 @@
 -- =============================================================================
--- Catálogos iniciales y aviso de tratamiento de datos.
+-- Catálogos iniciales.
 -- Idempotente: no duplica ni pisa valores que ya existan.
 --
 -- Los resultados y motivos de gestión son SIMULADOS. Cuando el cliente entregue
@@ -50,11 +50,3 @@ INSERT INTO catalog_items (catalog_type, code, label, sort_order, estado_resulta
   ('RESULTADO_GESTION', 'NO_CONTESTA',     'No contesta',                 50, 'RETOMAR'),
   ('RESULTADO_GESTION', 'VOLVER_A_LLAMAR', 'Volver a llamar',             60, 'RETOMAR')
 ON CONFLICT (catalog_type, code) DO NOTHING;
-
--- Aviso de tratamiento de datos personales. TEXTO PROVISIONAL: reemplázalo por
--- el texto legal oficial creando una nueva versión y desactivando la anterior.
-INSERT INTO legal_notices (code, version, title, body) VALUES (
-  'HABEAS_DATA', '1.0-provisional',
-  'Autorización de tratamiento de datos personales',
-  'En cumplimiento de la Ley 1581 de 2012 y el Decreto 1377 de 2013, el titular autoriza de manera previa, expresa e informada el tratamiento de sus datos personales (nombre, documento de identidad y números de contacto) con la finalidad exclusiva de gestionar su solicitud de cancelación o retención de servicios, contactarlo para dicha gestión y conservar la trazabilidad de la atención. El titular puede conocer, actualizar, rectificar y solicitar la supresión de sus datos, así como revocar esta autorización, a través de los canales oficiales de atención del responsable del tratamiento.'
-) ON CONFLICT (code, version) DO NOTHING;

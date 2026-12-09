@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"unicode/utf8"
 
@@ -330,13 +331,52 @@ func (a *app) handleReopen(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, map[string]string{"observacion": msg})
 		return
 	}
-	ctx := r.Context()
-	err := db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
+	err := a.reopen(r.Context(), c.UserID, id, obs)
+	var dup *errClientHasOpen
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		conflict(w, "not_reopenable", "Solo se pueden reabrir solicitudes en estado Gestionado.")
+	case errors.As(err, &dup):
+		conflict(w, "duplicate_request", fmt.Sprintf(
+			"El cliente ya tiene otra solicitud abierta, la #%d. Gestiona esa en lugar de reabrir esta.", dup.open.ID))
+	case isDuplicateViolation(err):
+		conflict(w, "duplicate_request", "El cliente ya tiene otra solicitud abierta. Gestiona esa en lugar de reabrir esta.")
+	case err != nil:
+		httpx.Internal(w, r, err)
+	default:
+		a.summaryCache.Clear()
+		a.respondTaken(w, r, id)
+	}
+}
+
+// reopen pasa una solicitud GESTIONADO a RETOMAR a nombre del asesor. Devuelve
+// pgx.ErrNoRows si la solicitud no existe o no está cerrada y *errClientHasOpen
+// si el cliente ya tiene otra solicitud abierta: reabrir vuelve a dejar la
+// solicitud abierta, así que aplica la misma regla del registro.
+func (a *app) reopen(ctx context.Context, agentID, id int64, obs string) error {
+	return db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
+		var tipoDocumentoID int64
+		var numeroDocumento string
+		if err := tx.QueryRow(ctx, `
+			SELECT tipo_documento_id, numero_documento FROM solicitudes_cancelacion
+			 WHERE id = $1::bigint`, id).Scan(&tipoDocumentoID, &numeroDocumento); err != nil {
+			return err
+		}
+		if err := lockClient(ctx, tx, tipoDocumentoID, numeroDocumento); err != nil {
+			return err
+		}
+		other, err := findOpen(ctx, tx, tipoDocumentoID, numeroDocumento, id)
+		if err != nil {
+			return err
+		}
+		if other != nil {
+			return &errClientHasOpen{open: *other}
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE solicitudes_cancelacion
 			   SET estado_gestion = 'RETOMAR', prev_estado = NULL, assigned_agent_id = $2::bigint,
 			       assigned_at = now(), managed_at = NULL
-			 WHERE id = $1::bigint AND estado_gestion = 'GESTIONADO'`, id, c.UserID)
+			 WHERE id = $1::bigint AND estado_gestion = 'GESTIONADO'`, id, agentID)
 		if err != nil {
 			return err
 		}
@@ -345,21 +385,7 @@ func (a *app) handleReopen(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO gestion_historial (solicitud_id, agent_id, accion, estado_anterior, estado_nuevo, observacion)
-			VALUES ($1::bigint, $2::bigint, 'REAPERTURA', 'GESTIONADO', 'RETOMAR', $3)`, id, c.UserID, obs)
+			VALUES ($1::bigint, $2::bigint, 'REAPERTURA', 'GESTIONADO', 'RETOMAR', $3)`, id, agentID, obs)
 		return err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		conflict(w, "not_reopenable", "Solo se pueden reabrir solicitudes en estado Gestionado.")
-		return
-	}
-	if name, dup := db.IsUniqueViolation(err); dup && name == duplicateIndex {
-		conflict(w, "duplicate_request", "El cliente ya tiene otra solicitud abierta para el mismo producto y operación. Gestiona esa solicitud.")
-		return
-	}
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	a.summaryCache.Clear()
-	a.respondTaken(w, r, id)
 }

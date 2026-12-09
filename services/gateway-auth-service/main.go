@@ -14,10 +14,14 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/config"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
 
 const serviceName = "gateway-auth-service"
+
+// Cada cuánto se reintenta un ajuste del esquema que quedó pendiente.
+const schemaRetryEvery = 5 * time.Minute
 
 type settings struct {
 	accessTTL       time.Duration
@@ -45,6 +49,7 @@ func main() {
 
 func run() error {
 	ctx := context.Background()
+	started := time.Now()
 	secret, err := config.Must("JWT_SECRET")
 	if err != nil {
 		return err
@@ -76,6 +81,11 @@ func run() error {
 	if err := a.bootstrapAdmin(ctx); err != nil {
 		return err
 	}
+	// Base creada con una versión anterior: se deja la regla de que el usuario
+	// de ingreso es la cédula. Si aún queda algún usuario con letras se
+	// reintenta hasta que lo corrijan; mientras tanto ese usuario no ingresa.
+	pending := dbschema.Apply(ctx, pool, []dbschema.Step{dbschema.CedulaUsernames}, 0)
+	go dbschema.Maintain(ctx, pool, pending, started, schemaRetryEvery)
 	go a.cleanupSessionsLoop(ctx)
 
 	mux := http.NewServeMux()
@@ -87,7 +97,6 @@ func run() error {
 	mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
 	mux.Handle("GET /api/auth/me", guard.RequireAllowPending(auth.AllRoles, a.handleMe))
 	mux.Handle("POST /api/auth/change-password", guard.RequireAllowPending(auth.AllRoles, a.handleChangePassword))
-	mux.Handle("POST /api/auth/set-cedula", guard.Require(auth.AllRoles, a.handleSetCedula))
 
 	// Usuarios: solo roles de supervisión, cada uno dentro de su alcance.
 	mux.Handle("GET /api/users", guard.Require(auth.RolesSupervision, a.handleListUsers))

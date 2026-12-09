@@ -60,9 +60,7 @@ CREATE TRIGGER catalog_items_set_updated_at BEFORE UPDATE ON catalog_items
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
   id                   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  -- Usuario de ingreso: la cédula del empleado (solo dígitos). El formato
-  -- admite letras para no bloquear a los usuarios creados antes de ese cambio;
-  -- la aplicación exige cédula al crear o corregir un usuario.
+  -- Usuario de ingreso: la cédula del empleado, solo dígitos.
   username             TEXT        NOT NULL,
   password_hash        TEXT        NOT NULL,
   full_name            TEXT        NOT NULL,
@@ -78,7 +76,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_by_user_id   BIGINT      REFERENCES users (id),
   created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT users_username_chk CHECK (username ~ '^[a-z0-9._-]{3,40}$'),
+  CONSTRAINT users_username_chk CHECK (username ~ '^[0-9]{5,12}$'),
   CONSTRAINT users_role_chk CHECK (role IN (
     'ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
     'ASESOR_CALL', 'ASESOR_TIENDA')),
@@ -113,25 +111,7 @@ CREATE INDEX IF NOT EXISTS user_sessions_user_idx ON user_sessions (user_id);
 CREATE INDEX IF NOT EXISTS user_sessions_expires_idx ON user_sessions (expires_at);
 
 -- -----------------------------------------------------------------------------
--- 3. Avisos legales (tratamiento de datos personales, Ley 1581 de 2012)
--- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS legal_notices (
-  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  code       TEXT        NOT NULL,
-  version    TEXT        NOT NULL,
-  title      TEXT        NOT NULL,
-  body       TEXT        NOT NULL,
-  is_active  BOOLEAN     NOT NULL DEFAULT TRUE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT legal_notices_code_version_key UNIQUE (code, version)
-);
-
--- Solo una versión vigente por tipo de aviso.
-CREATE UNIQUE INDEX IF NOT EXISTS legal_notices_active_key
-  ON legal_notices (code) WHERE is_active;
-
--- -----------------------------------------------------------------------------
--- 4. Solicitudes de cancelación (leads)
+-- 3. Solicitudes de cancelación (leads)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS solicitudes_cancelacion (
   id                      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -155,8 +135,6 @@ CREATE TABLE IF NOT EXISTS solicitudes_cancelacion (
   resultado_id            BIGINT      REFERENCES catalog_items (id),
   motivo_id               BIGINT      REFERENCES catalog_items (id),
   observaciones_gestion   TEXT,
-  habeas_data_notice_id   BIGINT      NOT NULL REFERENCES legal_notices (id),
-  habeas_data_accepted_at TIMESTAMPTZ NOT NULL,
   created_by_user_id      BIGINT      NOT NULL REFERENCES users (id),
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -211,17 +189,16 @@ CREATE INDEX IF NOT EXISTS solicitudes_tienda_created_idx
 CREATE UNIQUE INDEX IF NOT EXISTS solicitudes_una_en_gestion_key
   ON solicitudes_cancelacion (assigned_agent_id) WHERE estado_gestion = 'EN_GESTION';
 
--- Bloqueo de duplicados: mismo documento, producto y operación con solicitud abierta.
-CREATE UNIQUE INDEX IF NOT EXISTS solicitudes_duplicada_abierta_key
-  ON solicitudes_cancelacion (tipo_documento_id, numero_documento, producto_id, operacion_id)
-  WHERE estado_gestion <> 'GESTIONADO';
+-- Bloqueo de duplicados: un cliente solo puede tener una solicitud abierta a
+-- la vez. El índice único solicitudes_cliente_abierta_key se crea en la
+-- sección 5.3, que también actualiza las bases anteriores.
 
 DROP TRIGGER IF EXISTS solicitudes_set_updated_at ON solicitudes_cancelacion;
 CREATE TRIGGER solicitudes_set_updated_at BEFORE UPDATE ON solicitudes_cancelacion
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- -----------------------------------------------------------------------------
--- 5. Historial de gestión (auditoría)
+-- 4. Historial de gestión (auditoría)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS gestion_historial (
   id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -240,11 +217,28 @@ CREATE TABLE IF NOT EXISTS gestion_historial (
     'SEGUIMIENTO', 'CIERRE', 'REAPERTURA', 'LIBERACION_AUTOMATICA', 'DEVOLUCION'))
 );
 
--- Bases creadas antes de la acción DEVOLUCION (devolver una gestión a la cola):
--- se actualiza la restricción. leads-queue-service ejecuta esta misma sentencia
--- al arrancar, así que normalmente no hace falta correrla a mano.
+CREATE INDEX IF NOT EXISTS gestion_historial_solicitud_idx
+  ON gestion_historial (solicitud_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS gestion_historial_agente_idx
+  ON gestion_historial (agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS gestion_historial_created_at_idx
+  ON gestion_historial (created_at);
+
+-- -----------------------------------------------------------------------------
+-- 5. Reglas que también actualizan una base creada con una versión anterior
+-- En una base nueva solo crean el índice de duplicados; en una base anterior
+-- la dejan igual a una nueva. Cada bloque se puede ejecutar varias veces.
+--
+-- Los microservicios aplican estos mismos bloques por su cuenta al arrancar
+-- (services/shared/dbschema), así que al actualizar la plataforma normalmente
+-- no hace falta correr este archivo a mano.
+-- -----------------------------------------------------------------------------
+
+-- 5.1 El historial acepta la acción DEVOLUCION (devolver una gestión a la cola).
 DO $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
      WHERE conname = 'gestion_historial_accion_chk'
@@ -258,12 +252,71 @@ BEGIN
 END
 $$;
 
-CREATE INDEX IF NOT EXISTS gestion_historial_solicitud_idx
-  ON gestion_historial (solicitud_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS gestion_historial_agente_idx
-  ON gestion_historial (agent_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS gestion_historial_created_at_idx
-  ON gestion_historial (created_at);
+-- 5.2 Se retiró el tratamiento de datos personales: sobran las dos columnas de
+-- la solicitud y la tabla de avisos legales de las bases anteriores.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF EXISTS (
+    SELECT 1 FROM pg_attribute
+     WHERE attrelid = 'solicitudes_cancelacion'::regclass
+       AND attname IN ('habeas_data_notice_id', 'habeas_data_accepted_at')
+       AND NOT attisdropped) THEN
+    ALTER TABLE solicitudes_cancelacion
+      DROP COLUMN IF EXISTS habeas_data_notice_id,
+      DROP COLUMN IF EXISTS habeas_data_accepted_at;
+  END IF;
+  IF to_regclass('legal_notices') IS NOT NULL THEN
+    DROP TABLE legal_notices;
+  END IF;
+END
+$$;
+
+-- 5.3 Un cliente, una solicitud abierta: el mismo tipo y número de documento no
+-- puede tener dos solicitudes en PENDIENTE, EN_GESTION o RETOMAR. Con todas en
+-- GESTIONADO se puede registrar una nueva. Reemplaza la regla anterior, que
+-- también miraba el producto y la operación.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF to_regclass('solicitudes_cliente_abierta_key') IS NULL THEN
+    IF EXISTS (
+      SELECT 1 FROM solicitudes_cancelacion
+       WHERE estado_gestion <> 'GESTIONADO'
+       GROUP BY tipo_documento_id, numero_documento
+      HAVING count(*) > 1) THEN
+      RAISE WARNING 'Hay clientes con más de una solicitud abierta: no se creó el índice solicitudes_cliente_abierta_key. Al cerrar o borrar las repetidas se crea solo.';
+      RETURN;
+    END IF;
+    CREATE UNIQUE INDEX solicitudes_cliente_abierta_key
+      ON solicitudes_cancelacion (tipo_documento_id, numero_documento)
+      WHERE estado_gestion <> 'GESTIONADO';
+  END IF;
+  DROP INDEX IF EXISTS solicitudes_duplicada_abierta_key;
+END
+$$;
+
+-- 5.4 El usuario de ingreso es la cédula, solo dígitos.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_username_chk' AND conrelid = 'users'::regclass
+       AND pg_get_constraintdef(oid) LIKE '%[0-9]{5,12}%') THEN
+    RETURN;
+  END IF;
+  IF EXISTS (SELECT 1 FROM users WHERE username !~ '^[0-9]{5,12}$') THEN
+    RAISE WARNING 'Hay usuarios cuyo usuario de ingreso no es una cédula: no se endureció la regla users_username_chk. Al corregirlos o borrarlos se aplica sola.';
+    RETURN;
+  END IF;
+  ALTER TABLE users DROP CONSTRAINT IF EXISTS users_username_chk;
+  ALTER TABLE users ADD CONSTRAINT users_username_chk CHECK (username ~ '^[0-9]{5,12}$');
+END
+$$;
 
 -- -----------------------------------------------------------------------------
 -- 6. Seguridad en Supabase
@@ -275,6 +328,5 @@ CREATE INDEX IF NOT EXISTS gestion_historial_created_at_idx
 ALTER TABLE catalog_items           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users                   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_sessions           ENABLE ROW LEVEL SECURITY;
-ALTER TABLE legal_notices           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE solicitudes_cancelacion ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gestion_historial       ENABLE ROW LEVEL SECURITY;

@@ -26,7 +26,6 @@ const (
 var (
 	phoneRe     = regexp.MustCompile(`^[0-9]{10}$`)
 	nameRe      = regexp.MustCompile(`^[A-ZÑ][A-ZÑ '.\-]*$`)
-	usernameRe  = regexp.MustCompile(`^[a-z0-9._-]{3,40}$`)
 	cedulaRe    = regexp.MustCompile(`^[0-9]{5,12}$`)
 	cedulaSepRe = regexp.MustCompile(`^[0-9][0-9 .,'-]*$`)
 	emailRe     = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$`)
@@ -163,9 +162,9 @@ func ValidEmail(s string) bool { return len(s) <= 254 && emailRe.MatchString(s) 
 // CedulaRuleMessage describe la regla de la cédula con la que se ingresa.
 const CedulaRuleMessage = "Escribe la cédula solo con números, entre 5 y 12 dígitos."
 
-// NormalizeUsername recorta y pasa a minúsculas. El usuario de ingreso es la
-// cédula: si el texto es un número con separadores (1.023.456.789) deja solo
-// los dígitos. Los usuarios anteriores con letras se conservan tal cual.
+// NormalizeUsername prepara el usuario de ingreso, que es la cédula: recorta
+// y, si el texto es un número con separadores (1.023.456.789), deja solo los
+// dígitos. Cualquier otro texto se devuelve en minúsculas y no pasa ValidCedula.
 func NormalizeUsername(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if cedulaSepRe.MatchString(s) {
@@ -179,13 +178,9 @@ func NormalizeUsername(s string) string {
 	return s
 }
 
-// ValidUsername valida el formato general del usuario de ingreso. Lo cumplen
-// las cédulas y también los usuarios con letras creados antes de que el
-// ingreso pasara a ser con la cédula.
-func ValidUsername(s string) bool { return usernameRe.MatchString(s) }
-
 // ValidCedula valida la cédula normalizada con la que ingresa un usuario:
-// solo dígitos, de 5 a 12. Es la regla para crear o corregir usuarios.
+// solo dígitos, de 5 a 12. Es el único formato de usuario de ingreso: se exige
+// al crear o corregir un usuario y también al iniciar sesión.
 func ValidCedula(s string) bool { return cedulaRe.MatchString(s) }
 
 // NormalizeObservation recorta la observación y unifica saltos de línea.

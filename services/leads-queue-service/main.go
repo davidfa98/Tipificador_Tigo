@@ -41,6 +41,7 @@ func main() {
 }
 
 func run() error {
+	started := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -71,11 +72,10 @@ func run() error {
 		queueCache:    httpx.NewTTLCache[queueSnapshot](config.Seconds("QUEUE_CACHE_SECONDS", 3)),
 		queueMaxItems: config.Int("QUEUE_PAGE_SIZE", 50),
 	}
-	// Bases creadas antes de la acción DEVOLUCION: se actualiza la regla del
-	// historial sin intervención manual. Si no se puede, el servicio arranca
-	// igual y solo el botón de devolver avisa que falta actualizar la base.
-	if err := ensureHistorialActions(ctx, pool); err != nil {
-		slog.Error("no se pudo actualizar la regla de acciones del historial; ejecuta database/schema.sql", "err", err)
+	// Una base creada con una versión anterior se actualiza sola, sin ejecutar
+	// SQL a mano al desplegar.
+	if err := prepareSchema(ctx, pool, started); err != nil {
+		return err
 	}
 	go a.releaseAbandonedLoop(ctx)
 
@@ -84,6 +84,7 @@ func run() error {
 
 	// Captura desde el Módulo Formulario.
 	mux.Handle("POST /api/solicitudes", guard.Require(auth.RolesFormulario, a.handleCreate))
+	mux.Handle("GET /api/solicitudes/abierta", guard.Require(auth.RolesFormulario, a.handleOpenRequest))
 
 	// Módulo Gestión. BLOQUEO DURO: solo ASESOR_CALL y ADMINISTRADOR. Ningún rol
 	// de tienda ni de supervisión puede tomar, actualizar, cerrar, retomar o reabrir.

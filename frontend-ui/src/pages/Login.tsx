@@ -3,6 +3,7 @@ import { Button, Form, Message } from 'semantic-ui-react';
 import { errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import AuthShell from '../components/AuthShell';
+import { normalizeCedula } from '../lib/validation';
 
 export default function Login() {
   const { login, notice } = useAuth();
@@ -10,9 +11,6 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // En celular se abre el teclado numérico. Quien aún entra con un usuario con
-  // letras (creado antes del ingreso con cédula) puede pedir el teclado completo.
-  const [letras, setLetras] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -20,7 +18,7 @@ export default function Login() {
     setLoading(true);
     setError(null);
     try {
-      await login(username.trim(), password);
+      await login(username, password);
     } catch (err) {
       setError(errorMessage(err));
       setPassword('');
@@ -38,16 +36,17 @@ export default function Login() {
       <Form onSubmit={submit} error={!!error}>
         <Form.Input
           id="tt-login-usuario"
-          label={letras ? 'Usuario anterior' : 'Cédula'}
-          icon={letras ? 'user' : 'id card outline'}
+          label="Cédula"
+          icon="id card outline"
           iconPosition="left"
-          placeholder={letras ? 'El usuario que usabas antes' : 'Solo números, sin puntos'}
-          inputMode={letras ? 'text' : 'numeric'}
+          placeholder="Solo números, sin puntos"
+          inputMode="numeric"
           autoComplete="username"
-          autoCapitalize="none"
           autoFocus
           value={username}
-          onChange={(_, d) => setUsername(d.value)}
+          // Solo se ingresa con la cédula: el campo deja únicamente los dígitos,
+          // aunque se pegue con puntos o espacios.
+          onChange={(_, d) => setUsername(normalizeCedula(d.value))}
         />
         <Form.Input
           id="tt-login-contrasena"
@@ -60,14 +59,9 @@ export default function Login() {
           onChange={(_, d) => setPassword(d.value)}
         />
         <Message error size="small" content={error} />
-        <Button primary fluid size="large" type="submit" loading={loading} disabled={loading || !username.trim() || !password}>
+        <Button primary fluid size="large" type="submit" loading={loading} disabled={loading || !username || !password}>
           Ingresar
         </Button>
-        <p className="tt-login-alt">
-          <button type="button" className="tt-link" onClick={() => setLetras((v) => !v)}>
-            {letras ? 'Ingresar con mi cédula' : '¿Aún entras con un usuario con letras?'}
-          </button>
-        </p>
       </Form>
     </AuthShell>
   );

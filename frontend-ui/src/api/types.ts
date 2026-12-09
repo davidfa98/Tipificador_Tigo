@@ -17,8 +17,6 @@ export interface Profile {
   tienda: string | null;
   regional_id: number | null;
   must_change_password: boolean;
-  /** Usuario creado antes del ingreso con cédula: debe registrarla una vez. */
-  must_set_cedula: boolean;
   creatable_roles: Role[];
 }
 
@@ -59,7 +57,6 @@ export interface FormRules {
   default_document_pattern: string;
   observation_min_length: number;
   observation_max_length: number;
-  habeas_data: { id: number; version: string; title: string; body: string } | null;
 }
 
 export interface Solicitud {
@@ -149,6 +146,14 @@ export interface UserView {
   locked: boolean;
   last_login_at: string | null;
   created_at: string;
+}
+
+/** Una página del listado de usuarios, ya filtrada y ordenada por el servidor. */
+export interface UsersPage {
+  users: UserView[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
 export interface Dashboard {

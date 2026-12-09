@@ -75,7 +75,7 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 ├── .github/workflows/ci.yml  Pruebas automáticas
 ├── database/
 │   ├── schema.sql            Tablas, restricciones e índices
-│   ├── seed_catalogs.sql     Catálogos iniciales y aviso de datos personales
+│   ├── seed_catalogs.sql     Catálogos iniciales
 │   └── seed_dev_users.sql    Usuarios de prueba (solo local)
 ├── services/                 Microservicios en Go
 ├── frontend-ui/              React + Semantic UI
@@ -106,12 +106,12 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 - **Una gestión a la vez:** un asesor no puede tener dos solicitudes en gestión. Lo garantiza un índice único en la base de datos.
 - **Resultado de la gestión:** cada resultado del catálogo define si la solicitud queda `GESTIONADO` (cerrada) o `RETOMAR` (requiere otra gestión, por ejemplo "No contesta").
 - **Retomar:** sirve para hacer una gestión adicional. Un Asesor Call Center (o el Administrador) puede reabrir desde Búsqueda una solicitud ya gestionada, con observación obligatoria, y queda por retomar a su nombre. Si el asesor asignado está inactivo, otro asesor puede asumirla.
-- **Duplicados:** no se puede registrar una solicitud si el mismo documento ya tiene una abierta para el mismo producto y operación.
+- **Duplicados:** un cliente (tipo y número de documento) solo puede tener una solicitud abierta a la vez, sin importar el producto, la operación o la tienda. Mientras esté pendiente, en gestión o por retomar, el formulario no deja registrarlo de nuevo y muestra cuál es la solicitud abierta. Cuando se cierra, se puede volver a registrar. Tampoco se puede reabrir una solicitud cerrada si el cliente ya tiene otra abierta.
 - **Liberación automática:** una solicitud en gestión sin actividad durante 30 minutos vuelve a la cola y conserva su posición original. Si venía de retomar, vuelve a retomar con el mismo asesor.
 - **Devolver a la cola:** el asesor no tiene que esperar esos 30 minutos. Con el botón **Devolver a la cola** libera de inmediato su gestión en curso, con un motivo obligatorio que queda en el historial, y puede tomar otra. La solicitud vuelve a su posición original, disponible para cualquier asesor (si venía de retomar, vuelve a sus solicitudes por retomar). Durante 30 minutos la toma automática no le entrega a ese asesor la solicitud que devolvió, salvo que sea la única pendiente.
-- **Ingreso con cédula:** el usuario de ingreso de cada persona es su cédula, solo números. Quien fue creado antes con un usuario con letras entra una última vez con ese usuario y la plataforma le pide registrar su cédula; quien lo administra también puede ponérsela desde **Usuarios**, con el botón Editar.
+- **Ingreso con cédula:** el usuario de ingreso de cada persona es su cédula, solo números. No se puede entrar con un usuario de letras. Si la cédula de alguien quedó mal, quien lo administra la corrige desde **Usuarios**, con el botón Editar.
+- **Usuarios:** el listado se busca por nombre o cédula, se filtra por rol y estado y se pagina de 20 en 20 en el servidor, así responde igual con pocos usuarios que con miles.
 - **Gobernanza de datos:** nombres en mayúsculas, sin tildes ni espacios dobles; teléfonos de exactamente 10 dígitos; documento validado según su tipo; solo valores de catálogos activos. Las reglas se aplican en la interfaz y otra vez en el backend, y la base de datos las refuerza con restricciones `CHECK`.
-- **Tratamiento de datos (Ley 1581 de 2012):** el formulario exige marcar la autorización del cliente. Se guarda la fecha, el usuario que la registró y la versión del aviso aceptado.
 - **Tienda asignada:** los asesores y supervisores de tienda tienen una tienda. El formulario la carga sola y el backend no acepta otra.
 
 ### Estados
@@ -221,7 +221,7 @@ El primer despliegue falla a propósito mientras esas variables tengan el texto 
 
 ### 3. Primer ingreso
 
-1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. La plataforma te obliga a cambiarla. Si en esa variable quedó un usuario con letras (por ejemplo `admin`), entra con él: la plataforma te pide registrar tu cédula una sola vez y desde ahí ingresas con ella.
+1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. La plataforma te obliga a cambiarla. Esa variable debe ser una cédula (solo números): con otro valor el servicio no arranca mientras no exista un Administrador.
 2. Crea al Coordinador. El Coordinador crea a los supervisores y cada supervisor crea a sus asesores.
 3. Cuando el Administrador ya exista puedes borrar `BOOTSTRAP_ADMIN_PASSWORD` en DigitalOcean; solo se usa si no hay ningún Administrador.
 
@@ -240,16 +240,6 @@ UPDATE catalog_items SET is_active = FALSE
 ```
 
 Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cliente entregue la lista final. Los cambios hechos por SQL tardan hasta 30 segundos en verse por la caché de catálogos.
-
-**Cambiar el aviso de tratamiento de datos.** El texto incluido es provisional. Para publicar el oficial:
-
-```sql
-UPDATE legal_notices SET is_active = FALSE WHERE code = 'HABEAS_DATA';
-INSERT INTO legal_notices (code, version, title, body)
-VALUES ('HABEAS_DATA', '2.0', 'Autorización de tratamiento de datos personales', 'Texto legal oficial…');
-```
-
-Cada solicitud conserva la versión que aceptó el cliente.
 
 **Informes del Supervisor Tienda.** Por defecto ve todas las tiendas. Para limitarlo a su tienda, pon `REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA` en `search-reporting-service`.
 
@@ -280,7 +270,7 @@ Orden sugerido para escalar: pasar Supabase a un plan pago antes de salir en viv
 
 ## Pendientes y límites conocidos
 
-- **Texto legal:** el aviso de tratamiento de datos es provisional y debe reemplazarse por el oficial.
+- **Tratamiento de datos:** la plataforma no registra la autorización de tratamiento de datos del cliente (Ley 1581 de 2012). Se retiró a pedido de la operación; si más adelante se necesita, hay que volver a incluirla.
 - **Catálogos de resultados y motivos:** son simulados.
 - **Despliegue:** `.do/app.yaml` se preparó según la documentación de App Platform, pero no se ha desplegado todavía en una cuenta real. Puede requerir ajustes menores en el primer despliegue.
 - **Retención de datos:** no hay archivado automático de solicitudes antiguas. Conviene definir una política antes de que la base crezca.
