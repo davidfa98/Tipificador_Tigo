@@ -95,7 +95,7 @@ func run() error {
 			cookieSecure:    config.Bool("COOKIE_SECURE", true),
 		},
 		limiter: ratelimit.New(config.Int("LOGIN_RATE_PER_MINUTE", 20), time.Minute),
-		failures: ratelimit.New(config.Int("LOGIN_IP_MAX_FAILURES", 30),
+		failures: ratelimit.New(config.Int("LOGIN_IP_MAX_FAILURES", 100),
 			config.Minutes("LOGIN_IP_BLOCK_MINUTES", 15)),
 		turnstile: ts,
 	}

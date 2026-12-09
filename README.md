@@ -294,7 +294,7 @@ Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cl
 
 **Tiempos de sesión y de abandono.** `SESSION_IDLE_MINUTES`, `SESSION_MAX_MINUTES`, `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES` y `LEAD_ABANDON_MINUTES`. Todas las variables están explicadas en `.env.example`.
 
-**Límites contra bots.** `LOGIN_RATE_PER_MINUTE`, `LOGIN_IP_MAX_FAILURES` y `LOGIN_IP_BLOCK_MINUTES` para el ingreso; `FORM_RATE_PER_MINUTE` y `FORM_LOOKUP_RATE_PER_MINUTE` para el formulario; `SEARCH_RATE_PER_MINUTE` y `SEARCH_DETAIL_RATE_PER_MINUTE` para la búsqueda. Los valores por defecto están pensados para una persona trabajando rápido; súbelos solo si alguien legítimo llega al tope.
+**Límites contra bots.** `LOGIN_RATE_PER_MINUTE`, `LOGIN_IP_MAX_FAILURES` y `LOGIN_IP_BLOCK_MINUTES` para el ingreso; `FORM_RATE_PER_MINUTE` y `FORM_LOOKUP_RATE_PER_MINUTE` para el formulario; `SEARCH_RATE_PER_MINUTE` y `SEARCH_DETAIL_RATE_PER_MINUTE` para la búsqueda. Los valores por defecto están pensados para una persona trabajando rápido; súbelos solo si alguien legítimo llega al tope. Los límites del ingreso cuentan por dirección IP: si toda una sede sale a internet por la misma dirección, los intentos de todos suman. Con muchas personas entrando a la vez (un cambio de turno), sube `LOGIN_RATE_PER_MINUTE` y `LOGIN_IP_MAX_FAILURES`.
 
 ## Capacidad y escalamiento
 
@@ -312,7 +312,7 @@ Orden sugerido para escalar: pasar Supabase a un plan pago antes de salir en viv
 - Contraseñas con bcrypt (costo 12). Las contraseñas temporales se muestran una sola vez y nunca se guardan en claro.
 - Token de acceso de 10 minutos que vive solo en la memoria del navegador. La sesión se renueva con una cookie `HttpOnly`, `Secure` y `SameSite=Strict` que JavaScript no puede leer.
 - Cierre de sesión a los 30 minutos de inactividad y tope de 8 horas por sesión. Desactivar un usuario o restablecer su contraseña cierra sus sesiones.
-- **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de 20 intentos por minuto por dirección IP; bloqueo de 15 minutos de la dirección IP que acumule 30 fallos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
+- **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de 20 intentos por minuto por dirección IP; bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
 - **Límite de envíos:** cada usuario puede registrar hasta 10 solicitudes por minuto en el formulario y hacer hasta 30 búsquedas por minuto. Al pasarse recibe `429` y un aviso para esperar.
 - **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
 - **Datos ocultos según el caso:** la cédula y los teléfonos salen del servidor ya ocultos (solo los últimos 3 dígitos) en Búsqueda, en la cola y en los listados, para todos los roles. Solo el asesor que tiene tomada una solicitud recibe sus datos completos.
