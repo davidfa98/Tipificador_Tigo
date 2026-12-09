@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -163,21 +162,16 @@ func (a *app) routes(mux *http.ServeMux) {
 }
 
 // httpsOnly refuerza el uso de HTTPS en producción (COOKIE_SECURE=true): pide
-// al navegador que nunca vuelva a usar http con este sitio y, si una petición
-// llegó al borde por http, la manda a https en lugar de atenderla.
+// al navegador que nunca vuelva a usar http con este sitio (HSTS). La
+// redirección de http a https la hace el borde (DigitalOcean App Platform la
+// aplica siempre); aquí no se redirige porque, detrás de un proxy que termina
+// TLS, este servicio no ve de forma confiable con qué protocolo llegó la
+// petición original.
 func (a *app) httpsOnly(next http.Handler) http.Handler {
 	if !a.cfg.cookieSecure {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "http") {
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				httpx.Error(w, http.StatusBadRequest, "https_required", "Usa https para conectarte.")
-				return
-			}
-			http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusPermanentRedirect)
-			return
-		}
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		next.ServeHTTP(w, r)
 	})

@@ -6,22 +6,27 @@
 --
 -- El usuario de ingreso es la cédula. Estas son cédulas inventadas.
 -- Contraseña de todos los usuarios de prueba: Prueba2026*
+--
+-- Entidad: los asesores de Call Center de prueba quedan uno en Coltel, uno en
+-- Tigo y uno en Mixto (sin entidad, atiende todas). Los demás quedan en Mixto.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
-INSERT INTO users (username, password_hash, full_name, role, tienda_id, must_change_password)
+INSERT INTO users (username, password_hash, full_name, role, tienda_id, entidad_id, must_change_password)
 SELECT u.username, crypt('Prueba2026*', gen_salt('bf', 10)), u.full_name, u.role,
        (SELECT id FROM catalog_items WHERE catalog_type = 'TIENDA' AND code = u.tienda_code),
+       (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' AND code = u.entidad_code),
        FALSE
 FROM (VALUES
-  ('1000000001', 'Administrador General',    'ADMINISTRADOR',     NULL),
-  ('1000000002', 'Coordinador Operativo',    'COORDINADOR',       NULL),
-  ('1000000003', 'Supervisor Call Center',   'SUPERVISOR_CALL',   NULL),
-  ('1000000004', 'Supervisor Tienda Bogota', 'SUPERVISOR_TIENDA', 'BOGOTA'),
-  ('1000000005', 'Asesor Call Uno',          'ASESOR_CALL',       NULL),
-  ('1000000006', 'Asesor Call Dos',          'ASESOR_CALL',       NULL),
-  ('1000000007', 'Asesor Tienda Bogota',     'ASESOR_TIENDA',     'BOGOTA'),
-  ('1000000008', 'Asesor Tienda Medellin',   'ASESOR_TIENDA',     'MEDELLIN')
-) AS u (username, full_name, role, tienda_code)
+  ('1000000001', 'Administrador General',    'ADMINISTRADOR',     NULL,       NULL),
+  ('1000000002', 'Coordinador Operativo',    'COORDINADOR',       NULL,       NULL),
+  ('1000000003', 'Supervisor Call Center',   'SUPERVISOR_CALL',   NULL,       NULL),
+  ('1000000004', 'Supervisor Tienda Bogota', 'SUPERVISOR_TIENDA', 'BOGOTA',   NULL),
+  ('1000000005', 'Asesor Call Uno',          'ASESOR_CALL',       NULL,       'COLTEL'),
+  ('1000000006', 'Asesor Call Dos',          'ASESOR_CALL',       NULL,       'TIGO'),
+  ('1000000007', 'Asesor Tienda Bogota',     'ASESOR_TIENDA',     'BOGOTA',   NULL),
+  ('1000000008', 'Asesor Tienda Medellin',   'ASESOR_TIENDA',     'MEDELLIN', NULL),
+  ('1000000009', 'Asesor Call Mixto',        'ASESOR_CALL',       NULL,       NULL)
+) AS u (username, full_name, role, tienda_code, entidad_code)
 ON CONFLICT (username) DO NOTHING;

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { post, refreshSession, setAccessToken, setSessionLostHandler } from '../api/client';
+import { post, refreshSession, setAccessToken, setSessionLostHandler, setSessionRefreshedHandler } from '../api/client';
 import type { Profile, Session } from '../api/types';
 
 type Status = 'loading' | 'anonymous' | 'authenticated';
@@ -9,7 +9,8 @@ interface AuthState {
   user: Profile | null;
   /** Mensaje para la pantalla de login (por ejemplo, sesión cerrada por inactividad). */
   notice: string | null;
-  login: (username: string, password: string) => Promise<void>;
+  /** turnstileToken: resultado de la verificación anti-bot, cuando está activa. */
+  login: (username: string, password: string, turnstileToken?: string) => Promise<void>;
   logout: (notice?: string) => Promise<void>;
   /** Aplica una sesión renovada (por ejemplo, tras cambiar la contraseña). */
   applySession: (session: Session) => void;
@@ -59,9 +60,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setSessionLostHandler(null);
   }, [clear]);
 
+  // Cada renovación de la sesión trae el perfil al día: si cambiaron los
+  // permisos del rol o la entidad del usuario, el menú y las pantallas se
+  // actualizan sin volver a iniciar sesión.
+  useEffect(() => {
+    setSessionRefreshedHandler((session) => {
+      idleSeconds.current = session.idle_timeout_seconds || 1800;
+      setUser((prev) => (prev && sameProfile(prev, session.user) ? prev : session.user));
+      setStatus('authenticated');
+    });
+    return () => setSessionRefreshedHandler(null);
+  }, []);
+
   const login = useCallback(
-    async (username: string, password: string) => {
-      const session = await post<Session>('/api/auth/login', { username, password });
+    async (username: string, password: string, turnstileToken?: string) => {
+      const session = await post<Session>('/api/auth/login', {
+        username,
+        password,
+        ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+      });
       setNotice(null);
       applySession(session);
     },
@@ -103,6 +120,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [status, user, notice, login, logout, applySession],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+/** Evita volver a pintar toda la aplicación cuando el perfil renovado es igual. */
+function sameProfile(a: Profile, b: Profile): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 export function useAuth(): AuthState {

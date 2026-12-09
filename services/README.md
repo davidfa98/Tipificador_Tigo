@@ -8,7 +8,9 @@ Un solo módulo de Go con cuatro binarios independientes y un paquete común.
 | `catalog-form-service/` | Catálogos dinámicos y reglas del formulario. |
 | `leads-queue-service/` | Registro de solicitudes, cola FIFO y gestión. |
 | `search-reporting-service/` | Búsqueda de solo lectura e informes. |
-| `shared/auth` | Roles, matriz de permisos y validación de tokens. |
+| `shared/auth` | Roles, módulos, matriz de permisos configurable (inicial, casillas fijas y lectura desde la base) y validación de tokens. |
+| `shared/pii` | Cifrado de cédula y teléfonos (AES-256-GCM), huellas para buscar y ocultamiento de datos. |
+| `shared/ratelimit` | Límites por minuto contra envíos automatizados. |
 | `shared/governance` | Normalización y validación de datos. |
 | `shared/formrules` | Validación del formulario contra catálogos activos. |
 | `shared/solicitud` | Lectura de solicitudes e historial. |

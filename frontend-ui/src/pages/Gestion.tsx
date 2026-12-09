@@ -177,6 +177,11 @@ export default function Gestion() {
   const obsOk = obsLen >= OBS_MIN && obsLen <= OBS_MAX;
   const myRow = useMemo(() => agents.find((a) => a.agent_id === user.id), [agents, user.id]);
   const hasActive = actual != null;
+  // La entidad del asesor llega con la cola: si un supervisor la cambia, la
+  // pantalla lo refleja en la siguiente actualización, sin volver a ingresar.
+  const entidad = queue?.entidad ?? mine?.entidad ?? null;
+  const mixto = queue ? queue.entidad_id == null : true;
+  const colaDe = entidad && !mixto ? ` de ${entidad}` : '';
 
   return (
     <div className="tt-page">
@@ -184,10 +189,17 @@ export default function Gestion() {
         icon="headphones"
         title="Gestión de cancelaciones"
         subtitle="La cola se atiende de la solicitud más antigua a la más reciente."
-      />
+      >
+        {entidad && (
+          <span className="tt-entidad-chip" title="Las solicitudes que te llegan dependen de tu entidad. La asigna tu supervisor.">
+            <Icon name="building outline" />
+            {mixto ? 'Entidad Mixto: atiendes todas las operaciones' : `Entidad ${entidad}: solo te llegan solicitudes de ${entidad}`}
+          </span>
+        )}
+      </PageHeader>
 
       <StatTiles>
-        <StatTile tone="amber" icon="clock outline" label="Pendientes en cola" value={queue?.total_pendientes ?? '—'} />
+        <StatTile tone="amber" icon="clock outline" label={`Pendientes en cola${colaDe}`} value={queue?.total_pendientes ?? '—'} />
         <StatTile tone="green" icon="check" label="Cerradas por mí hoy" value={mine?.resumen_hoy.cerradas ?? '—'} />
         <StatTile tone="cyan" icon="phone" label="Seguimientos hoy" value={mine?.resumen_hoy.seguimientos ?? '—'} />
         <StatTile tone="amber" icon="redo" label="Por retomar" value={mine?.resumen_hoy.por_retomar ?? '—'} />
@@ -288,7 +300,7 @@ export default function Gestion() {
                   <Icon name="play" />
                   Tomar la siguiente (automática)
                 </Button>
-                {queue && queue.total_pendientes === 0 && <p className="tt-hint">La cola está vacía.</p>}
+                {queue && queue.total_pendientes === 0 && <p className="tt-hint">La cola{colaDe} está vacía.</p>}
               </div>
             )}
           </Segment>
@@ -334,8 +346,10 @@ export default function Gestion() {
             <Header as="h3" className="tt-card-title">
               <Icon name="list ol" />
               <Header.Content>
-                Cola de pendientes
-                <Header.Subheader>De la más antigua a la más reciente</Header.Subheader>
+                Cola de pendientes{colaDe}
+                <Header.Subheader>
+                  De la más antigua a la más reciente. Los datos del cliente se ven completos al tomar la solicitud.
+                </Header.Subheader>
               </Header.Content>
             </Header>
             <Button fluid primary loading={busy === 'next'} disabled={!!busy || hasActive || !queue || queue.total_pendientes === 0} onClick={takeNext}>
@@ -344,7 +358,7 @@ export default function Gestion() {
             </Button>
             {hasActive && <p className="tt-hint tt-hint-top">Registra el resultado de tu gestión en curso, o devuélvela, para tomar otra.</p>}
             {queue && queue.items.length === 0 ? (
-              <p className="tt-hint tt-hint-top">No hay solicitudes pendientes.</p>
+              <p className="tt-hint tt-hint-top">No hay solicitudes pendientes{colaDe}.</p>
             ) : (
               <ol className="tt-list tt-queue">
                 {(queue?.items ?? []).map((s, i) => (
@@ -393,6 +407,7 @@ export default function Gestion() {
                     <Table.Cell>
                       {a.full_name}
                       {a.en_gestion > 0 && <Label size="mini" className="tt-estado tt-estado-en_gestion tt-inline-label">En gestión</Label>}
+                      <div className="tt-sub">{a.entidad}</div>
                     </Table.Cell>
                     <Table.Cell textAlign="right">{a.cerradas_hoy}</Table.Cell>
                     <Table.Cell textAlign="right">{a.seguimientos_hoy}</Table.Cell>

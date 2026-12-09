@@ -280,8 +280,10 @@ func TestBusquedaConDatosOcultosParaTodosLosRoles(t *testing.T) {
 	// Con parte de la cédula o del teléfono no se encuentra: hay que tener el
 	// número completo.
 	tok := f.token(creator, auth.RoleAsesorTienda)
+	// El mismo teléfono con el último dígito cambiado (nunca igual al real).
+	casi := c.telefono1[:9] + string('0'+(c.telefono1[9]-'0'+1)%10)
 	for _, s := range []struct{ by, q string }{
-		{"documento", c.documento[:7]}, {"auto", c.documento[:7]}, {"auto", c.documento[3:]}, {"auto", c.telefono1[:9] + "0"},
+		{"documento", c.documento[:7]}, {"auto", c.documento[:7]}, {"auto", c.documento[3:]}, {"auto", casi},
 	} {
 		code, out, _ := f.get(tok, "/api/search?"+url.Values{"q": {s.q}, "by": {s.by}}.Encode())
 		if _, found := itemsOf(out)[c.id]; code != http.StatusOK || found {

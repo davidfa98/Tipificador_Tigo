@@ -8,6 +8,9 @@ export type Role =
 
 export type Estado = 'PENDIENTE' | 'EN_GESTION' | 'GESTIONADO' | 'RETOMAR';
 
+/** Módulos de la plataforma. Qué rol usa cada uno lo define la matriz de permisos. */
+export type Module = 'FORMULARIO' | 'GESTION' | 'BUSQUEDA' | 'INFORMES' | 'USUARIOS' | 'CATALOGOS';
+
 export interface Profile {
   id: number;
   username: string;
@@ -16,8 +19,13 @@ export interface Profile {
   tienda_id: number | null;
   tienda: string | null;
   regional_id: number | null;
+  /** Entidad del usuario: la operación que atiende. null es Mixto (todas). */
+  entidad_id: number | null;
+  entidad: string | null;
   must_change_password: boolean;
   creatable_roles: Role[];
+  /** Módulos que la matriz de permisos vigente le da a su rol. */
+  modules: Module[];
 }
 
 export interface Session {
@@ -91,6 +99,8 @@ export interface Solicitud {
   created_by: string;
   created_at: string;
   updated_at: string;
+  /** true: el nombre, el documento y los teléfonos llegan ocultos desde el servidor. */
+  datos_ocultos: boolean;
 }
 
 export interface HistoryEntry {
@@ -114,6 +124,9 @@ export interface SolicitudDetail {
 export interface QueueSnapshot {
   total_pendientes: number;
   items: Solicitud[];
+  /** Entidad de la cola que se muestra: la del asesor. null es Mixto. */
+  entidad_id: number | null;
+  entidad: string;
 }
 
 export interface MineResponse {
@@ -122,12 +135,15 @@ export interface MineResponse {
   por_retomar: Solicitud[];
   resumen_hoy: { cerradas: number; seguimientos: number; por_retomar: number };
   abandono_minutos: number;
+  entidad_id: number | null;
+  entidad: string;
 }
 
 export interface AgentSummary {
   agent_id: number;
   full_name: string;
-  username: string;
+  entidad_id: number | null;
+  entidad: string;
   cerradas_hoy: number;
   seguimientos_hoy: number;
   en_gestion: number;
@@ -141,6 +157,9 @@ export interface UserView {
   role: Role;
   tienda_id: number | null;
   tienda: string | null;
+  /** Entidad: la operación que atiende. null es Mixto. */
+  entidad_id: number | null;
+  entidad: string | null;
   is_active: boolean;
   must_change_password: boolean;
   locked: boolean;
@@ -161,6 +180,20 @@ export interface Dashboard {
   desde: string;
   generado_en: string;
   tienda_scope_id: number | null;
+  /** Filtro por entidad aplicado. null: todas las entidades. */
+  entidad_id: number | null;
+  entidad: string | null;
+  /** Cola de cada entidad. No depende del filtro. */
+  cola_por_entidad: {
+    entidad_id: number;
+    entidad: string;
+    pendientes: number;
+    en_gestion: number;
+    por_retomar: number;
+    pendiente_mas_antigua: string | null;
+    asesores: number;
+  }[];
+  asesores_mixto: number;
   general: {
     pendientes: number;
     en_gestion: number;
@@ -175,6 +208,8 @@ export interface Dashboard {
     agent_id: number;
     full_name: string;
     is_active: boolean;
+    entidad_id: number | null;
+    entidad: string;
     cerradas: number;
     seguimientos: number;
     tomadas: number;
@@ -199,4 +234,38 @@ export interface Dashboard {
     creadas: number;
     gestionadas: number;
   }[];
+}
+
+/** Matriz de roles contra módulos, con las casillas que no se pueden cambiar. */
+export interface PermissionsView {
+  roles: Role[];
+  modules: Module[];
+  matrix: Record<Role, Record<Module, boolean>>;
+  locked: Partial<Record<Role, Partial<Record<Module, { allowed: boolean; reason: string }>>>>;
+  /** Solo en la respuesta de guardar: cuántas casillas cambiaron. */
+  changes?: number;
+}
+
+export interface PermissionAuditEntry {
+  id: number;
+  changed_by_user_id: number;
+  changed_by: string;
+  role: Role;
+  module: Module;
+  allowed_before: boolean;
+  allowed_after: boolean;
+  created_at: string;
+}
+
+export interface PermissionAuditPage {
+  items: PermissionAuditEntry[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+/** Configuración pública de la pantalla de ingreso. */
+export interface AuthConfig {
+  /** Llave pública de Cloudflare Turnstile. null: sin verificación anti-bot. */
+  turnstile_site_key: string | null;
 }

@@ -17,19 +17,21 @@ const RANGES = [
 export default function Informes() {
   const user = useUser();
   const [range, setRange] = useState('today');
+  // Filtro por entidad: null es todas.
+  const [entidad, setEntidad] = useState<number | null>(null);
   const [data, setData] = useState<Dashboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    get<Dashboard>(`/api/reports/dashboard?range=${range}`)
+    get<Dashboard>(`/api/reports/dashboard?range=${range}${entidad != null ? `&entidad=${entidad}` : ''}`)
       .then((d) => {
         setData(d);
         setError(null);
       })
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setLoading(false));
-  }, [range]);
+  }, [range, entidad]);
 
   useEffect(() => {
     setLoading(true);
@@ -40,6 +42,10 @@ export default function Informes() {
   const g = data?.general;
   const rangeLabel = RANGES.find((r) => r.value === range)?.label.toLowerCase() ?? '';
   const totalResultados = data?.por_resultado.reduce((acc, r) => acc + r.cantidad, 0) ?? 0;
+  // Las entidades salen de la cola por entidad, que no depende del filtro.
+  const entidades = data?.cola_por_entidad ?? [];
+  const entidadNombre = entidad != null ? (entidades.find((e) => e.entidad_id === entidad)?.entidad ?? data?.entidad ?? null) : null;
+  const deEntidad = entidadNombre ? ` · ${entidadNombre}` : '';
   // El Supervisor Tienda ve primero la información de tiendas; los demás, la del Call Center.
   const storeFirst = user.role === 'SUPERVISOR_TIENDA';
 
@@ -49,7 +55,9 @@ export default function Informes() {
         <Icon name="headphones" />
         <Header.Content>
           Gestiones por agente
-          <Header.Subheader>Asesores Call Center · {rangeLabel}</Header.Subheader>
+          <Header.Subheader>
+            Asesores Call Center{entidadNombre ? ` que atienden ${entidadNombre}` : ''} · {rangeLabel}
+          </Header.Subheader>
         </Header.Content>
       </Header>
       <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
@@ -75,6 +83,7 @@ export default function Informes() {
               <Table.Cell className="tt-rt-title">
                 {a.full_name}
                 {!a.is_active && <span className="tt-sub"> (inactivo)</span>}
+                <div className="tt-sub tt-agent-entity">Entidad {a.entidad}</div>
               </Table.Cell>
               <Table.Cell textAlign="right" data-label="Tomadas">{a.tomadas}</Table.Cell>
               <Table.Cell textAlign="right" data-label="Cerradas"><strong>{a.cerradas}</strong></Table.Cell>
@@ -95,7 +104,7 @@ export default function Informes() {
         <Icon name="building outline" />
         <Header.Content>
           Solicitudes por tienda
-          <Header.Subheader>Registradas y gestionadas · {rangeLabel}</Header.Subheader>
+          <Header.Subheader>Registradas y gestionadas · {rangeLabel}{deEntidad}</Header.Subheader>
         </Header.Content>
       </Header>
       <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
@@ -134,7 +143,7 @@ export default function Informes() {
         <Icon name="edit outline" />
         <Header.Content>
           Registros por asesor de tienda
-          <Header.Subheader>{rangeLabel}</Header.Subheader>
+          <Header.Subheader>{rangeLabel}{deEntidad}</Header.Subheader>
         </Header.Content>
       </Header>
       <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
@@ -171,7 +180,7 @@ export default function Informes() {
         <Icon name="tasks" />
         <Header.Content>
           Cierres por resultado
-          <Header.Subheader>{rangeLabel}</Header.Subheader>
+          <Header.Subheader>{rangeLabel}{deEntidad}</Header.Subheader>
         </Header.Content>
       </Header>
       {data?.por_resultado.length === 0 ? (
@@ -195,6 +204,54 @@ export default function Informes() {
     </Segment>
   );
 
+  // Cola por entidad: cuánto hay represado en cada operación y quién la
+  // atiende, para decidir a qué asesores pasar a Mixto.
+  const colaPorEntidad = (
+    <Segment className="tt-card" key="cola-entidad">
+      <Header as="h3" className="tt-card-title">
+        <Icon name="sitemap" />
+        <Header.Content>
+          Cola por entidad
+          <Header.Subheader>
+            Estado actual de cada operación
+            {data ? ` · ${data.asesores_mixto} ${data.asesores_mixto === 1 ? 'asesor Mixto apoya' : 'asesores Mixto apoyan'} todas` : ''}
+          </Header.Subheader>
+        </Header.Content>
+      </Header>
+      <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
+        <Table.Header>
+          <Table.Row>
+            <Table.HeaderCell>Entidad</Table.HeaderCell>
+            <Table.HeaderCell textAlign="right">En cola</Table.HeaderCell>
+            <Table.HeaderCell textAlign="right">En gestión</Table.HeaderCell>
+            <Table.HeaderCell textAlign="right">Por retomar</Table.HeaderCell>
+            <Table.HeaderCell textAlign="right">Espera más antigua</Table.HeaderCell>
+            <Table.HeaderCell textAlign="right">Asesores propios</Table.HeaderCell>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {entidades.length === 0 && (
+            <Table.Row>
+              <Table.Cell colSpan={6} className="tt-hint tt-rt-title">No hay operaciones activas en el catálogo.</Table.Cell>
+            </Table.Row>
+          )}
+          {entidades.map((e) => (
+            <Table.Row key={e.entidad_id} active={e.entidad_id === entidad}>
+              <Table.Cell className="tt-rt-title">{e.entidad}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="En cola"><strong>{e.pendientes}</strong></Table.Cell>
+              <Table.Cell textAlign="right" data-label="En gestión">{e.en_gestion}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Por retomar">{e.por_retomar}</Table.Cell>
+              <Table.Cell textAlign="right" data-label="Espera más antigua">
+                {e.pendiente_mas_antigua ? ago(e.pendiente_mas_antigua).replace('hace ', '') : '—'}
+              </Table.Cell>
+              <Table.Cell textAlign="right" data-label="Asesores propios">{e.asesores}</Table.Cell>
+            </Table.Row>
+          ))}
+        </Table.Body>
+      </Table>
+    </Segment>
+  );
+
   return (
     <div className="tt-page">
       <PageHeader
@@ -204,9 +261,33 @@ export default function Informes() {
           <>
             {data ? `Actualizado ${formatDateTime(data.generado_en)}` : 'Cargando…'}
             {data?.tienda_scope_id != null && user.tienda ? ` · Solo tienda ${user.tienda}` : ''}
+            {entidadNombre ? ` · Solo ${entidadNombre}` : ''}
           </>
         }
       >
+        {entidades.length > 0 && (
+          <div className="tt-segmented" role="group" aria-label="Entidad">
+            <button
+              type="button"
+              className={`tt-segmented-item${entidad == null ? ' active' : ''}`}
+              aria-pressed={entidad == null}
+              onClick={() => setEntidad(null)}
+            >
+              Todas
+            </button>
+            {entidades.map((e) => (
+              <button
+                key={e.entidad_id}
+                type="button"
+                className={`tt-segmented-item${entidad === e.entidad_id ? ' active' : ''}`}
+                aria-pressed={entidad === e.entidad_id}
+                onClick={() => setEntidad(e.entidad_id)}
+              >
+                {e.entidad}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="tt-segmented" role="group" aria-label="Periodo">
           {RANGES.map((r) => (
             <button
@@ -225,7 +306,7 @@ export default function Informes() {
 
       {error && <Message negative content={error} />}
 
-      <StatTiles title="Estado actual de la cola">
+      <StatTiles title={`Estado actual de la cola${deEntidad}`}>
         <StatTile tone="amber" icon="clock outline" label="En cola" value={g?.pendientes ?? '—'} />
         <StatTile tone="cyan" icon="headphones" label="En gestión" value={g?.en_gestion ?? '—'} />
         <StatTile tone="amber" icon="redo" label="Por retomar" value={g?.por_retomar ?? '—'} />
@@ -236,7 +317,7 @@ export default function Informes() {
           value={g?.pendiente_mas_antigua ? ago(g.pendiente_mas_antigua).replace('hace ', '') : '—'}
         />
       </StatTiles>
-      <StatTiles title={`Actividad · ${rangeLabel}`}>
+      <StatTiles title={`Actividad · ${rangeLabel}${deEntidad}`}>
         <StatTile tone="blue" icon="edit outline" label="Solicitudes registradas" value={g?.creadas_en_rango ?? '—'} />
         <StatTile tone="green" icon="check" label="Gestionadas (cerradas)" value={g?.gestionadas_en_rango ?? '—'} />
         <StatTile icon="stopwatch" label="Tiempo promedio hasta el cierre" text value={formatDuration(g?.promedio_cierre_segundos)} />
@@ -245,7 +326,7 @@ export default function Informes() {
       {data && (
         <div className="tt-cols">
           <div className="tt-col">{storeFirst ? [tiendas, asesoresTienda, agentes] : [agentes, tiendas, asesoresTienda]}</div>
-          <div className="tt-col">{resultados}</div>
+          <div className="tt-col">{[colaPorEntidad, resultados]}</div>
         </div>
       )}
     </div>

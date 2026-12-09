@@ -73,7 +73,7 @@ func TestBloqueoTemporalPorIngresosFallidos(t *testing.T) {
 
 	// Tres fallos con cédulas distintas: ninguna cuenta llega a bloquearse,
 	// pero la dirección sí.
-	for _, username := range []string{"1000000001", "1000000002", f.cedula} {
+	for _, username := range []string{"777000000011", "777000000012", f.cedula} {
 		if code, errCode, _ := f.login(bot, username, "clave-equivocada-2026", ""); code != http.StatusUnauthorized || errCode != "invalid_credentials" {
 			t.Fatalf("intento fallido con %s: %d %s", username, code, errCode)
 		}
@@ -94,7 +94,7 @@ func TestLimiteDeIntentosDeIngresoPorMinuto(t *testing.T) {
 	f.a.limiter = ratelimit.New(3, time.Minute)
 	const ip = "203.0.113.8"
 	for i := range 3 {
-		if code, _, _ := f.login(ip, "1000000001", "clave-equivocada-2026", ""); code != http.StatusUnauthorized {
+		if code, _, _ := f.login(ip, "777000000013", "clave-equivocada-2026", ""); code != http.StatusUnauthorized {
 			t.Fatalf("intento %d: %d", i+1, code)
 		}
 	}

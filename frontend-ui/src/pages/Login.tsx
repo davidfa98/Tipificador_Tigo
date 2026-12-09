@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button, Form, Message } from 'semantic-ui-react';
-import { errorMessage } from '../api/client';
+import { ApiError, errorMessage, get } from '../api/client';
+import type { AuthConfig } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import AuthShell from '../components/AuthShell';
+import Turnstile from '../components/Turnstile';
 import { normalizeCedula } from '../lib/validation';
 
 export default function Login() {
@@ -11,6 +13,26 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Verificación anti-bot: solo se muestra si el servidor la tiene activa.
+  const [siteKey, setSiteKey] = useState<string | null>(null);
+  const [token, setToken] = useState('');
+  const [widgetRound, setWidgetRound] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    get<AuthConfig>('/api/auth/config')
+      .then((cfg) => {
+        if (!cancelled) setSiteKey(cfg.turnstile_site_key);
+      })
+      // Si no se puede leer la configuración se sigue sin la verificación: el
+      // servidor es quien decide y, si la exige, lo dirá al intentar ingresar.
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const onToken = useCallback((t: string) => setToken(t), []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -18,13 +40,24 @@ export default function Login() {
     setLoading(true);
     setError(null);
     try {
-      await login(username, password);
+      await login(username, password, token || undefined);
     } catch (err) {
       setError(errorMessage(err));
       setPassword('');
       setLoading(false);
+      // Cada verificación sirve una sola vez: se pide una nueva.
+      setToken('');
+      setWidgetRound((n) => n + 1);
+      // El servidor exige la verificación y esta pantalla aún no la mostraba.
+      if (err instanceof ApiError && err.code === 'bot_check_failed' && !siteKey) {
+        get<AuthConfig>('/api/auth/config')
+          .then((cfg) => setSiteKey(cfg.turnstile_site_key))
+          .catch(() => undefined);
+      }
     }
   };
+
+  const waitingCheck = !!siteKey && !token;
 
   return (
     <AuthShell
@@ -58,10 +91,19 @@ export default function Login() {
           value={password}
           onChange={(_, d) => setPassword(d.value)}
         />
+        {siteKey && <Turnstile key={widgetRound} siteKey={siteKey} onToken={onToken} />}
         <Message error size="small" content={error} />
-        <Button primary fluid size="large" type="submit" loading={loading} disabled={loading || !username || !password}>
+        <Button
+          primary
+          fluid
+          size="large"
+          type="submit"
+          loading={loading}
+          disabled={loading || !username || !password || waitingCheck}
+        >
           Ingresar
         </Button>
+        {waitingCheck && <p className="tt-hint tt-turnstile-hint">Completa la verificación de seguridad para ingresar.</p>}
       </Form>
     </AuthShell>
   );

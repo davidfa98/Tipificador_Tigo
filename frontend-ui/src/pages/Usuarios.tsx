@@ -4,7 +4,8 @@ import { ApiError, errorMessage, get, patch, post } from '../api/client';
 import type { Role, UserView, UsersPage } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
-import { ROLE_LABEL, formatDateTime } from '../lib/format';
+import { ROLE_LABEL, entidadLabel, formatDateTime } from '../lib/format';
+import RolesPermisos from './RolesPermisos';
 import { useCatalogs } from '../lib/useCatalogs';
 import { normalizeCedula, validCedula } from '../lib/validation';
 
@@ -19,10 +20,15 @@ interface Filters {
   q: string;
   role: Role | '';
   estado: EstadoFiltro;
+  /** '' todas, 'mixto' sin entidad, o el id de la operación. */
+  entidad: string;
   page: number;
 }
 
-const NO_FILTERS: Filters = { q: '', role: '', estado: '', page: 1 };
+const NO_FILTERS: Filters = { q: '', role: '', estado: '', entidad: '', page: 1 };
+
+// Valor del selector para "Mixto": el usuario no tiene entidad y atiende todas.
+const MIXTO = 'mixto';
 
 // Semantic UI no muestra el texto de una opción con valor vacío: "todos" tiene valor propio.
 const ALL = 'TODOS';
@@ -46,6 +52,14 @@ export default function Usuarios() {
   const me = useUser();
   const { catalogs } = useCatalogs();
   const roles = me.creatable_roles;
+  // "Roles y permisos" es exclusivo del Administrador.
+  const isAdmin = me.role === 'ADMINISTRADOR';
+  const [tab, setTab] = useState<'usuarios' | 'permisos'>('usuarios');
+  // Entidades: las operaciones del catálogo, más Mixto.
+  const entidadOptions = [
+    { key: MIXTO, value: MIXTO, text: 'Mixto (todas las operaciones)' },
+    ...(catalogs?.OPERACION ?? []).map((o) => ({ key: String(o.id), value: String(o.id), text: o.label })),
+  ];
   // El servidor busca, filtra y pagina: la pantalla solo guarda la página visible.
   const [data, setData] = useState<UsersPage | null>(null);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -60,6 +74,7 @@ export default function Usuarios() {
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<Role | ''>(roles.length === 1 ? roles[0] : '');
   const [tiendaId, setTiendaId] = useState<number | null>(null);
+  const [entidad, setEntidad] = useState<string>(MIXTO);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -72,6 +87,7 @@ export default function Usuarios() {
   const [editing, setEditing] = useState<UserView | null>(null);
   const [editName, setEditName] = useState('');
   const [editCedula, setEditCedula] = useState('');
+  const [editEntidad, setEditEntidad] = useState<string>(MIXTO);
   const [editFields, setEditFields] = useState<Record<string, string>>({});
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -85,6 +101,7 @@ export default function Usuarios() {
     if (filters.q) params.set('q', filters.q);
     if (filters.role) params.set('role', filters.role);
     if (filters.estado) params.set('estado', filters.estado);
+    if (filters.entidad) params.set('entidad', filters.entidad);
     setLoading(true);
     get<UsersPage>(`/api/users?${params}`)
       .then((r) => {
@@ -121,7 +138,7 @@ export default function Usuarios() {
     setSearch('');
     setFilters(NO_FILTERS);
   };
-  const filtered = filters.q !== '' || filters.role !== '' || filters.estado !== '';
+  const filtered = filters.q !== '' || filters.role !== '' || filters.estado !== '' || filters.entidad !== '';
   const users = data?.users ?? null;
   const total = data?.total ?? 0;
   const pageSize = data?.page_size ?? 20;
@@ -134,6 +151,7 @@ export default function Usuarios() {
     setFullName('');
     setRole(roles.length === 1 ? roles[0] : '');
     setTiendaId(fixedTienda);
+    setEntidad(MIXTO);
     setFields({});
     setFormError(null);
     setOpen(true);
@@ -151,6 +169,7 @@ export default function Usuarios() {
         full_name: fullName,
         role,
         tienda_id: needsTienda ? tiendaId : null,
+        entidad_id: entidad === MIXTO ? null : Number(entidad),
       });
       setOpen(false);
       setCopied(false);
@@ -168,6 +187,7 @@ export default function Usuarios() {
     setEditing(u);
     setEditName(u.full_name);
     setEditCedula(normalizeCedula(u.username));
+    setEditEntidad(u.entidad_id == null ? MIXTO : String(u.entidad_id));
     setEditFields({});
     setEditError(null);
   };
@@ -179,7 +199,11 @@ export default function Usuarios() {
     setEditFields({});
     setEditError(null);
     try {
-      await patch(`/api/users/${editing.id}`, { full_name: editName, username: editCedula });
+      await patch(`/api/users/${editing.id}`, {
+        full_name: editName,
+        username: editCedula,
+        entidad_id: editEntidad === MIXTO ? null : Number(editEntidad),
+      });
       setEditing(null);
       load();
     } catch (err) {
@@ -234,14 +258,41 @@ export default function Usuarios() {
         title="Usuarios"
         subtitle={`Puedes crear y administrar: ${roles.map((r) => ROLE_LABEL[r]).join(', ')}${fixedTienda && me.tienda ? ` de la tienda ${me.tienda}` : ''}.`}
       >
-        <Button className="tt-hero-button" onClick={openCreate}>
-          <Icon name="user plus" />
-          Nuevo usuario
-        </Button>
+        {isAdmin && (
+          <div className="tt-segmented" role="tablist" aria-label="Secciones de Usuarios">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'usuarios'}
+              className={`tt-segmented-item${tab === 'usuarios' ? ' active' : ''}`}
+              onClick={() => setTab('usuarios')}
+            >
+              Usuarios
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'permisos'}
+              className={`tt-segmented-item${tab === 'permisos' ? ' active' : ''}`}
+              onClick={() => setTab('permisos')}
+            >
+              Roles y permisos
+            </button>
+          </div>
+        )}
+        {tab === 'usuarios' && (
+          <Button className="tt-hero-button" onClick={openCreate}>
+            <Icon name="user plus" />
+            Nuevo usuario
+          </Button>
+        )}
       </PageHeader>
 
-      {error && <Message negative content={error} onDismiss={() => setError(null)} />}
+      {isAdmin && tab === 'permisos' && <RolesPermisos />}
 
+      {tab === 'usuarios' && error && <Message negative content={error} onDismiss={() => setError(null)} />}
+
+      {tab === 'usuarios' && (
       <Segment className="tt-card" loading={!data && !error}>
         <form
           className="tt-users-tools"
@@ -293,6 +344,19 @@ export default function Usuarios() {
             value={filters.estado || ALL}
             onChange={(_, d) => setFilters((f) => ({ ...f, estado: d.value === ALL ? '' : (d.value as EstadoFiltro), page: 1 }))}
           />
+          <Dropdown
+            id="tt-usuarios-filtro-entidad"
+            selection
+            aria-label="Filtrar por entidad"
+            className="tt-users-filter"
+            options={[
+              { key: ALL, value: ALL, text: 'Todas las entidades' },
+              { key: MIXTO, value: MIXTO, text: 'Mixto' },
+              ...(catalogs?.OPERACION ?? []).map((o) => ({ key: String(o.id), value: String(o.id), text: o.label })),
+            ]}
+            value={filters.entidad || ALL}
+            onChange={(_, d) => setFilters((f) => ({ ...f, entidad: d.value === ALL ? '' : String(d.value), page: 1 }))}
+          />
         </form>
         {data && (
           <p className="tt-users-count" role="status" aria-live="polite">
@@ -332,6 +396,7 @@ export default function Usuarios() {
                 <Table.HeaderCell>Cédula</Table.HeaderCell>
                 <Table.HeaderCell>Rol</Table.HeaderCell>
                 <Table.HeaderCell>Tienda</Table.HeaderCell>
+                <Table.HeaderCell>Entidad</Table.HeaderCell>
                 <Table.HeaderCell>Estado</Table.HeaderCell>
                 <Table.HeaderCell>Último ingreso</Table.HeaderCell>
                 <Table.HeaderCell />
@@ -344,6 +409,7 @@ export default function Usuarios() {
                   <Table.Cell data-label="Cédula">{u.username}</Table.Cell>
                   <Table.Cell data-label="Rol">{ROLE_LABEL[u.role]}</Table.Cell>
                   <Table.Cell data-label="Tienda">{u.tienda ?? '—'}</Table.Cell>
+                  <Table.Cell data-label="Entidad">{entidadLabel(u.entidad)}</Table.Cell>
                   <Table.Cell data-label="Estado" className="tt-rt-estado">
                     {u.is_active ? (
                       <Label size="small" className="tt-estado tt-estado-gestionado">Activo</Label>
@@ -388,6 +454,7 @@ export default function Usuarios() {
           </div>
         )}
       </Segment>
+      )}
 
       <Modal open={open} onClose={() => !saving && setOpen(false)} size="tiny" closeIcon>
         <Modal.Header>Nuevo usuario</Modal.Header>
@@ -436,6 +503,19 @@ export default function Usuarios() {
                 error={fields.tienda_id || undefined}
               />
             )}
+            <Form.Select
+              id="tt-usuarios-entidad"
+              required
+              label="Entidad"
+              options={entidadOptions}
+              value={entidad}
+              onChange={(_, d) => setEntidad(String(d.value))}
+              error={fields.entidad_id || undefined}
+            />
+            <p className="tt-hint">
+              La entidad define qué solicitudes le llegan a un Asesor Call Center en la cola. Mixto atiende todas. Se
+              puede cambiar en cualquier momento.
+            </p>
             <p className="tt-hint">
               La cédula es el usuario con el que la persona ingresa. Se genera una contraseña temporal que deberá
               cambiar en su primer ingreso.
@@ -509,7 +589,19 @@ export default function Usuarios() {
               onChange={(_, d) => setEditCedula(normalizeCedula(d.value))}
               error={(editCedula !== '' && !validCedula(editCedula) ? CEDULA_RULE : editFields.username) || undefined}
             />
-            <p className="tt-hint">Si cambias la cédula, la persona ingresa con la nueva y la misma contraseña.</p>
+            <Form.Select
+              id="tt-usuarios-editar-entidad"
+              required
+              label="Entidad"
+              options={entidadOptions}
+              value={editEntidad}
+              onChange={(_, d) => setEditEntidad(String(d.value))}
+              error={editFields.entidad_id || undefined}
+            />
+            <p className="tt-hint">
+              El cambio de entidad aplica de inmediato: pásalo a Mixto para que apoye una cola represada. Si cambias la
+              cédula, la persona ingresa con la nueva y la misma contraseña.
+            </p>
             <Message error size="small" content={editError} />
           </Form>
         </Modal.Content>

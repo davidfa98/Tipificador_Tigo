@@ -84,20 +84,43 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 
 ## Roles y permisos
 
-| Rol | Formulario | Gestión | Búsqueda | Informes | Catálogos | Crea y administra usuarios |
-| --- | :-: | :-: | :-: | :-: | :-: | --- |
-| Administrador | Sí | Sí | Lectura y acciones de gestión | Sí | Sí | Todos los roles |
-| Coordinador | | | Lectura | Sí | Sí | Supervisor Call y Supervisor Tienda |
-| Supervisor Call | | | Lectura | Sí | | Solo Asesor Call Center |
-| Supervisor Tienda | | | Lectura | Sí | | Solo Asesor Tienda de su tienda |
-| Asesor Call Center | | Sí | Lectura y acciones de gestión | | | |
-| Asesor Tienda | Sí | | Lectura | | | |
+Los permisos por módulo son **configurables**. El Administrador los cambia en **Usuarios > Roles y permisos**, con una matriz de roles contra módulos. Se guardan en la base de datos (`role_permissions`), el backend los valida en cada petición (no solo el menú) y cada cambio queda en el historial con quién, cuándo y qué cambió (`permission_audit`).
 
+Matriz inicial:
+
+| Rol | Formulario | Gestión | Búsqueda | Informes | Usuarios | Catálogos |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: |
+| Administrador | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí |
+| Coordinador | | | Sí | Sí | Sí | Sí |
+| Supervisor Call | | | Sí | Sí | Sí | |
+| Supervisor Tienda | | Fijo: no | Sí | Sí | | |
+| Asesor Call Center | | Sí | Sí | | Fijo: no | |
+| Asesor Tienda | Sí | Fijo: no | Sí | | Fijo: no | |
+
+Las casillas marcadas como fijas no se pueden cambiar, ni desde la pantalla ni llamando a la API:
+
+- **El Administrador siempre conserva acceso total**, para no quedar bloqueado. "Roles y permisos" es exclusivo del Administrador.
+- **Bloqueo duro de gestión:** Asesor Tienda y Supervisor Tienda nunca pueden tomar, actualizar, cerrar, retomar ni reabrir una solicitud. Reciben `403` del backend aunque llamen a la API directamente.
+- **Los asesores no administran usuarios.**
+
+Además:
+
+- **Quién crea usuarios.** Regla inicial: solo Supervisor Call, Coordinador y Administrador. El Supervisor Tienda ya no tiene ese permiso; el Administrador puede devolvérselo marcando Usuarios para ese rol.
+- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol. El Administrador crea todos; el Coordinador, supervisores y asesores; el Supervisor Call, solo Asesor Call Center; el Supervisor Tienda (si tiene el módulo), solo Asesor Tienda de su tienda. El backend rechaza cualquier otro caso.
 - **El Administrador usa todos los módulos.** Como no pertenece a una tienda, en el Formulario elige la regional y la tienda. Lo que gestione o registre aparece a su nombre en los informes.
-- **Bloqueo duro de gestión:** solo el Asesor Call Center y el Administrador pueden tomar, actualizar, cerrar, retomar o reabrir una solicitud. Los roles de tienda, los supervisores y el Coordinador reciben `403` del backend aunque llamen a la API directamente.
-- **Catálogos solo para el Coordinador y el Administrador:** un cambio de catálogo afecta el formulario y la tipificación de toda la operación. Los supervisores y los asesores no ven el módulo y reciben `403` del backend si llaman a la API directamente. Todos los roles siguen leyendo los catálogos activos.
-- **Sin escalamiento de privilegios:** el backend rechaza crear o modificar un usuario cuyo rol no esté en la lista permitida para quien lo crea. La interfaz solo ofrece esos roles.
-- La matriz vive en un solo lugar: `services/shared/auth/auth.go`.
+- Un cambio de permisos aplica en el backend en segundos (`PERMISSIONS_CACHE_SECONDS`, 5 por defecto), sin que nadie tenga que salir y volver a entrar. El menú de quien ya está dentro se ajusta solo: de inmediato si intenta usar un módulo que ya no tiene, o en la siguiente renovación de su sesión (máximo 10 minutos).
+- La matriz inicial y las casillas fijas están en `services/shared/auth`.
+
+### Entidad por usuario (Tigo, Coltel o Mixto)
+
+Cada usuario tiene una entidad, que se asigna al crearlo o editarlo en **Usuarios**. Las entidades son las operaciones del catálogo (`OPERACION`), más **Mixto**, que significa todas.
+
+- **Asesor Call Center:** la cola, la toma manual y la toma automática solo le muestran y entregan solicitudes de su entidad. Si es Mixto ve todas. Siempre en orden FIFO.
+- **Asesor Tienda:** registra solicitudes de cualquier operación, sin importar su entidad.
+- **Cambio inmediato:** quien administra al asesor puede cambiarle la entidad en cualquier momento, por ejemplo pasarlo a Mixto para apoyar una cola represada. Aplica en su siguiente consulta, sin volver a entrar.
+- Lo que el asesor ya tiene a su nombre (en gestión o por retomar) lo puede terminar aunque le cambien la entidad.
+- **Informes** tiene filtro por entidad y una tarjeta "Cola por entidad" con lo pendiente, en gestión y por retomar de cada operación y cuántos asesores la atienden.
+- Los usuarios que ya existían quedan en Mixto.
 
 ## Reglas de negocio
 
@@ -114,6 +137,7 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 - **Usuarios:** el listado se busca por nombre o cédula, se filtra por rol y estado y se pagina de 20 en 20 en el servidor, así responde igual con pocos usuarios que con miles.
 - **Gobernanza de datos:** nombres en mayúsculas, sin tildes ni espacios dobles; teléfonos de exactamente 10 dígitos; documento validado según su tipo; solo valores de catálogos activos. Las reglas se aplican en la interfaz y otra vez en el backend, y la base de datos las refuerza con restricciones `CHECK`.
 - **Tienda asignada:** los asesores y supervisores de tienda tienen una tienda. El formulario la carga sola y el backend no acepta otra.
+- **Datos ocultos:** en Búsqueda, en la cola y en las solicitudes por retomar, la cédula y los teléfonos solo muestran los últimos 3 dígitos (`******789`) y el nombre sale parcial, para todos los roles. Se puede buscar por la cédula o el teléfono completos y el resultado sale oculto igual. El estado y las observaciones de la gestión se ven completos. El Asesor Call Center ve los datos completos únicamente de la solicitud que tiene tomada. El ocultamiento se hace en el servidor: los datos completos no viajan al navegador de quien no debe verlos.
 
 ### Estados
 
@@ -143,7 +167,9 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 | `1000000002` | Coordinador |
 | `1000000003` | Supervisor Call |
 | `1000000004` | Supervisor Tienda (Bogota) |
-| `1000000005`, `1000000006` | Asesor Call Center |
+| `1000000005` | Asesor Call Center, entidad Coltel |
+| `1000000006` | Asesor Call Center, entidad Tigo |
+| `1000000009` | Asesor Call Center, entidad Mixto |
 | `1000000007` | Asesor Tienda (Bogota) |
 | `1000000008` | Asesor Tienda (Medellin) |
 
@@ -165,6 +191,7 @@ psql -d tipificador -f database/seed_dev_users.sql
 # 2. Servicios (cada uno en su terminal, desde services/)
 export DATABASE_URL="postgres://usuario:clave@localhost:5432/tipificador?sslmode=disable"
 export JWT_SECRET="solo-desarrollo-local-cambia-este-valor-0000000000"
+export DATA_ENCRYPTION_KEY="c29sby1kZXNhcnJvbGxvLWxvY2FsLTAwMDAwMDAwMDA="   # solo desarrollo
 export COOKIE_SECURE=false
 go run ./catalog-form-service
 go run ./leads-queue-service
@@ -190,7 +217,7 @@ TEST_DATABASE_URL="postgres://usuario:clave@localhost:5432/tipificador?sslmode=d
 cd frontend-ui && npm run build
 ```
 
-Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprueban que nadie recibe una solicitud repetida, que se respeta el orden FIFO y que una solicitud abandonada vuelve a su lugar. GitHub Actions ejecuta todo en cada pull request y además levanta la plataforma completa con Docker Compose.
+Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprueban que nadie recibe una solicitud repetida, que se respeta el orden FIFO y que una solicitud abandonada vuelve a su lugar. También hay pruebas por rol de la matriz de permisos (incluidas las casillas fijas y el historial), de la cola por entidad, de los datos ocultos, del cifrado de lo que ya existía, del bloqueo de intentos de ingreso y de los límites de envío. GitHub Actions ejecuta todo en cada pull request y además levanta la plataforma completa con Docker Compose.
 
 ## Despliegue en Supabase y DigitalOcean
 
@@ -214,11 +241,26 @@ El esquema activa RLS en todas las tablas sin políticas. Así la API pública d
    | --- | --- | --- |
    | `DATABASE_URL` | Nivel de app | La cadena del pooler de Supabase |
    | `JWT_SECRET` | Nivel de app | Genera una con `openssl rand -base64 48` |
+   | `DATA_ENCRYPTION_KEY` | Nivel de app | Llave de cifrado de cédula y teléfonos. Genera una con `openssl rand -base64 32` y **guarda una copia en un lugar seguro** |
    | `BOOTSTRAP_ADMIN_PASSWORD` | `gateway-auth-service` | Contraseña temporal del primer Administrador (8 o más caracteres, con letras y números) |
 
 4. Guarda. La app se vuelve a desplegar sola.
 
 El primer despliegue falla a propósito mientras esas variables tengan el texto `REEMPLAZAR_EN_DIGITALOCEAN`: los servicios no arrancan con una llave corta ni con una base inválida. Nunca escribas los valores reales en el archivo del repositorio.
+
+**Llave de cifrado.** Si `DATA_ENCRYPTION_KEY` se pierde, la cédula y los teléfonos ya guardados no se pueden recuperar. No la cambies después de salir en vivo: la plataforma no tiene rotación de llave.
+
+**Verificación anti-bot (opcional).** En el panel de Cloudflare, sección **Turnstile**, crea un widget para el dominio de la app. Agrega en `gateway-auth-service` las variables `TURNSTILE_SITE_KEY` (pública) y `TURNSTILE_SECRET_KEY` (cifrada). Con las dos definidas, el ingreso exige la verificación; sin ellas, no la pide. Deben ir las dos o ninguna.
+
+**HTTPS.** App Platform entrega el certificado y redirige `http` a `https` en el borde. Con `COOKIE_SECURE=true` el gateway agrega la cabecera HSTS y la cookie de sesión solo viaja por HTTPS. Con `DB_REQUIRE_TLS=true` los servicios no arrancan si `DATABASE_URL` no obliga a cifrar la conexión con la base (`sslmode=require`).
+
+#### Actualizar una instalación que ya está en producción
+
+El archivo `.do/app.yaml` solo se usa al crear la app, así que las variables nuevas hay que agregarlas a mano en el panel **antes de fusionar** una versión que las necesite:
+
+1. Agrega `DATA_ENCRYPTION_KEY` a nivel de app (cifrada). Sin ella `leads-queue-service` y `search-reporting-service` no arrancan y el despliegue falla; App Platform deja corriendo la versión anterior.
+2. Agrega `DB_REQUIRE_TLS=true` a nivel de app y `CLIENT_IP_HEADER=do-connecting-ip` en `gateway-auth-service`.
+3. Fusiona. Los servicios ajustan la base solos al arrancar (tablas de permisos, entidad por usuario y columnas de cifrado); no hay que ejecutar SQL a mano. Las solicitudes que ya existían se cifran en segundo plano, por lotes, sin detener la operación.
 
 ### 3. Primer ingreso
 
@@ -242,11 +284,17 @@ UPDATE catalog_items SET is_active = FALSE
 
 Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cliente entregue la lista final. Los cambios hechos por SQL tardan hasta 30 segundos en verse por la caché de catálogos.
 
+**Cambiar permisos de un rol.** El Administrador entra a **Usuarios > Roles y permisos**, marca o desmarca las casillas y guarda. La pantalla muestra los cambios antes de confirmarlos y el historial queda al final de la misma página.
+
+**Apoyar una cola represada.** En **Informes**, la tarjeta "Cola por entidad" muestra cuánto hay pendiente en cada operación. Para mover asesores, entra a **Usuarios**, edita al asesor y cambia su entidad (por ejemplo a Mixto). Aplica de inmediato.
+
 **Informes del Supervisor Tienda.** Por defecto ve todas las tiendas. Para limitarlo a su tienda, pon `REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA` en `search-reporting-service`.
 
 **Logo.** Reemplaza `frontend-ui/public/logo.png`, o define `VITE_LOGO_URL` con otra ruta, URL o data URI. También se puede inyectar sin recompilar definiendo `window.__APP_CONFIG__ = { logoUrl: '…' }` antes de cargar la app. El logo se descarga una vez y se reutiliza en memoria; en el encabezado azul se muestra en blanco.
 
 **Tiempos de sesión y de abandono.** `SESSION_IDLE_MINUTES`, `SESSION_MAX_MINUTES`, `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES` y `LEAD_ABANDON_MINUTES`. Todas las variables están explicadas en `.env.example`.
+
+**Límites contra bots.** `LOGIN_RATE_PER_MINUTE`, `LOGIN_IP_MAX_FAILURES` y `LOGIN_IP_BLOCK_MINUTES` para el ingreso; `FORM_RATE_PER_MINUTE` y `FORM_LOOKUP_RATE_PER_MINUTE` para el formulario; `SEARCH_RATE_PER_MINUTE` y `SEARCH_DETAIL_RATE_PER_MINUTE` para la búsqueda. Los valores por defecto están pensados para una persona trabajando rápido; súbelos solo si alguien legítimo llega al tope.
 
 ## Capacidad y escalamiento
 
@@ -264,7 +312,12 @@ Orden sugerido para escalar: pasar Supabase a un plan pago antes de salir en viv
 - Contraseñas con bcrypt (costo 12). Las contraseñas temporales se muestran una sola vez y nunca se guardan en claro.
 - Token de acceso de 10 minutos que vive solo en la memoria del navegador. La sesión se renueva con una cookie `HttpOnly`, `Secure` y `SameSite=Strict` que JavaScript no puede leer.
 - Cierre de sesión a los 30 minutos de inactividad y tope de 8 horas por sesión. Desactivar un usuario o restablecer su contraseña cierra sus sesiones.
-- Bloqueo de la cuenta 15 minutos tras 5 intentos fallidos, más un límite de intentos por dirección IP.
+- **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de 20 intentos por minuto por dirección IP; bloqueo de 15 minutos de la dirección IP que acumule 30 fallos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
+- **Límite de envíos:** cada usuario puede registrar hasta 10 solicitudes por minuto en el formulario y hacer hasta 30 búsquedas por minuto. Al pasarse recibe `429` y un aviso para esperar.
+- **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
+- **Datos ocultos según el caso:** la cédula y los teléfonos salen del servidor ya ocultos (solo los últimos 3 dígitos) en Búsqueda, en la cola y en los listados, para todos los roles. Solo el asesor que tiene tomada una solicitud recibe sus datos completos.
+- **Cifrado en la base de datos:** la cédula y los teléfonos (contacto 1, contacto 2 y número del QR) se guardan cifrados con AES-256-GCM. Para buscar y evitar duplicados se guarda aparte una huella HMAC que no permite reconstruir el dato. Quien obtenga una copia de la base sin la llave `DATA_ENCRYPTION_KEY` no puede leerlos. El nombre del cliente no se cifra, para poder buscar por nombre.
+- **Todo el tráfico por HTTPS:** certificado y redirección en el borde de App Platform, cabecera HSTS, cookie `Secure` y conexión cifrada con la base de datos (`sslmode=require`, obligatoria con `DB_REQUIRE_TLS=true`).
 - Cambio de contraseña obligatorio en el primer ingreso; hasta hacerlo, el backend no permite usar ningún módulo.
 - Todas las consultas SQL usan parámetros. El cuerpo de las solicitudes se limita a 1 MB y se rechazan campos desconocidos.
 - Ningún secreto está en el repositorio. `.env` está excluido por `.gitignore`.
@@ -273,6 +326,9 @@ Orden sugerido para escalar: pasar Supabase a un plan pago antes de salir en viv
 
 - **Tratamiento de datos:** la plataforma no registra la autorización de tratamiento de datos del cliente (Ley 1581 de 2012). Se retiró a pedido de la operación; si más adelante se necesita, hay que volver a incluirla.
 - **Catálogos de resultados y motivos:** son simulados.
+- **Verificación anti-bot:** la integración con Cloudflare Turnstile está probada con un servidor simulado, no contra Cloudflare real. Hay que crear las llaves y probar el ingreso una vez en el dominio definitivo.
+- **Llave de cifrado:** no hay rotación de llave. El nombre del cliente y las observaciones no se cifran.
+- **Red interna:** entre el gateway y los demás servicios el tráfico va por la red privada de App Platform, sin TLS propio. El tráfico del navegador y el de la base de datos sí van cifrados.
 - **Despliegue:** `.do/app.yaml` se preparó según la documentación de App Platform, pero no se ha desplegado todavía en una cuenta real. Puede requerir ajustes menores en el primer despliegue.
 - **Retención de datos:** no hay archivado automático de solicitudes antiguas. Conviene definir una política antes de que la base crezca.
 - **Informes:** no hay exportación a Excel, por decisión del proyecto, para no cargar la base de datos.
