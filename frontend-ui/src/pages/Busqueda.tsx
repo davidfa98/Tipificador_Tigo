@@ -7,7 +7,7 @@ import { useUser } from '../auth/AuthContext';
 import EstadoLabel from '../components/EstadoLabel';
 import PageHeader from '../components/PageHeader';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
-import { formatDateTime, GESTION_ROLES } from '../lib/format';
+import { entidadLabel, formatDateTime } from '../lib/format';
 
 const CRITERIA = [
   { key: 'auto', value: 'auto', text: 'Todo' },
@@ -35,9 +35,9 @@ export default function Busqueda() {
   const [reopenObs, setReopenObs] = useState('');
   const [reopening, setReopening] = useState(false);
 
-  // Solo el Asesor Call Center y el Administrador pueden gestionar. Para los
-  // demás roles la búsqueda es de solo lectura (y el backend rechaza cualquier intento).
-  const canManage = GESTION_ROLES.includes(user.role);
+  // Solo quien tiene el módulo Gestión puede gestionar desde aquí. Para los
+  // demás la búsqueda es de solo lectura (y el backend rechaza cualquier intento).
+  const canManage = user.modules.includes('GESTION');
 
   const search = useCallback(async (text: string, criterion: string) => {
     const term = text.trim();
@@ -107,13 +107,23 @@ export default function Busqueda() {
   };
 
   const s = detail?.solicitud;
+  // El asesor solo gestiona solicitudes de su entidad (Mixto: todas). Las que
+  // ya tiene a su nombre las puede retomar siempre. El servidor decide; esto
+  // solo evita ofrecer un botón que va a responder que no.
+  const myEntity = s != null && (user.entidad_id == null || user.entidad_id === s.operacion_id);
   const canRetomar =
     s?.estado_gestion === 'RETOMAR' &&
-    (s.assigned_agent_id === user.id || s.assigned_agent_id == null || s.assigned_agent_active === false);
+    (s.assigned_agent_id === user.id || (myEntity && (s.assigned_agent_id == null || s.assigned_agent_active === false)));
+  const otherEntity =
+    canManage && s != null && !myEntity && (s.estado_gestion === 'PENDIENTE' || s.estado_gestion === 'GESTIONADO');
 
   return (
     <div className="tt-page">
-      <PageHeader icon="search" title="Búsqueda de clientes" subtitle="Busca por documento, teléfono, nombre o ID de solicitud." />
+      <PageHeader
+        icon="search"
+        title="Búsqueda de clientes"
+        subtitle="Busca por la cédula o el teléfono completos, por nombre o por ID de solicitud."
+      />
 
       <Segment className="tt-card">
         <Form onSubmit={submit}>
@@ -144,6 +154,12 @@ export default function Busqueda() {
       </Segment>
 
       {error && <Message negative content={error} />}
+
+      <p className="tt-datos-ocultos tt-datos-ocultos-page">
+        <Icon name="shield alternate" />
+        Por protección de datos, la cédula y los teléfonos se muestran ocultos: solo los últimos 3 dígitos. El estado y
+        las observaciones de la gestión se ven completos.
+      </p>
 
       {results && (
         <Segment className="tt-card" loading={detailLoading}>
@@ -214,7 +230,13 @@ export default function Busqueda() {
             {actionError && <Message negative content={actionError} />}
             {canManage ? (
               <div className="tt-detail-actions">
-                {s.estado_gestion === 'PENDIENTE' && (
+                {otherEntity && (
+                  <Message info size="small" className="tt-readonly">
+                    <Icon name="building outline" />
+                    Esta solicitud es de {s.operacion}. Tu usuario atiende solicitudes de {entidadLabel(user.entidad)}.
+                  </Message>
+                )}
+                {s.estado_gestion === 'PENDIENTE' && myEntity && (
                   <Button primary loading={actionBusy} disabled={actionBusy} onClick={() => act(() => post(`/api/queue/${s.id}/take`), true)}>
                     Tomar y gestionar
                   </Button>
@@ -225,13 +247,13 @@ export default function Busqueda() {
                     Retomar gestión
                   </Button>
                 )}
-                {s.estado_gestion === 'GESTIONADO' && !reopening && (
+                {s.estado_gestion === 'GESTIONADO' && myEntity && !reopening && (
                   <Button basic primary onClick={() => setReopening(true)}>
                     <Icon name="redo" />
                     Reabrir para una gestión adicional
                   </Button>
                 )}
-                {s.estado_gestion === 'GESTIONADO' && reopening && (
+                {s.estado_gestion === 'GESTIONADO' && myEntity && reopening && (
                   <Form className="tt-reopen">
                     <Form.TextArea
               id="tt-busqueda-por-que-se-reabre"

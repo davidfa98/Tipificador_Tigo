@@ -1824,6 +1824,152 @@ code {
   }
 }
 
+/* ---------- Protección de datos, entidad y permisos ---------- */
+.tt-datos-ocultos {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--tt-cyan-tint);
+  color: var(--tt-text);
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+.tt-datos-ocultos > .icon {
+  color: var(--tt-blue);
+  flex: 0 0 auto;
+}
+.tt-datos-ocultos-page {
+  margin-bottom: 14px;
+}
+/* Teléfono oculto: se ve como dato, no como botón para llamar. */
+.tt-call.tt-call-hidden {
+  background: var(--tt-surface);
+  box-shadow: inset 0 0 0 1.5px var(--tt-border);
+  cursor: default;
+}
+.tt-call.tt-call-hidden:hover {
+  background: var(--tt-surface);
+}
+.tt-call.tt-call-hidden .tt-call-icon {
+  background: var(--tt-muted);
+}
+.tt-call.tt-call-hidden .tt-call-number {
+  color: var(--tt-text);
+  letter-spacing: 0.06em;
+}
+.tt-entidad-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.26);
+  color: var(--tt-white);
+  font-weight: 700;
+  font-size: 0.95rem;
+  line-height: 1.25;
+}
+.tt-entidad-chip > .icon {
+  margin: 0;
+  height: auto;
+}
+.tt-agent-entity {
+  font-weight: 400;
+}
+.tt-turnstile {
+  margin: 4px 0 14px;
+  min-height: 65px;
+}
+.tt-turnstile-error {
+  color: #9f3a38;
+  font-size: 0.9rem;
+  margin: 6px 0 0;
+}
+.tt-turnstile-hint {
+  text-align: center;
+  margin-top: 10px;
+}
+/* Matriz de roles contra módulos. */
+.ui.table.tt-perms > thead > tr > th,
+.ui.table.tt-perms > tbody > tr > td {
+  vertical-align: middle;
+}
+.tt-perm-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 44px;
+  min-height: 40px;
+  padding: 4px 8px;
+  border-radius: 10px;
+}
+.tt-perm-cell .ui.checkbox {
+  min-height: 20px;
+  min-width: 20px;
+}
+.tt-perm-cell.tt-perm-changed {
+  background: var(--tt-amber-tint);
+  box-shadow: inset 0 0 0 1.5px var(--tt-amber);
+}
+.tt-perm-cell.tt-perm-locked {
+  cursor: help;
+}
+.tt-perm-lock.icon {
+  color: var(--tt-muted);
+  font-size: 0.8rem;
+  margin: 0;
+  height: auto;
+}
+.ui.checkbox input:checked ~ label::after,
+.ui.checkbox input:checked ~ .box::after {
+  color: var(--tt-blue);
+}
+.tt-perms-note {
+  margin-top: 12px;
+}
+.tt-perms-actions {
+  margin-top: 14px;
+}
+.tt-perm-change {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+}
+.tt-perm-change > .icon {
+  margin: 0;
+  height: auto;
+}
+.tt-perm-change.tt-perm-on > .icon {
+  color: #0a9d2a;
+}
+.tt-perm-change.tt-perm-off > .icon {
+  color: var(--tt-muted);
+}
+.tt-perm-summary {
+  margin: 10px 0 0;
+  padding-left: 0;
+  list-style: none;
+}
+.tt-perm-summary > li {
+  padding: 6px 0;
+  border-top: 1px solid var(--tt-border);
+}
+@media (max-width: 1020px) {
+  /* En tarjetas, cada casilla va a la derecha de su rótulo. */
+  .ui.table.tt-rtable.tt-perms > tbody > tr > td[data-label] {
+    align-items: center;
+  }
+  .tt-entidad-chip {
+    width: 100%;
+  }
+}
+
 /* =============================================================================
    Celular y tableta vertical
    ========================================================================== */

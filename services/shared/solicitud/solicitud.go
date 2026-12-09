@@ -1,13 +1,20 @@
 // Package solicitud define la representación de lectura de una solicitud de
 // cancelación (con las etiquetas de catálogo resueltas) y su historial. La
 // comparten leads-queue-service y search-reporting-service.
+//
+// El documento y los teléfonos del cliente están cifrados en la base: aquí se
+// descifran al leer. Quien entrega una solicitud a un usuario que no la tiene
+// tomada debe pasarla antes por Masked.
 package solicitud
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 )
 
 // Estados de gestión.
@@ -57,6 +64,33 @@ type Solicitud struct {
 	CreatedBy            string     `json:"created_by"`
 	CreatedAt            time.Time  `json:"created_at"`
 	UpdatedAt            time.Time  `json:"updated_at"`
+	// DatosOcultos es true cuando el nombre, el documento y los teléfonos van
+	// ocultos (ver Masked): la interfaz no los ofrece para llamar.
+	DatosOcultos bool `json:"datos_ocultos"`
+}
+
+// Masked devuelve la solicitud con los datos del cliente ocultos: del
+// documento y los teléfonos solo se ven los últimos 3 caracteres (******789) y
+// el nombre queda parcial. El estado, el resultado y las observaciones de la
+// gestión van completos. Se aplica en el servidor: el dato completo no viaja
+// al navegador de quien no lo necesita.
+func (s Solicitud) Masked() Solicitud {
+	s.NombreCliente = pii.MaskName(s.NombreCliente)
+	s.NumeroDocumento = pii.MaskTail(s.NumeroDocumento)
+	s.NumeroContacto1 = pii.MaskTail(s.NumeroContacto1)
+	s.NumeroContacto2 = pii.MaskTailPtr(s.NumeroContacto2)
+	s.NumeroQR = pii.MaskTail(s.NumeroQR)
+	s.DatosOcultos = true
+	return s
+}
+
+// MaskAll oculta los datos del cliente en todas las solicitudes de la lista.
+func MaskAll(items []Solicitud) []Solicitud {
+	out := make([]Solicitud, len(items))
+	for i, s := range items {
+		out[i] = s.Masked()
+	}
+	return out
 }
 
 // selectSQL resuelve las etiquetas con JOIN a tablas pequeñas (catálogos y usuarios).
@@ -79,7 +113,7 @@ SELECT s.id, s.regional_id, cr.label, s.tienda_id, ct.label, s.operacion_id, co.
   LEFT JOIN catalog_items cmot ON cmot.id = s.motivo_id
 `
 
-func scan(row pgx.Row) (Solicitud, error) {
+func scan(row pgx.Row, c *pii.Cipher) (Solicitud, error) {
 	var s Solicitud
 	err := row.Scan(&s.ID, &s.RegionalID, &s.Regional, &s.TiendaID, &s.Tienda, &s.OperacionID, &s.Operacion,
 		&s.ProductoID, &s.Producto, &s.NombreCliente, &s.TipoDocumentoID, &s.TipoDocumento,
@@ -87,12 +121,35 @@ func scan(row pgx.Row) (Solicitud, error) {
 		&s.EstadoGestion, &s.AssignedAgentID, &s.AssignedAgent, &s.AssignedAgentActive, &s.AssignedAt,
 		&s.ManagedAt, &s.ResultadoID, &s.Resultado, &s.MotivoID, &s.Motivo,
 		&s.ObservacionesGestion, &s.CreatedByUserID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt)
-	return s, err
+	if err != nil {
+		return s, err
+	}
+	if err := decrypt(&s, c); err != nil {
+		return s, fmt.Errorf("solicitud %d: %w", s.ID, err)
+	}
+	return s, nil
 }
 
-// List ejecuta la consulta base con la cláusula indicada (WHERE/ORDER/LIMIT).
-// La cláusula debe usar el alias "s" y parámetros posicionales.
-func List(ctx context.Context, q Querier, clause string, args ...any) ([]Solicitud, error) {
+// decrypt deja en claro el documento y los teléfonos de la solicitud.
+func decrypt(s *Solicitud, c *pii.Cipher) error {
+	var err error
+	if s.NumeroDocumento, err = c.Decrypt(pii.Document, s.NumeroDocumento); err != nil {
+		return err
+	}
+	if s.NumeroContacto1, err = c.Decrypt(pii.Phone, s.NumeroContacto1); err != nil {
+		return err
+	}
+	if s.NumeroContacto2, err = c.DecryptPtr(pii.Phone, s.NumeroContacto2); err != nil {
+		return err
+	}
+	s.NumeroQR, err = c.Decrypt(pii.Phone, s.NumeroQR)
+	return err
+}
+
+// List ejecuta la consulta base con la cláusula indicada (WHERE/ORDER/LIMIT) y
+// devuelve las solicitudes con los datos del cliente descifrados. La cláusula
+// debe usar el alias "s" y parámetros posicionales.
+func List(ctx context.Context, q Querier, c *pii.Cipher, clause string, args ...any) ([]Solicitud, error) {
 	rows, err := q.Query(ctx, selectSQL+clause, args...)
 	if err != nil {
 		return nil, err
@@ -100,7 +157,7 @@ func List(ctx context.Context, q Querier, clause string, args ...any) ([]Solicit
 	defer rows.Close()
 	out := []Solicitud{}
 	for rows.Next() {
-		s, err := scan(rows)
+		s, err := scan(rows, c)
 		if err != nil {
 			return nil, err
 		}
@@ -109,9 +166,10 @@ func List(ctx context.Context, q Querier, clause string, args ...any) ([]Solicit
 	return out, rows.Err()
 }
 
-// Get devuelve una solicitud por id; pgx.ErrNoRows si no existe.
-func Get(ctx context.Context, q Querier, id int64) (Solicitud, error) {
-	return scan(q.QueryRow(ctx, selectSQL+" WHERE s.id = $1::bigint", id))
+// Get devuelve una solicitud por id, con los datos del cliente descifrados;
+// pgx.ErrNoRows si no existe.
+func Get(ctx context.Context, q Querier, c *pii.Cipher, id int64) (Solicitud, error) {
+	return scan(q.QueryRow(ctx, selectSQL+" WHERE s.id = $1::bigint", id), c)
 }
 
 // HistoryEntry es un registro de auditoría de la gestión.

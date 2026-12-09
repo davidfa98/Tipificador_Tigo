@@ -16,12 +16,17 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/config"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 )
 
 const serviceName = "leads-queue-service"
 
 type app struct {
-	pool         *pgxpool.Pool
+	pool *pgxpool.Pool
+	// cipher cifra el documento y los teléfonos del cliente antes de
+	// guardarlos y calcula la huella con la que se buscan.
+	cipher       *pii.Cipher
 	loc          *time.Location
 	abandonAfter time.Duration
 	// returnSkip: tiempo durante el que la toma automática evita darle a un
@@ -30,6 +35,10 @@ type app struct {
 	summaryCache  *httpx.TTLCache[[]agentSummary]
 	queueCache    *httpx.TTLCache[queueSnapshot]
 	queueMaxItems int
+	// formLimiter limita los registros del formulario por usuario y por minuto;
+	// lookupLimiter, las consultas de "¿este cliente ya tiene una solicitud?".
+	formLimiter   *ratelimit.Limiter
+	lookupLimiter *ratelimit.Limiter
 }
 
 func main() {
@@ -57,20 +66,30 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Sin llave no se arranca: el servicio guardaría datos personales en claro.
+	cipher, err := pii.FromEnv()
+	if err != nil {
+		return err
+	}
 	pool, err := db.Connect(ctx)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
+	// Los permisos por rol se leen de la base en cada petición.
+	guard.WithPermissions(auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5)))
 
 	a := &app{
 		pool:          pool,
+		cipher:        cipher,
 		loc:           loc,
 		abandonAfter:  config.Minutes("LEAD_ABANDON_MINUTES", 30),
 		returnSkip:    config.Minutes("LEAD_RETURN_SKIP_MINUTES", 30),
 		summaryCache:  httpx.NewTTLCache[[]agentSummary](config.Seconds("AGENT_SUMMARY_CACHE_SECONDS", 15)),
 		queueCache:    httpx.NewTTLCache[queueSnapshot](config.Seconds("QUEUE_CACHE_SECONDS", 3)),
 		queueMaxItems: config.Int("QUEUE_PAGE_SIZE", 50),
+		formLimiter:   ratelimit.New(config.Int("FORM_RATE_PER_MINUTE", 10), time.Minute),
+		lookupLimiter: ratelimit.New(config.Int("FORM_LOOKUP_RATE_PER_MINUTE", 30), time.Minute),
 	}
 	// Una base creada con una versión anterior se actualiza sola, sin ejecutar
 	// SQL a mano al desplegar.
@@ -78,32 +97,44 @@ func run() error {
 		return err
 	}
 	go a.releaseAbandonedLoop(ctx)
+	// Cifra las solicitudes que existían antes del cifrado y las que alguien
+	// inserte en claro directamente en la base.
+	go a.encryptPendingLoop(ctx)
 
+	return httpx.Run(serviceName, 8083, a.routes(guard))
+}
+
+// routes registra las rutas del servicio con el permiso que exige cada una.
+// Cada módulo lo usa quien lo tenga en la matriz de permisos vigente.
+func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, pool))
+	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, a.pool))
 
 	// Captura desde el Módulo Formulario.
-	mux.Handle("POST /api/solicitudes", guard.Require(auth.RolesFormulario, a.handleCreate))
-	mux.Handle("GET /api/solicitudes/abierta", guard.Require(auth.RolesFormulario, a.handleOpenRequest))
+	f := auth.ModuleFormulario
+	mux.Handle("POST /api/solicitudes", guard.RequireModule(f, a.handleCreate))
+	mux.Handle("GET /api/solicitudes/abierta", guard.RequireModule(f, a.handleOpenRequest))
 
-	// Módulo Gestión. BLOQUEO DURO: solo ASESOR_CALL y ADMINISTRADOR. Ningún rol
-	// de tienda ni de supervisión puede tomar, actualizar, cerrar, retomar o reabrir.
-	g := auth.RolesGestion
-	mux.Handle("GET /api/queue", guard.Require(g, a.handleQueue))
-	mux.Handle("POST /api/queue/take-next", guard.Require(g, a.handleTakeNext))
-	mux.Handle("POST /api/queue/{id}/take", guard.Require(g, a.handleTakeManual))
-	mux.Handle("GET /api/gestion/mine", guard.Require(g, a.handleMine))
-	mux.Handle("POST /api/gestion/{id}/retomar", guard.Require(g, a.handleRetomar))
-	mux.Handle("POST /api/gestion/{id}/heartbeat", guard.Require(g, a.handleHeartbeat))
-	mux.Handle("PATCH /api/gestion/{id}", guard.Require(g, a.handleSaveProgress))
-	mux.Handle("POST /api/gestion/{id}/close", guard.Require(g, a.handleClose))
-	mux.Handle("POST /api/gestion/{id}/devolver", guard.Require(g, a.handleReturn))
-	mux.Handle("POST /api/gestion/{id}/reopen", guard.Require(g, a.handleReopen))
+	// Módulo Gestión. BLOQUEO DURO: la matriz nunca se lo concede al Asesor
+	// Tienda ni al Supervisor Tienda (auth.Locked), así que no pueden tomar,
+	// actualizar, cerrar, retomar ni reabrir una solicitud.
+	g := auth.ModuleGestion
+	mux.Handle("GET /api/queue", guard.RequireModule(g, a.handleQueue))
+	mux.Handle("POST /api/queue/take-next", guard.RequireModule(g, a.handleTakeNext))
+	mux.Handle("POST /api/queue/{id}/take", guard.RequireModule(g, a.handleTakeManual))
+	mux.Handle("GET /api/gestion/mine", guard.RequireModule(g, a.handleMine))
+	mux.Handle("POST /api/gestion/{id}/retomar", guard.RequireModule(g, a.handleRetomar))
+	mux.Handle("POST /api/gestion/{id}/heartbeat", guard.RequireModule(g, a.handleHeartbeat))
+	mux.Handle("PATCH /api/gestion/{id}", guard.RequireModule(g, a.handleSaveProgress))
+	mux.Handle("POST /api/gestion/{id}/close", guard.RequireModule(g, a.handleClose))
+	mux.Handle("POST /api/gestion/{id}/devolver", guard.RequireModule(g, a.handleReturn))
+	mux.Handle("POST /api/gestion/{id}/reopen", guard.RequireModule(g, a.handleReopen))
 
-	// Resumen rápido por agente (solo lectura).
-	mux.Handle("GET /api/gestion/agents-summary", guard.Require(auth.RolesResumenAgentes, a.handleAgentsSummary))
-
-	return httpx.Run(serviceName, 8083, mux)
+	// Resumen rápido por agente (solo lectura): lo ve quien gestiona y quien
+	// supervisa desde Informes.
+	mux.Handle("GET /api/gestion/agents-summary",
+		guard.RequireAnyModule([]string{auth.ModuleGestion, auth.ModuleInformes}, a.handleAgentsSummary))
+	return mux
 }
 
 // startOfToday devuelve el inicio del día en la zona horaria de la operación.

@@ -36,7 +36,7 @@ export default function ChangePassword({ forced }: { forced?: boolean }) {
       const session = await post<Session>('/api/auth/change-password', { current_password: current, new_password: next });
       applySession(session);
       if (forced) {
-        navigate(homeFor(session.user.role), { replace: true });
+        navigate(homeFor(session.user), { replace: true });
       } else {
         setDone(true);
         setCurrent('');

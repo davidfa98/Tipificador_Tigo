@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,21 +43,31 @@ type userRecord struct {
 	TiendaID           *int64
 	Tienda             *string
 	RegionalID         *int64
+	EntidadID          *int64
+	Entidad            *string
 	IsActive           bool
 	MustChangePassword bool
 	LockedUntil        *time.Time
 }
 
 type profile struct {
-	ID                 int64    `json:"id"`
-	Username           string   `json:"username"`
-	FullName           string   `json:"full_name"`
-	Role               string   `json:"role"`
-	TiendaID           *int64   `json:"tienda_id"`
-	Tienda             *string  `json:"tienda"`
-	RegionalID         *int64   `json:"regional_id"`
+	ID         int64   `json:"id"`
+	Username   string  `json:"username"`
+	FullName   string  `json:"full_name"`
+	Role       string  `json:"role"`
+	TiendaID   *int64  `json:"tienda_id"`
+	Tienda     *string `json:"tienda"`
+	RegionalID *int64  `json:"regional_id"`
+	// Entidad: la operación cuyas solicitudes atiende en Gestión. Sin entidad
+	// (null) es Mixto: atiende todas.
+	EntidadID          *int64   `json:"entidad_id"`
+	Entidad            *string  `json:"entidad"`
 	MustChangePassword bool     `json:"must_change_password"`
 	CreatableRoles     []string `json:"creatable_roles"`
+	// Modules son los módulos que el rol puede usar según la matriz de permisos
+	// vigente. La interfaz arma el menú con esta lista; el backend la hace
+	// cumplir en cada petición.
+	Modules []string `json:"modules"`
 }
 
 type sessionResponse struct {
@@ -68,24 +79,33 @@ type sessionResponse struct {
 
 const userSelect = `
 SELECT u.id, u.username, u.password_hash, u.full_name, u.role, u.tienda_id, t.label, t.parent_id,
-       u.is_active, u.must_change_password, u.locked_until
-  FROM users u LEFT JOIN catalog_items t ON t.id = u.tienda_id `
+       u.entidad_id, e.label, u.is_active, u.must_change_password, u.locked_until
+  FROM users u
+  LEFT JOIN catalog_items t ON t.id = u.tienda_id
+  LEFT JOIN catalog_items e ON e.id = u.entidad_id `
 
 func scanUser(row pgx.Row) (userRecord, error) {
 	var u userRecord
 	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.FullName, &u.Role, &u.TiendaID, &u.Tienda,
-		&u.RegionalID, &u.IsActive, &u.MustChangePassword, &u.LockedUntil)
+		&u.RegionalID, &u.EntidadID, &u.Entidad, &u.IsActive, &u.MustChangePassword, &u.LockedUntil)
 	return u, err
 }
 
-func (u userRecord) profile() profile {
-	roles := auth.CreatableRoles(u.Role)
-	if roles == nil {
-		roles = []string{}
+// profileOf arma el perfil con los módulos que la matriz vigente le da al rol.
+func (a *app) profileOf(ctx context.Context, u userRecord) (profile, error) {
+	matrix, err := a.guard.Permissions().Matrix(ctx)
+	if err != nil {
+		return profile{}, err
+	}
+	// Sin el módulo Usuarios el rol no crea a nadie, aunque la jerarquía de
+	// roles se lo permitiría si el Administrador se lo vuelve a activar.
+	roles := []string{}
+	if matrix.Allowed(u.Role, auth.ModuleUsuarios) {
+		roles = append(roles, auth.CreatableRoles(u.Role)...)
 	}
 	return profile{ID: u.ID, Username: u.Username, FullName: u.FullName, Role: u.Role, TiendaID: u.TiendaID,
-		Tienda: u.Tienda, RegionalID: u.RegionalID, MustChangePassword: u.MustChangePassword,
-		CreatableRoles: roles}
+		Tienda: u.Tienda, RegionalID: u.RegionalID, EntidadID: u.EntidadID, Entidad: u.Entidad,
+		MustChangePassword: u.MustChangePassword, CreatableRoles: roles, Modules: matrix.Modules(u.Role)}, nil
 }
 
 func hashToken(token string) string {
@@ -93,7 +113,12 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (a *app) issue(w http.ResponseWriter, u userRecord, sessionID string) {
+func (a *app) issue(w http.ResponseWriter, r *http.Request, u userRecord, sessionID string) {
+	prof, err := a.profileOf(r.Context(), u)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
 	token, exp, err := auth.Sign(a.guard.Secret(), auth.Claims{
 		UserID: u.ID, Username: u.Username, FullName: u.FullName, Role: u.Role, TiendaID: u.TiendaID,
 		SessionID: sessionID, MustChangePassword: u.MustChangePassword,
@@ -106,7 +131,7 @@ func (a *app) issue(w http.ResponseWriter, u userRecord, sessionID string) {
 		AccessToken:        token,
 		ExpiresAt:          exp.UTC().Format(time.RFC3339),
 		IdleTimeoutSeconds: int(a.cfg.idleTimeout.Seconds()),
-		User:               u.profile(),
+		User:               prof,
 	})
 }
 
@@ -117,19 +142,61 @@ func (a *app) setRefreshCookie(w http.ResponseWriter, value string, maxAge int) 
 	})
 }
 
+// handleAuthConfig entrega al navegador, antes de iniciar sesión, lo que
+// necesita para mostrar el ingreso: la llave pública de la verificación
+// anti-bot, si está activa. No expone nada secreto.
+func (a *app) handleAuthConfig(w http.ResponseWriter, _ *http.Request) {
+	var siteKey *string
+	if a.turnstile.enabled() {
+		siteKey = &a.turnstile.siteKey
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"turnstile_site_key": siteKey})
+}
+
+// Barreras del ingreso contra bots y fuerza bruta, en el orden en que actúan:
+//
+//  1. Intentos por dirección IP y por minuto (LOGIN_RATE_PER_MINUTE).
+//  2. Bloqueo temporal de la dirección IP que acumula ingresos fallidos, aunque
+//     pruebe con cédulas distintas (LOGIN_IP_MAX_FAILURES, LOGIN_IP_BLOCK_MINUTES).
+//  3. Verificación anti-bot (Turnstile), antes de mirar la contraseña.
+//  4. Bloqueo de la cuenta tras varios intentos fallidos (LOGIN_MAX_ATTEMPTS,
+//     LOGIN_LOCK_MINUTES), que vive en la base de datos.
 func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !a.limiter.allow(httpx.ClientIP(r)) {
+	ip := httpx.ClientIP(r)
+	if !a.limiter.Allow(ip) {
 		httpx.Error(w, http.StatusTooManyRequests, "too_many_requests", "Demasiados intentos. Espera un minuto e intenta de nuevo.")
 		return
 	}
+	if blocked, wait := a.failures.Blocked(ip); blocked {
+		mins := max(1, int(math.Ceil(wait.Minutes())))
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		httpx.Error(w, http.StatusTooManyRequests, "too_many_failures",
+			fmt.Sprintf("Demasiados ingresos fallidos desde esta red. Intenta de nuevo en %d min.", mins))
+		return
+	}
 	var in struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username       string `json:"username"`
+		Password       string `json:"password"`
+		TurnstileToken string `json:"turnstile_token"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	ctx := r.Context()
+	if a.turnstile.enabled() {
+		ok, err := a.turnstile.verify(ctx, in.TurnstileToken, ip)
+		if err != nil {
+			slog.Error("no se pudo verificar turnstile", "err", err)
+			httpx.Error(w, http.StatusServiceUnavailable, "bot_check_unavailable",
+				"No se pudo completar la verificación de seguridad. Intenta de nuevo en un momento.")
+			return
+		}
+		if !ok {
+			httpx.Error(w, http.StatusForbidden, "bot_check_failed",
+				"No pudimos verificar que eres una persona. Completa la verificación e intenta de nuevo.")
+			return
+		}
+	}
 	const invalid = "Cédula o contraseña incorrectas."
 	// Solo se ingresa con la cédula. Lo que no tenga forma de cédula se rechaza
 	// sin consultar la base, con la misma respuesta y el mismo tiempo que un
@@ -137,6 +204,7 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 	username := governance.NormalizeUsername(in.Username)
 	if !governance.ValidCedula(username) {
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+		a.failures.Hit(ip)
 		httpx.Error(w, http.StatusUnauthorized, "invalid_credentials", invalid)
 		return
 	}
@@ -144,6 +212,7 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 	u, err := scanUser(a.pool.QueryRow(ctx, userSelect+"WHERE u.username = $1", username))
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+		a.failures.Hit(ip)
 		httpx.Error(w, http.StatusUnauthorized, "invalid_credentials", invalid)
 		return
 	}
@@ -172,8 +241,9 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 			httpx.Internal(w, r, err)
 			return
 		}
+		a.failures.Hit(ip)
 		if locked {
-			slog.Warn("cuenta bloqueada por intentos fallidos", "username", u.Username, "ip", httpx.ClientIP(r))
+			slog.Warn("cuenta bloqueada por intentos fallidos", "username", u.Username, "ip", ip)
 			httpx.Error(w, http.StatusLocked, "account_locked",
 				fmt.Sprintf("Cuenta bloqueada por %d intentos fallidos. Intenta de nuevo en %d min.",
 					a.cfg.maxAttempts, int(a.cfg.lockDuration.Minutes())))
@@ -205,13 +275,13 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO user_sessions (user_id, refresh_token_hash, ip, user_agent, expires_at)
 		VALUES ($1::bigint, $2, $3, $4, now() + make_interval(secs => $5::int))
 		RETURNING id::text`,
-		u.ID, hashToken(refresh), httpx.ClientIP(r), ua, int(a.cfg.absoluteTimeout.Seconds())).Scan(&sessionID)
+		u.ID, hashToken(refresh), ip, ua, int(a.cfg.absoluteTimeout.Seconds())).Scan(&sessionID)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
 	a.setRefreshCookie(w, refresh, int(a.cfg.absoluteTimeout.Seconds()))
-	a.issue(w, u, sessionID)
+	a.issue(w, r, u, sessionID)
 }
 
 // handleRefresh renueva el token de acceso mientras la sesión siga viva: no
@@ -248,7 +318,7 @@ func (a *app) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
-	a.issue(w, u, sessionID)
+	a.issue(w, r, u, sessionID)
 }
 
 func (a *app) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +340,12 @@ func (a *app) handleMe(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnauthorized, "unauthorized", "Sesión inválida o vencida. Inicia sesión de nuevo.")
 		return
 	}
-	httpx.JSON(w, http.StatusOK, u.profile())
+	prof, err := a.profileOf(r.Context(), u)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, prof)
 }
 
 func (a *app) handleChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -319,7 +394,7 @@ func (a *app) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.MustChangePassword = false
-	a.issue(w, u, c.SessionID)
+	a.issue(w, r, u, c.SessionID)
 }
 
 // bootstrapAdmin crea el primer Administrador a partir de variables de entorno

@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS users (
   role                 TEXT        NOT NULL,
   -- Tienda asignada (obligatoria para ASESOR_TIENDA y SUPERVISOR_TIENDA).
   tienda_id            BIGINT      REFERENCES catalog_items (id),
+  -- Entidad: la operación (Tigo, Coltel...) cuyas solicitudes atiende el
+  -- usuario en Gestión. NULL es Mixto: atiende todas.
+  entidad_id           BIGINT      REFERENCES catalog_items (id),
   is_active            BOOLEAN     NOT NULL DEFAULT TRUE,
   must_change_password BOOLEAN     NOT NULL DEFAULT TRUE,
   failed_attempts      INTEGER     NOT NULL DEFAULT 0,
@@ -121,10 +124,18 @@ CREATE TABLE IF NOT EXISTS solicitudes_cancelacion (
   producto_id             BIGINT      NOT NULL REFERENCES catalog_items (id),
   nombre_cliente          TEXT        NOT NULL,
   tipo_documento_id       BIGINT      NOT NULL REFERENCES catalog_items (id),
+  -- Documento y teléfonos se guardan CIFRADOS por la aplicación (enc:v1:...).
+  -- Cada uno tiene una columna hermana con su huella (HMAC), que es por la que
+  -- se busca y se detectan duplicados sin descifrar. La base nunca recibe la
+  -- llave. Una fila insertada a mano en claro la cifra leads-queue-service.
   numero_documento        TEXT        NOT NULL,
+  numero_documento_hash   TEXT,
   numero_contacto_1       TEXT        NOT NULL,
+  numero_contacto_1_hash  TEXT,
   numero_contacto_2       TEXT,
+  numero_contacto_2_hash  TEXT,
   numero_qr               TEXT        NOT NULL,
+  numero_qr_hash          TEXT,
   estado_gestion          TEXT        NOT NULL DEFAULT 'PENDIENTE',
   -- Estado desde el que se tomó; permite devolverla a su lugar si se abandona.
   prev_estado             TEXT,
@@ -144,11 +155,15 @@ CREATE TABLE IF NOT EXISTS solicitudes_cancelacion (
     prev_estado IS NULL OR prev_estado IN ('PENDIENTE', 'RETOMAR')),
   CONSTRAINT solicitudes_nombre_chk CHECK (
     nombre_cliente = btrim(nombre_cliente) AND length(nombre_cliente) BETWEEN 3 AND 120),
-  CONSTRAINT solicitudes_documento_chk CHECK (numero_documento ~ '^[A-Z0-9]{4,20}$'),
-  CONSTRAINT solicitudes_contacto_1_chk CHECK (numero_contacto_1 ~ '^[0-9]{10}$'),
+  CONSTRAINT solicitudes_documento_chk CHECK (
+    numero_documento ~ '^[A-Z0-9]{4,20}$' OR numero_documento ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+  CONSTRAINT solicitudes_contacto_1_chk CHECK (
+    numero_contacto_1 ~ '^[0-9]{10}$' OR numero_contacto_1 ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
   CONSTRAINT solicitudes_contacto_2_chk CHECK (
-    numero_contacto_2 IS NULL OR numero_contacto_2 ~ '^[0-9]{10}$'),
-  CONSTRAINT solicitudes_qr_chk CHECK (numero_qr ~ '^[0-9]{10}$'),
+    numero_contacto_2 IS NULL OR numero_contacto_2 ~ '^[0-9]{10}$'
+    OR numero_contacto_2 ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+  CONSTRAINT solicitudes_qr_chk CHECK (
+    numero_qr ~ '^[0-9]{10}$' OR numero_qr ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
   CONSTRAINT solicitudes_en_gestion_chk CHECK (
     estado_gestion <> 'EN_GESTION' OR assigned_agent_id IS NOT NULL)
 );
@@ -159,15 +174,9 @@ CREATE INDEX IF NOT EXISTS solicitudes_cola_fifo_idx
 CREATE INDEX IF NOT EXISTS solicitudes_cola_agente_idx
   ON solicitudes_cancelacion (estado_gestion, assigned_agent_id, created_at ASC);
 
--- Búsqueda rápida.
-CREATE INDEX IF NOT EXISTS solicitudes_documento_idx
-  ON solicitudes_cancelacion (numero_documento);
-CREATE INDEX IF NOT EXISTS solicitudes_contacto_1_idx
-  ON solicitudes_cancelacion (numero_contacto_1);
-CREATE INDEX IF NOT EXISTS solicitudes_contacto_2_idx
-  ON solicitudes_cancelacion (numero_contacto_2) WHERE numero_contacto_2 IS NOT NULL;
-CREATE INDEX IF NOT EXISTS solicitudes_qr_idx
-  ON solicitudes_cancelacion (numero_qr);
+-- Búsqueda rápida. El documento y los teléfonos están cifrados: se buscan por
+-- su huella, con los índices solicitudes_*_hash_idx de la sección 5.7 (que
+-- también crea el índice de la cola por entidad). El nombre se busca en claro.
 CREATE INDEX IF NOT EXISTS solicitudes_nombre_idx
   ON solicitudes_cancelacion (nombre_cliente text_pattern_ops);
 CREATE INDEX IF NOT EXISTS solicitudes_nombre_trgm_idx
@@ -190,8 +199,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS solicitudes_una_en_gestion_key
   ON solicitudes_cancelacion (assigned_agent_id) WHERE estado_gestion = 'EN_GESTION';
 
 -- Bloqueo de duplicados: un cliente solo puede tener una solicitud abierta a
--- la vez. El índice único solicitudes_cliente_abierta_key se crea en la
--- sección 5.3, que también actualiza las bases anteriores.
+-- la vez. Lo garantiza el índice único solicitudes_cliente_abierta_hash_key
+-- (sección 5.7), sobre la huella del documento. El índice anterior,
+-- solicitudes_cliente_abierta_key (sección 5.3), compara el dato tal como está
+-- guardado y sigue cubriendo las filas que todavía no se han cifrado.
 
 DROP TRIGGER IF EXISTS solicitudes_set_updated_at ON solicitudes_cancelacion;
 CREATE TRIGGER solicitudes_set_updated_at BEFORE UPDATE ON solicitudes_cancelacion
@@ -318,6 +329,128 @@ BEGIN
 END
 $$;
 
+-- 5.5 Permisos por rol: qué módulos usa cada rol, configurable por el
+-- Administrador desde Usuarios > Roles y permisos, y el historial de cada
+-- cambio (quién, cuándo y qué cambió). El Administrador no tiene filas: siempre
+-- conserva acceso total. Matriz inicial: solo Supervisor Call, Coordinador y
+-- Administrador administran usuarios.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE TABLE IF NOT EXISTS role_permissions (
+    role               TEXT        NOT NULL,
+    module             TEXT        NOT NULL,
+    allowed            BOOLEAN     NOT NULL,
+    updated_by_user_id BIGINT      REFERENCES users (id),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT role_permissions_pkey PRIMARY KEY (role, module),
+    CONSTRAINT role_permissions_role_chk CHECK (role IN (
+      'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA')),
+    CONSTRAINT role_permissions_module_chk CHECK (module IN (
+      'FORMULARIO', 'GESTION', 'BUSQUEDA', 'INFORMES', 'USUARIOS', 'CATALOGOS'))
+  );
+  CREATE TABLE IF NOT EXISTS permission_audit (
+    id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    changed_by_user_id BIGINT      NOT NULL REFERENCES users (id),
+    role               TEXT        NOT NULL,
+    module             TEXT        NOT NULL,
+    allowed_before     BOOLEAN     NOT NULL,
+    allowed_after      BOOLEAN     NOT NULL,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS permission_audit_created_idx
+    ON permission_audit (created_at DESC, id DESC);
+  ALTER TABLE role_permissions ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE permission_audit ENABLE ROW LEVEL SECURITY;
+  INSERT INTO role_permissions (role, module, allowed) VALUES
+    ('COORDINADOR',       'FORMULARIO', FALSE), ('COORDINADOR',       'GESTION',   FALSE),
+    ('COORDINADOR',       'BUSQUEDA',   TRUE),  ('COORDINADOR',       'INFORMES',  TRUE),
+    ('COORDINADOR',       'USUARIOS',   TRUE),  ('COORDINADOR',       'CATALOGOS', TRUE),
+    ('SUPERVISOR_CALL',   'FORMULARIO', FALSE), ('SUPERVISOR_CALL',   'GESTION',   FALSE),
+    ('SUPERVISOR_CALL',   'BUSQUEDA',   TRUE),  ('SUPERVISOR_CALL',   'INFORMES',  TRUE),
+    ('SUPERVISOR_CALL',   'USUARIOS',   TRUE),  ('SUPERVISOR_CALL',   'CATALOGOS', FALSE),
+    ('SUPERVISOR_TIENDA', 'FORMULARIO', FALSE), ('SUPERVISOR_TIENDA', 'GESTION',   FALSE),
+    ('SUPERVISOR_TIENDA', 'BUSQUEDA',   TRUE),  ('SUPERVISOR_TIENDA', 'INFORMES',  TRUE),
+    ('SUPERVISOR_TIENDA', 'USUARIOS',   FALSE), ('SUPERVISOR_TIENDA', 'CATALOGOS', FALSE),
+    ('ASESOR_CALL',       'FORMULARIO', FALSE), ('ASESOR_CALL',       'GESTION',   TRUE),
+    ('ASESOR_CALL',       'BUSQUEDA',   TRUE),  ('ASESOR_CALL',       'INFORMES',  FALSE),
+    ('ASESOR_CALL',       'USUARIOS',   FALSE), ('ASESOR_CALL',       'CATALOGOS', FALSE),
+    ('ASESOR_TIENDA',     'FORMULARIO', TRUE),  ('ASESOR_TIENDA',     'GESTION',   FALSE),
+    ('ASESOR_TIENDA',     'BUSQUEDA',   TRUE),  ('ASESOR_TIENDA',     'INFORMES',  FALSE),
+    ('ASESOR_TIENDA',     'USUARIOS',   FALSE), ('ASESOR_TIENDA',     'CATALOGOS', FALSE)
+  ON CONFLICT (role, module) DO NOTHING;
+END
+$$;
+
+-- 5.6 Entidad por usuario: la operación (Tigo, Coltel...) cuyas solicitudes
+-- atiende en Gestión. NULL es Mixto. Los usuarios que ya existían quedan en
+-- Mixto.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS entidad_id BIGINT REFERENCES catalog_items (id);
+  CREATE INDEX IF NOT EXISTS users_entidad_idx ON users (entidad_id) WHERE entidad_id IS NOT NULL;
+END
+$$;
+
+-- 5.7 Documento y teléfonos cifrados: columnas de huella, reglas de formato que
+-- aceptan el dato cifrado e índices de búsqueda por huella. También crea el
+-- índice de la cola por entidad. Las filas que ya existían las cifra
+-- leads-queue-service al arrancar, que es quien tiene la llave.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE solicitudes_cancelacion
+    ADD COLUMN IF NOT EXISTS numero_documento_hash  TEXT,
+    ADD COLUMN IF NOT EXISTS numero_contacto_1_hash TEXT,
+    ADD COLUMN IF NOT EXISTS numero_contacto_2_hash TEXT,
+    ADD COLUMN IF NOT EXISTS numero_qr_hash         TEXT;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'solicitudes_qr_chk'
+       AND conrelid = 'solicitudes_cancelacion'::regclass
+       AND pg_get_constraintdef(oid) LIKE '%enc:v1:%') THEN
+    ALTER TABLE solicitudes_cancelacion
+      DROP CONSTRAINT IF EXISTS solicitudes_documento_chk,
+      DROP CONSTRAINT IF EXISTS solicitudes_contacto_1_chk,
+      DROP CONSTRAINT IF EXISTS solicitudes_contacto_2_chk,
+      DROP CONSTRAINT IF EXISTS solicitudes_qr_chk;
+    ALTER TABLE solicitudes_cancelacion
+      ADD CONSTRAINT solicitudes_documento_chk CHECK (
+        numero_documento ~ '^[A-Z0-9]{4,20}$' OR numero_documento ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+      ADD CONSTRAINT solicitudes_contacto_1_chk CHECK (
+        numero_contacto_1 ~ '^[0-9]{10}$' OR numero_contacto_1 ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+      ADD CONSTRAINT solicitudes_contacto_2_chk CHECK (
+        numero_contacto_2 IS NULL OR numero_contacto_2 ~ '^[0-9]{10}$'
+        OR numero_contacto_2 ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+      ADD CONSTRAINT solicitudes_qr_chk CHECK (
+        numero_qr ~ '^[0-9]{10}$' OR numero_qr ~ '^enc:v1:[A-Za-z0-9_-]{24,}$');
+  END IF;
+  CREATE INDEX IF NOT EXISTS solicitudes_documento_hash_idx
+    ON solicitudes_cancelacion (numero_documento_hash);
+  CREATE INDEX IF NOT EXISTS solicitudes_contacto_1_hash_idx
+    ON solicitudes_cancelacion (numero_contacto_1_hash);
+  CREATE INDEX IF NOT EXISTS solicitudes_contacto_2_hash_idx
+    ON solicitudes_cancelacion (numero_contacto_2_hash) WHERE numero_contacto_2_hash IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS solicitudes_qr_hash_idx
+    ON solicitudes_cancelacion (numero_qr_hash);
+  CREATE UNIQUE INDEX IF NOT EXISTS solicitudes_cliente_abierta_hash_key
+    ON solicitudes_cancelacion (tipo_documento_id, numero_documento_hash)
+    WHERE estado_gestion <> 'GESTIONADO';
+  CREATE INDEX IF NOT EXISTS solicitudes_sin_cifrar_idx
+    ON solicitudes_cancelacion (numero_documento) WHERE numero_documento_hash IS NULL;
+  CREATE INDEX IF NOT EXISTS solicitudes_cola_entidad_idx
+    ON solicitudes_cancelacion (estado_gestion, operacion_id, created_at ASC, id ASC);
+  DROP INDEX IF EXISTS solicitudes_documento_idx;
+  DROP INDEX IF EXISTS solicitudes_contacto_1_idx;
+  DROP INDEX IF EXISTS solicitudes_contacto_2_idx;
+  DROP INDEX IF EXISTS solicitudes_qr_idx;
+END
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 6. Seguridad en Supabase
 -- Supabase expone el esquema public por su API de datos. Con RLS activo y sin
@@ -330,3 +463,4 @@ ALTER TABLE users                   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_sessions           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE solicitudes_cancelacion ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gestion_historial       ENABLE ROW LEVEL SECURITY;
+-- role_permissions y permission_audit activan RLS en la sección 5.5.

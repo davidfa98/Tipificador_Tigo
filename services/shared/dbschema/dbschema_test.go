@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 )
 
 // Una base nueva (database/schema.sql) y una actualizada por los servicios
@@ -20,7 +22,8 @@ func TestSchemaFileHasTheSameBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := string(raw)
-	for _, st := range []Step{HistorialActions, DropHabeas, OneOpenPerClient, CedulaUsernames} {
+	for _, st := range []Step{HistorialActions, DropHabeas, OneOpenPerClient, CedulaUsernames,
+		RolePermissions, UserEntity, EncryptedData} {
 		if !strings.Contains(schema, st.SQL+";") {
 			t.Errorf("database/schema.sql no tiene el bloque de %q tal como está en dbschema.go", st.Name)
 		}
@@ -230,5 +233,182 @@ func TestMissingTablesStayPending(t *testing.T) {
 	startupPause = time.Millisecond
 	if pending := Apply(ctx, pool, steps, time.Hour); len(pending) != len(steps) {
 		t.Fatalf("sin tablas todos los pasos quedan pendientes: %s", names(pending))
+	}
+}
+
+// previousRelease crea, en un esquema aparte, las tablas tal como las dejó la
+// versión anterior a los permisos configurables, la entidad por usuario y el
+// cifrado (solo las columnas, reglas e índices que tocan esos pasos).
+var previousRelease = []string{
+	`CREATE TABLE catalog_items (
+		id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		catalog_type text NOT NULL,
+		label text NOT NULL)`,
+	`CREATE TABLE users (
+		id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		username text NOT NULL,
+		role text NOT NULL)`,
+	`CREATE TABLE solicitudes_cancelacion (
+		id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		tipo_documento_id bigint NOT NULL,
+		operacion_id bigint NOT NULL,
+		numero_documento text NOT NULL,
+		numero_contacto_1 text NOT NULL,
+		numero_contacto_2 text,
+		numero_qr text NOT NULL,
+		estado_gestion text NOT NULL DEFAULT 'PENDIENTE',
+		created_at timestamptz NOT NULL DEFAULT now(),
+		CONSTRAINT solicitudes_documento_chk CHECK (numero_documento ~ '^[A-Z0-9]{4,20}$'),
+		CONSTRAINT solicitudes_contacto_1_chk CHECK (numero_contacto_1 ~ '^[0-9]{10}$'),
+		CONSTRAINT solicitudes_contacto_2_chk CHECK (numero_contacto_2 IS NULL OR numero_contacto_2 ~ '^[0-9]{10}$'),
+		CONSTRAINT solicitudes_qr_chk CHECK (numero_qr ~ '^[0-9]{10}$'))`,
+	`CREATE INDEX solicitudes_documento_idx ON solicitudes_cancelacion (numero_documento)`,
+	`CREATE INDEX solicitudes_contacto_1_idx ON solicitudes_cancelacion (numero_contacto_1)`,
+	`CREATE INDEX solicitudes_contacto_2_idx ON solicitudes_cancelacion (numero_contacto_2) WHERE numero_contacto_2 IS NOT NULL`,
+	`CREATE INDEX solicitudes_qr_idx ON solicitudes_cancelacion (numero_qr)`,
+	`CREATE UNIQUE INDEX solicitudes_cliente_abierta_key
+		ON solicitudes_cancelacion (tipo_documento_id, numero_documento) WHERE estado_gestion <> 'GESTIONADO'`,
+	`INSERT INTO catalog_items (catalog_type, label) VALUES ('OPERACION', 'Tigo'), ('OPERACION', 'Coltel')`,
+	`INSERT INTO users (username, role) VALUES ('1000000001', 'ADMINISTRADOR'), ('1000000002', 'ASESOR_CALL')`,
+	`INSERT INTO solicitudes_cancelacion (tipo_documento_id, operacion_id, numero_documento, numero_contacto_1, numero_qr)
+	 VALUES (1, 1, '80123456', '3001234567', '3001234567'), (1, 2, '52000111', '3109876543', '3109876543')`,
+}
+
+// Recorre la actualización de una base de la versión anterior: aparecen la
+// matriz de permisos con sus valores iniciales, la entidad por usuario (todos
+// quedan en Mixto) y las columnas para guardar cifrados los datos del cliente,
+// sin perder ni romper lo que ya estaba guardado.
+func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
+	pool, ctx := testPool(t)
+	for _, sql := range previousRelease {
+		mustExec(t, ctx, pool, sql)
+	}
+	if pending := Apply(ctx, pool, Common(), 0); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+
+	// 1. Permisos por rol: la matriz inicial de la base es la misma del código.
+	rows, err := pool.Query(ctx, `SELECT role, module, allowed FROM role_permissions`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded := auth.Matrix{}
+	for rows.Next() {
+		var role, module string
+		var allowed bool
+		if err := rows.Scan(&role, &module, &allowed); err != nil {
+			t.Fatal(err)
+		}
+		if seeded[role] == nil {
+			seeded[role] = map[string]bool{}
+		}
+		seeded[role][module] = allowed
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := auth.DefaultMatrix()
+	for _, role := range auth.AllRoles {
+		if role == auth.RoleAdministrador {
+			// El Administrador no tiene filas: siempre conserva acceso total.
+			if len(seeded[role]) != 0 {
+				t.Errorf("el Administrador no debía tener filas en role_permissions: %v", seeded[role])
+			}
+			continue
+		}
+		for _, module := range auth.AllModules {
+			got, ok := seeded[role][module]
+			if !ok || got != want[role][module] {
+				t.Errorf("permiso inicial %s/%s = %v (¿existe? %v), se esperaba %v", role, module, got, ok, want[role][module])
+			}
+		}
+	}
+	// Regla inicial: el Supervisor Tienda ya no administra usuarios.
+	if seeded[auth.RoleSupervisorTienda][auth.ModuleUsuarios] || !seeded[auth.RoleSupervisorCall][auth.ModuleUsuarios] ||
+		!seeded[auth.RoleCoordinador][auth.ModuleUsuarios] {
+		t.Error("solo Supervisor Call, Coordinador y Administrador debían quedar con Usuarios")
+	}
+	// La base no admite restringir al Administrador ni módulos inventados.
+	for _, bad := range []string{
+		`INSERT INTO role_permissions (role, module, allowed) VALUES ('ADMINISTRADOR', 'USUARIOS', FALSE)`,
+		`INSERT INTO role_permissions (role, module, allowed) VALUES ('COORDINADOR', 'NOMINA', TRUE)`,
+	} {
+		if _, err := pool.Exec(ctx, bad); err == nil {
+			t.Errorf("la base debía rechazar: %s", bad)
+		}
+	}
+	// Volver a ejecutar el bloque (como hace database/schema.sql) no pisa lo
+	// que el Administrador haya configurado.
+	mustExec(t, ctx, pool, `UPDATE role_permissions SET allowed = TRUE WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`)
+	mustExec(t, ctx, pool, RolePermissions.SQL)
+	if !query[bool](t, ctx, pool, `SELECT allowed FROM role_permissions WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`) {
+		t.Error("reaplicar el esquema no debía devolver los permisos a su valor inicial")
+	}
+	// El historial exige quién hizo el cambio.
+	if _, err := pool.Exec(ctx, `INSERT INTO permission_audit (role, module, allowed_before, allowed_after)
+		VALUES ('COORDINADOR', 'INFORMES', TRUE, FALSE)`); err == nil {
+		t.Error("el historial debía exigir el usuario que hizo el cambio")
+	}
+	mustExec(t, ctx, pool, `INSERT INTO permission_audit (changed_by_user_id, role, module, allowed_before, allowed_after)
+		VALUES (1, 'COORDINADOR', 'INFORMES', TRUE, FALSE)`)
+
+	// 2. Entidad por usuario: los que ya existían quedan en Mixto (sin entidad)
+	// y la entidad debe ser un valor del catálogo.
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM users WHERE entidad_id IS NOT NULL`); n != 0 {
+		t.Errorf("los usuarios existentes debían quedar en Mixto: %d con entidad", n)
+	}
+	mustExec(t, ctx, pool, `UPDATE users SET entidad_id = 2 WHERE username = '1000000002'`)
+	if _, err := pool.Exec(ctx, `UPDATE users SET entidad_id = 999 WHERE username = '1000000002'`); err == nil {
+		t.Error("la entidad debía ser un valor del catálogo")
+	}
+
+	// 3. Cifrado: lo guardado sigue ahí, en claro y sin huella, hasta que el
+	// servicio lo cifre. La versión anterior puede seguir escribiendo en claro
+	// mientras termina el despliegue, y esta escribe cifrado.
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM solicitudes_cancelacion
+		WHERE numero_documento IN ('80123456', '52000111') AND numero_documento_hash IS NULL`); n != 2 {
+		t.Fatalf("la actualización no debía tocar las solicitudes guardadas: %d de 2", n)
+	}
+	mustExec(t, ctx, pool, `INSERT INTO solicitudes_cancelacion (tipo_documento_id, operacion_id, numero_documento, numero_contacto_1, numero_qr)
+		VALUES (1, 1, '1010101010', '3000000000', '3000000000')`)
+	const enc = `'enc:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'`
+	mustExec(t, ctx, pool, `INSERT INTO solicitudes_cancelacion
+		(tipo_documento_id, operacion_id, numero_documento, numero_documento_hash, numero_contacto_1, numero_contacto_1_hash,
+		 numero_contacto_2, numero_contacto_2_hash, numero_qr, numero_qr_hash)
+		VALUES (1, 1, `+enc+`, 'huella-a', `+enc+`, 'h1', `+enc+`, 'h2', `+enc+`, 'h3')`)
+	for _, bad := range []string{`'abc'`, `'enc:v1:corto'`, `'enc:v2:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'`, `'300123456'`} {
+		if _, err := pool.Exec(ctx, `INSERT INTO solicitudes_cancelacion
+			(tipo_documento_id, operacion_id, numero_documento, numero_contacto_1, numero_qr)
+			VALUES (1, 1, '99887766', `+bad+`, '3000000000')`); err == nil {
+			t.Errorf("la base debía rechazar el teléfono %s", bad)
+		}
+	}
+	// Una sola solicitud abierta por cliente, ahora por la huella del documento.
+	if _, err := pool.Exec(ctx, `INSERT INTO solicitudes_cancelacion
+		(tipo_documento_id, operacion_id, numero_documento, numero_documento_hash, numero_contacto_1, numero_qr)
+		VALUES (1, 2, 'enc:v1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', 'huella-a', '3000000000', '3000000000')`); err == nil {
+		t.Error("la base debía rechazar una segunda solicitud abierta del mismo cliente (misma huella)")
+	}
+	mustExec(t, ctx, pool, `INSERT INTO solicitudes_cancelacion
+		(tipo_documento_id, operacion_id, numero_documento, numero_documento_hash, numero_contacto_1, numero_qr, estado_gestion)
+		VALUES (1, 2, 'enc:v1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', 'huella-a', '3000000000', '3000000000', 'GESTIONADO')`)
+	// Se busca por las huellas: los índices sobre el dato en claro ya no sirven
+	// y se retiran; quedan los de las huellas y el de la cola por entidad.
+	if !query[bool](t, ctx, pool, `SELECT to_regclass('solicitudes_documento_idx') IS NULL
+		AND to_regclass('solicitudes_contacto_1_idx') IS NULL AND to_regclass('solicitudes_contacto_2_idx') IS NULL
+		AND to_regclass('solicitudes_qr_idx') IS NULL
+		AND to_regclass('solicitudes_documento_hash_idx') IS NOT NULL AND to_regclass('solicitudes_contacto_1_hash_idx') IS NOT NULL
+		AND to_regclass('solicitudes_contacto_2_hash_idx') IS NOT NULL AND to_regclass('solicitudes_qr_hash_idx') IS NOT NULL
+		AND to_regclass('solicitudes_cola_entidad_idx') IS NOT NULL AND to_regclass('solicitudes_sin_cifrar_idx') IS NOT NULL`) {
+		t.Error("los índices no quedaron como se esperaba")
+	}
+
+	// 4. Sobre una base ya actualizada ningún paso cambia nada.
+	if pending := Apply(ctx, pool, Common(), time.Hour); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM solicitudes_cancelacion`); n != 5 {
+		t.Fatalf("quedaron %d solicitudes, se esperaban 5", n)
 	}
 }

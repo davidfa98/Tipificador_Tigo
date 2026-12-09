@@ -15,6 +15,8 @@ import (
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 )
 
 // Pruebas de integración de la cola. Requieren una base con el esquema y los
@@ -45,12 +47,23 @@ func testApp(t *testing.T) (*app, context.Context) {
 	if pending := dbschema.Apply(ctx, pool, schemaSteps(), 2*schemaCleanupAfter); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
+	cipher, err := pii.New(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &app{
-		pool: pool, loc: time.UTC, abandonAfter: 30 * time.Minute, returnSkip: 30 * time.Minute,
+		pool: pool, cipher: cipher, loc: time.UTC, abandonAfter: 30 * time.Minute, returnSkip: 30 * time.Minute,
 		summaryCache: httpx.NewTTLCache[[]agentSummary](time.Second),
 		queueCache:   httpx.NewTTLCache[queueSnapshot](time.Second), queueMaxItems: 50,
+		formLimiter: ratelimit.New(1000, time.Minute), lookupLimiter: ratelimit.New(1000, time.Minute),
 	}, ctx
 }
+
+// testKey es una llave de 32 bytes en base64 solo para las pruebas.
+const testKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+// mixto es la entidad de un asesor que atiende todas las operaciones.
+var mixto = entity{}
 
 type fixture struct {
 	agents []int64
@@ -58,7 +71,9 @@ type fixture struct {
 }
 
 // seed crea asesores y solicitudes pendientes con created_at muy antiguo, para
-// que queden al frente de la cola sin importar qué más haya en la base.
+// que queden al frente de la cola sin importar qué más haya en la base. Las
+// solicitudes se insertan en claro y sin huella, como las que existían antes
+// del cifrado: la cola debe seguir funcionando con ellas.
 func seed(t *testing.T, a *app, ctx context.Context, nAgents, nLeads int) fixture {
 	t.Helper()
 	// El usuario de ingreso es una cédula: solo dígitos.
@@ -118,7 +133,7 @@ func TestTakeNextIsAtomicAndFIFO(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			got[i], errs[i] = a.takeNext(ctx, f.agents[i])
+			got[i], errs[i] = a.takeNext(ctx, f.agents[i], mixto)
 		}()
 	}
 	close(start)
@@ -142,7 +157,7 @@ func TestTakeNextIsAtomicAndFIFO(t *testing.T) {
 	}
 
 	// Un asesor con gestión en curso no puede tomar otra.
-	if _, err := a.takeNext(ctx, f.agents[0]); !isOneActiveViolation(err) {
+	if _, err := a.takeNext(ctx, f.agents[0], mixto); !isOneActiveViolation(err) {
 		t.Fatalf("se esperaba bloqueo por gestión en curso, se obtuvo: %v", err)
 	}
 }
@@ -152,7 +167,7 @@ func TestReleaseAbandonedReturnsToQueue(t *testing.T) {
 	a, ctx := testApp(t)
 	f := seed(t, a, ctx, 2, 2)
 
-	first, err := a.takeNext(ctx, f.agents[0])
+	first, err := a.takeNext(ctx, f.agents[0], mixto)
 	if err != nil || first != f.leads[0] {
 		t.Fatalf("toma inicial: id=%d err=%v", first, err)
 	}
@@ -183,16 +198,16 @@ func TestReleaseAbandonedReturnsToQueue(t *testing.T) {
 		t.Fatalf("falta el registro de liberación: n=%d err=%v", liberaciones, err)
 	}
 	// Otro asesor la recibe de primera: conservó su posición original.
-	again, err := a.takeNext(ctx, f.agents[1])
+	again, err := a.takeNext(ctx, f.agents[1], mixto)
 	if err != nil || again != first {
 		t.Fatalf("la liberada debía salir primero: id=%d err=%v", again, err)
 	}
 	// El primer asesor quedó libre y recibe la siguiente.
-	next, err := a.takeNext(ctx, f.agents[0])
+	next, err := a.takeNext(ctx, f.agents[0], mixto)
 	if err != nil || next != f.leads[1] {
 		t.Fatalf("siguiente toma: id=%d err=%v", next, err)
 	}
-	if _, err := a.takeNext(ctx, f.agents[0]); !isOneActiveViolation(err) && !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := a.takeNext(ctx, f.agents[0], mixto); !isOneActiveViolation(err) && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("error inesperado: %v", err)
 	}
 }
@@ -204,7 +219,7 @@ func TestReturnToQueue(t *testing.T) {
 	a, ctx := testApp(t)
 	f := seed(t, a, ctx, 2, 2)
 
-	first, err := a.takeNext(ctx, f.agents[0])
+	first, err := a.takeNext(ctx, f.agents[0], mixto)
 	if err != nil || first != f.leads[0] {
 		t.Fatalf("toma inicial: id=%d err=%v", first, err)
 	}
@@ -233,12 +248,12 @@ func TestReturnToQueue(t *testing.T) {
 		t.Fatalf("se esperaba rechazo por no estar en gestión, se obtuvo: %v", err)
 	}
 	// Quien la devolvió queda libre y recibe la siguiente, no la misma.
-	next, err := a.takeNext(ctx, f.agents[0])
+	next, err := a.takeNext(ctx, f.agents[0], mixto)
 	if err != nil || next != f.leads[1] {
 		t.Fatalf("debía recibir otra solicitud: id=%d (devuelta %d) err=%v", next, first, err)
 	}
 	// La devuelta conservó su lugar: a otro asesor le sale de primera.
-	other, err := a.takeNext(ctx, f.agents[1])
+	other, err := a.takeNext(ctx, f.agents[1], mixto)
 	if err != nil || other != first {
 		t.Fatalf("la devuelta debía salirle primero a otro asesor: id=%d err=%v", other, err)
 	}

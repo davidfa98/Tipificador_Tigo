@@ -8,6 +8,12 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 2. Cada llamada envía `Authorization: Bearer <access_token>`.
 3. Cuando el token vence, `POST /api/auth/refresh` (con la cookie y la cabecera `X-TT-Client: web`) entrega uno nuevo mientras la sesión siga viva.
 
+## Permisos, entidad y datos ocultos
+
+- **Permisos por módulo.** Cada ruta pertenece a un módulo: `FORMULARIO`, `GESTION`, `BUSQUEDA`, `INFORMES`, `USUARIOS` o `CATALOGOS`. El servicio consulta en cada petición si el rol de quien llama tiene ese módulo en la matriz de Roles y permisos (tabla `role_permissions`). En las tablas de abajo, la columna "Módulo" dice cuál se exige. El perfil (`user.modules`) trae los módulos vigentes.
+- **Entidad.** `entidad_id` es un valor del catálogo `OPERACION`, o `null` para Mixto (todas). En Gestión, un asesor solo recibe y toma solicitudes de su entidad; fuera de ella la respuesta es `403 other_entity`.
+- **Datos ocultos.** Una solicitud con `"datos_ocultos": true` trae `numero_documento`, `numero_contacto_1`, `numero_contacto_2` y `numero_qr` con solo los últimos 3 dígitos (`******789`) y `nombre_cliente` parcial. Los datos completos solo van en la solicitud que el asesor tiene tomada (`EN_GESTION` a su nombre).
+
 ## Formato de error
 
 ```json
@@ -24,39 +30,44 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | --- | --- | --- |
 | 400 | `invalid_json`, `invalid_query` | Solicitud mal formada |
 | 401 | `unauthorized`, `invalid_credentials`, `session_expired` | Sin sesión válida |
-| 403 | `forbidden`, `forbidden_role`, `password_change_required`, `user_inactive` | El rol no tiene permiso |
+| 403 | `forbidden`, `forbidden_role`, `other_entity`, `bot_check_failed`, `password_change_required`, `user_inactive` | El rol no tiene permiso, la solicitud es de otra entidad o falló la verificación anti-bot |
 | 404 | `not_found`, `queue_empty` | No existe o la cola está vacía |
 | 409 | `duplicate_request`, `already_managing`, `not_available`, `not_in_progress` | Conflicto con el estado actual |
-| 422 | `validation_error` | Errores por campo en `fields` |
+| 422 | `validation_error`, `invalid_matrix`, `locked_permission` | Errores por campo en `fields`, o una matriz de permisos inválida o con una casilla fija |
 | 423 | `account_locked` | Cuenta bloqueada por intentos fallidos |
-| 429 | `too_many_requests` | Demasiados intentos de inicio de sesión |
+| 429 | `too_many_requests`, `too_many_failures` | Demasiados intentos de ingreso, o demasiados envíos o búsquedas por minuto. Trae la cabecera `Retry-After` |
+| 503 | `bot_check_unavailable` | No se pudo consultar la verificación anti-bot; el ingreso se rechaza |
 
 ## gateway-auth-service
 
-| Método y ruta | Roles | Descripción |
+| Método y ruta | Módulo | Descripción |
 | --- | --- | --- |
-| `POST /api/auth/login` | Público | `{username, password}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`. Un usuario que no sea una cédula recibe `401 invalid_credentials`. |
-| `POST /api/auth/refresh` | Sesión | Renueva el token de acceso. |
+| `GET /api/auth/config` | Público | `{turnstile_site_key}`. Llave pública de Cloudflare Turnstile, o `null` si la verificación anti-bot está desactivada. |
+| `POST /api/auth/login` | Público | `{username, password, turnstile_token?}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). `turnstile_token` es obligatorio cuando la verificación anti-bot está activa. Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`. Un usuario que no sea una cédula recibe `401 invalid_credentials`. |
+| `POST /api/auth/refresh` | Sesión | Renueva el token de acceso. Devuelve también el perfil con los módulos vigentes. |
 | `POST /api/auth/logout` | Sesión | Revoca la sesión. |
-| `GET /api/auth/me` | Todos | Perfil, tienda asignada y roles que puede crear. |
-| `POST /api/auth/change-password` | Todos | `{current_password, new_password}`. Cierra las demás sesiones. |
-| `GET /api/users` | Supervisión | Una página de los usuarios dentro del alcance de quien consulta. Parámetros opcionales: `q` (nombre o cédula; no distingue tildes ni mayúsculas), `role`, `estado` (`activos` o `inactivos`), `page` y `page_size` (20 por defecto, máximo 100). Devuelve `{users, total, page, page_size}`, con los activos primero y por nombre. |
-| `POST /api/users` | Supervisión | `{username, full_name, role, tienda_id?}`. `username` es la cédula: 5 a 12 dígitos. Devuelve el usuario y `temporary_password` una sola vez. |
-| `PATCH /api/users/{id}` | Supervisión | `{username?, full_name?, is_active?, tienda_id?}`. `username` corrige la cédula de ingreso. |
-| `POST /api/users/{id}/reset-password` | Supervisión | Genera una contraseña temporal y desbloquea la cuenta. |
+| `GET /api/auth/me` | Sesión | Perfil: tienda, entidad (`entidad_id`, `entidad`), módulos (`modules`) y roles que puede crear (`creatable_roles`, vacío si no tiene el módulo Usuarios). |
+| `POST /api/auth/change-password` | Sesión | `{current_password, new_password}`. Cierra las demás sesiones. |
+| `GET /api/users` | Usuarios | Una página de los usuarios dentro del alcance de quien consulta. Parámetros opcionales: `q` (nombre o cédula; no distingue tildes ni mayúsculas), `role`, `estado` (`activos` o `inactivos`), `entidad` (id de la operación, o `mixto`), `page` y `page_size` (20 por defecto, máximo 100). Devuelve `{users, total, page, page_size}`, con los activos primero y por nombre. |
+| `POST /api/users` | Usuarios | `{username, full_name, role, tienda_id?, entidad_id?}`. `username` es la cédula: 5 a 12 dígitos. `entidad_id` es una operación activa; `null` u omitido es Mixto. Devuelve el usuario y `temporary_password` una sola vez. |
+| `PATCH /api/users/{id}` | Usuarios | `{username?, full_name?, is_active?, tienda_id?, entidad_id?}`. `username` corrige la cédula de ingreso. `entidad_id: null` pasa al usuario a Mixto; el cambio aplica de inmediato. |
+| `POST /api/users/{id}/reset-password` | Usuarios | Genera una contraseña temporal y desbloquea la cuenta. |
+| `GET /api/permissions` | Solo Administrador | Matriz de Roles y permisos: `{roles, modules, matrix, locked}`. `matrix[rol][módulo]` es `true` o `false`. `locked[rol][módulo]` trae `{allowed, reason}` para las casillas fijas. |
+| `PUT /api/permissions` | Solo Administrador | `{matrix: {ROL: {MODULO: true|false}}}` con las casillas que cambian. Una casilla fija responde `422 locked_permission`. Devuelve la matriz nueva y `changes`. Cada casilla que cambia queda en el historial. |
+| `GET /api/permissions/audit?page=&page_size=` | Solo Administrador | Historial de cambios, del más reciente al más antiguo: `{items: [{id, changed_by_user_id, changed_by, role, module, allowed_before, allowed_after, created_at}], total, page, page_size}`. |
 
-"Supervisión" es Administrador, Coordinador, Supervisor Call y Supervisor Tienda. Cada uno solo ve y administra los roles que puede crear.
+Con el módulo Usuarios, cada quien solo ve y administra los roles que puede crear: el Administrador todos; el Coordinador, supervisores y asesores; el Supervisor Call, Asesor Call Center; el Supervisor Tienda, Asesor Tienda de su tienda.
 
 ## catalog-form-service
 
-| Método y ruta | Roles | Descripción |
+| Método y ruta | Módulo | Descripción |
 | --- | --- | --- |
-| `GET /api/catalogs` | Todos | Catálogos activos agrupados por tipo. |
-| `GET /api/form/rules` | Todos | Reglas de validación del formulario. |
-| `POST /api/form/validate` | Asesor Tienda, Administrador | Valida y normaliza el formulario sin guardarlo. |
-| `GET /api/catalogs/items?type=` | Coordinador, Administrador | Valores de un tipo, incluidos los inactivos. |
-| `POST /api/catalogs/items` | Coordinador, Administrador | `{catalog_type, label, parent_id?, validation_pattern?, estado_resultante?, sort_order?}`. |
-| `PATCH /api/catalogs/items/{id}` | Coordinador, Administrador | `{label?, is_active?, sort_order?, parent_id?, validation_pattern?, estado_resultante?}`. |
+| `GET /api/catalogs` | Sesión | Catálogos activos agrupados por tipo. |
+| `GET /api/form/rules` | Sesión | Reglas de validación del formulario. |
+| `POST /api/form/validate` | Formulario | Valida y normaliza el formulario sin guardarlo. |
+| `GET /api/catalogs/items?type=` | Catálogos | Valores de un tipo, incluidos los inactivos. |
+| `POST /api/catalogs/items` | Catálogos | `{catalog_type, label, parent_id?, validation_pattern?, estado_resultante?, sort_order?}`. |
+| `PATCH /api/catalogs/items/{id}` | Catálogos | `{label?, is_active?, sort_order?, parent_id?, validation_pattern?, estado_resultante?}`. |
 
 Tipos de catálogo: `REGIONAL`, `TIENDA`, `OPERACION`, `PRODUCTO`, `TIPO_DOCUMENTO`, `RESULTADO_GESTION`, `MOTIVO_CANCELACION`.
 
@@ -66,21 +77,23 @@ Tipos de catálogo: `REGIONAL`, `TIENDA`, `OPERACION`, `PRODUCTO`, `TIPO_DOCUMEN
 
 ## leads-queue-service
 
-| Método y ruta | Roles | Descripción |
+| Método y ruta | Módulo | Descripción |
 | --- | --- | --- |
-| `POST /api/solicitudes` | Asesor Tienda, Administrador | Registra una solicitud. |
-| `GET /api/solicitudes/abierta?tipo_documento_id=&numero_documento=` | Asesor Tienda, Administrador | Dice si el cliente ya tiene una solicitud abierta: `{abierta: null}` o `{abierta: {id, estado_gestion, created_at}}`. El formulario la usa para avisar antes de guardar. |
-| `GET /api/queue` | Asesor Call, Administrador | Cola de pendientes en orden FIFO y total. |
-| `POST /api/queue/take-next` | Asesor Call, Administrador | Toma automática de la más antigua. |
-| `POST /api/queue/{id}/take` | Asesor Call, Administrador | Toma manual. |
-| `GET /api/gestion/mine` | Asesor Call, Administrador | Gestión en curso, solicitudes por retomar y resumen del día. |
-| `PATCH /api/gestion/{id}` | Asesor Call, Administrador | `{observacion}`. Guarda el avance. |
-| `POST /api/gestion/{id}/close` | Asesor Call, Administrador | `{resultado_id, motivo_id?, observacion}`. Registra el resultado. |
-| `POST /api/gestion/{id}/devolver` | Asesor Call, Administrador | `{observacion}`. Devuelve de inmediato la gestión en curso: vuelve a `PENDIENTE` en su lugar de la cola (o a `RETOMAR` con el mismo asesor si venía de retomar). Responde `{id, estado_gestion}`. |
-| `POST /api/gestion/{id}/retomar` | Asesor Call, Administrador | Pasa de `RETOMAR` a `EN_GESTION`. |
-| `POST /api/gestion/{id}/reopen` | Asesor Call, Administrador | `{observacion}`. Reabre una solicitud `GESTIONADO`. |
-| `POST /api/gestion/{id}/heartbeat` | Asesor Call, Administrador | Marca actividad para evitar la liberación automática. |
-| `GET /api/gestion/agents-summary` | Asesor Call, Supervisor Call, Coordinador, Administrador | Resumen del día por agente. |
+| `POST /api/solicitudes` | Formulario | Registra una solicitud de cualquier operación. La respuesta trae la solicitud con los datos ocultos. Máximo 10 por usuario y por minuto (`429`). |
+| `GET /api/solicitudes/abierta?tipo_documento_id=&numero_documento=` | Formulario | Dice si el cliente ya tiene una solicitud abierta: `{abierta: null}` o `{abierta: {id, estado_gestion, created_at}}`. El formulario la usa para avisar antes de guardar. Máximo 30 por usuario y por minuto. |
+| `GET /api/queue` | Gestión | Cola de pendientes de la entidad de quien consulta, en orden FIFO: `{total, items, entidad_id, entidad}`. Los datos del cliente van ocultos. |
+| `POST /api/queue/take-next` | Gestión | Toma automática de la más antigua de su entidad. Devuelve la solicitud con los datos completos. |
+| `POST /api/queue/{id}/take` | Gestión | Toma manual. Si es de otra entidad responde `403 other_entity`. |
+| `GET /api/gestion/mine` | Gestión | Gestión en curso (datos completos), solicitudes por retomar (datos ocultos), resumen del día y la entidad del asesor. |
+| `PATCH /api/gestion/{id}` | Gestión | `{observacion}`. Guarda el avance. |
+| `POST /api/gestion/{id}/close` | Gestión | `{resultado_id, motivo_id?, observacion}`. Registra el resultado. |
+| `POST /api/gestion/{id}/devolver` | Gestión | `{observacion}`. Devuelve de inmediato la gestión en curso: vuelve a `PENDIENTE` en su lugar de la cola (o a `RETOMAR` con el mismo asesor si venía de retomar). Responde `{id, estado_gestion}`. |
+| `POST /api/gestion/{id}/retomar` | Gestión | Pasa de `RETOMAR` a `EN_GESTION`. Las propias se retoman siempre; asumir la de un asesor inactivo exige que sea de su entidad. |
+| `POST /api/gestion/{id}/reopen` | Gestión | `{observacion}`. Reabre una solicitud `GESTIONADO` de su entidad. |
+| `POST /api/gestion/{id}/heartbeat` | Gestión | Marca actividad para evitar la liberación automática. |
+| `GET /api/gestion/agents-summary` | Gestión o Informes | Resumen del día por agente, con su entidad. |
+
+El módulo Gestión nunca se le puede dar a Asesor Tienda ni a Supervisor Tienda: esas casillas son fijas.
 
 Cuerpo de `POST /api/solicitudes`:
 
@@ -103,11 +116,11 @@ Un cliente (tipo y número de documento) solo puede tener una solicitud abierta,
 
 ## search-reporting-service
 
-| Método y ruta | Roles | Descripción |
+| Método y ruta | Módulo | Descripción |
 | --- | --- | --- |
-| `GET /api/search?q=&by=` | Todos | `by`: `auto`, `documento`, `telefono`, `nombre` o `id`. Máximo 50 resultados. |
-| `GET /api/search/solicitudes/{id}` | Todos | Detalle e historial de una solicitud. |
-| `GET /api/reports/dashboard?range=` | Supervisión | `range`: `today`, `7d` o `30d`. Panel general, por agente, por tienda, por asesor de tienda y por resultado. |
+| `GET /api/search?q=&by=` | Búsqueda | `by`: `auto`, `documento`, `telefono`, `nombre` o `id`. Por documento o teléfono hay que escribir el número completo (la base guarda una huella, no el dato). Los resultados salen con los datos ocultos para todos los roles. Máximo 50 resultados y 30 búsquedas por usuario y por minuto. |
+| `GET /api/search/solicitudes/{id}` | Búsqueda | Detalle e historial de una solicitud, con los datos del cliente ocultos y el estado y las observaciones completos. Máximo 60 por usuario y por minuto. |
+| `GET /api/reports/dashboard?range=&entidad=` | Informes | `range`: `today`, `7d` o `30d`. `entidad` (opcional): id de una operación para filtrar todo el panel. Panel general, por agente, por tienda, por asesor de tienda y por resultado, más `cola_por_entidad` (`entidad_id`, `entidad`, `pendientes`, `en_gestion`, `por_retomar`, `pendiente_mas_antigua`, `asesores`) y `asesores_mixto`. |
 
 Este servicio no expone ninguna operación de escritura.
 

@@ -9,10 +9,15 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
 
+// agentSummary es lo que se muestra de cada asesor. No lleva el usuario del
+// asesor, que es su cédula: quien mira el resumen no la necesita.
 type agentSummary struct {
-	AgentID      int64  `json:"agent_id"`
-	FullName     string `json:"full_name"`
-	Username     string `json:"username"`
+	AgentID  int64  `json:"agent_id"`
+	FullName string `json:"full_name"`
+	// EntidadID y Entidad: la entidad que atiende el asesor. Sin EntidadID es
+	// Mixto.
+	EntidadID    *int64 `json:"entidad_id"`
+	Entidad      string `json:"entidad"`
 	Cerradas     int64  `json:"cerradas_hoy"`
 	Seguimientos int64  `json:"seguimientos_hoy"`
 	EnGestion    int64  `json:"en_gestion"`
@@ -27,10 +32,11 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := a.pool.Query(r.Context(), `
-		SELECT u.id, u.full_name, u.username,
+		SELECT u.id, u.full_name, u.entidad_id, COALESCE(e.label, 'Mixto'),
 		       COALESCE(h.cierres, 0), COALESCE(h.seguimientos, 0),
 		       COALESCE(s.en_gestion, 0), COALESCE(s.retomar, 0)
 		  FROM users u
+		  LEFT JOIN catalog_items e ON e.id = u.entidad_id
 		  LEFT JOIN (
 		        SELECT agent_id,
 		               count(*) FILTER (WHERE accion = 'CIERRE') AS cierres,
@@ -58,7 +64,7 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 	out := []agentSummary{}
 	for rows.Next() {
 		var s agentSummary
-		if err := rows.Scan(&s.AgentID, &s.FullName, &s.Username, &s.Cerradas, &s.Seguimientos,
+		if err := rows.Scan(&s.AgentID, &s.FullName, &s.EntidadID, &s.Entidad, &s.Cerradas, &s.Seguimientos,
 			&s.EnGestion, &s.PorRetomar); err != nil {
 			httpx.Internal(w, r, err)
 			return

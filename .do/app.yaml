@@ -23,6 +23,16 @@ envs:
     scope: RUN_TIME
     type: SECRET
     value: "REEMPLAZAR_EN_DIGITALOCEAN"
+  # Llave de cifrado de la cédula y los teléfonos (openssl rand -base64 32).
+  # Guarda una copia segura: si se pierde, los datos cifrados no se recuperan.
+  - key: DATA_ENCRYPTION_KEY
+    scope: RUN_TIME
+    type: SECRET
+    value: "REEMPLAZAR_EN_DIGITALOCEAN"
+  # Los servicios no arrancan si la conexión a la base no va cifrada.
+  - key: DB_REQUIRE_TLS
+    scope: RUN_TIME
+    value: "true"
   - key: DB_MAX_CONNS
     scope: RUN_TIME
     value: "5"
@@ -66,6 +76,15 @@ services:
       - key: LOGIN_LOCK_MINUTES
         scope: RUN_TIME
         value: "15"
+      # Cabecera con la IP real del cliente en App Platform. De ella dependen
+      # los límites de intentos por dirección IP.
+      - key: CLIENT_IP_HEADER
+        scope: RUN_TIME
+        value: do-connecting-ip
+      # Verificación anti-bot en el ingreso (Cloudflare Turnstile). Opcional:
+      # agrega las dos variables en el panel para activarla, o ninguna.
+      #   TURNSTILE_SITE_KEY    (llave pública)
+      #   TURNSTILE_SECRET_KEY  (secreta, marcada como Encrypt)
       # Cédula del primer Administrador, solo números. Solo se usa si todavía no
       # existe ningún Administrador.
       - key: BOOTSTRAP_ADMIN_USERNAME

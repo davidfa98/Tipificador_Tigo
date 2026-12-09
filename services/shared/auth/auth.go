@@ -1,10 +1,12 @@
-// Package auth define los roles, la matriz de permisos (RBAC) y la validación
-// de los tokens de acceso que emite gateway-auth-service.
+// Package auth define los roles, los módulos, la matriz de permisos por rol
+// (configurable desde la base de datos) y la validación de los tokens de acceso
+// que emite gateway-auth-service.
 package auth
 
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,30 +33,16 @@ var AllRoles = []string{
 	RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda,
 }
 
-// Grupos de roles por permiso. Son la única fuente de verdad del RBAC.
-var (
-	// Registran solicitudes en el Módulo Formulario. El Administrador tiene
-	// acceso a todos los módulos.
-	RolesFormulario = []string{RoleAsesorTienda, RoleAdministrador}
-	// Gestionan leads. Bloqueo duro: ningún rol de tienda, ningún supervisor
-	// y tampoco el Coordinador. El Administrador tiene acceso a todos los módulos.
-	RolesGestion = []string{RoleAsesorCall, RoleAdministrador}
-	// Consultan el resumen rápido por agente del Módulo Gestión.
-	RolesResumenAgentes = []string{RoleAsesorCall, RoleSupervisorCall, RoleCoordinador, RoleAdministrador}
-	// Usan el Módulo Búsqueda (solo lectura).
-	RolesBusqueda = AllRoles
-	// Ven el Módulo Informes y administran usuarios.
-	RolesSupervision = []string{RoleAdministrador, RoleCoordinador, RoleSupervisorCall, RoleSupervisorTienda}
-	// Administran los catálogos. Un cambio aquí afecta el formulario y la
-	// tipificación de toda la operación, por eso los supervisores no entran.
-	RolesCatalogos = []string{RoleCoordinador, RoleAdministrador}
-)
-
-// creatable indica qué roles puede crear y administrar cada rol.
+// creatable indica qué roles puede crear y administrar cada rol. Quién entra
+// al módulo Usuarios lo decide la matriz de permisos (permissions.go); esta
+// tabla fija el alcance de quien entra, para que nadie escale privilegios.
 var creatable = map[string][]string{
-	RoleAdministrador:    AllRoles,
-	RoleCoordinador:      {RoleSupervisorCall, RoleSupervisorTienda},
-	RoleSupervisorCall:   {RoleAsesorCall},
+	RoleAdministrador: AllRoles,
+	// El Coordinador también crea asesores: el Supervisor Tienda ya no
+	// administra usuarios y alguien debe poder crear a los Asesores Tienda.
+	RoleCoordinador:    {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
+	RoleSupervisorCall: {RoleAsesorCall},
+	// Solo aplica si el Administrador le devuelve el módulo Usuarios.
 	RoleSupervisorTienda: {RoleAsesorTienda},
 }
 
@@ -127,18 +115,30 @@ func From(ctx context.Context) *Claims {
 	return c
 }
 
-// Guard valida tokens de acceso en cada microservicio.
+// Guard valida tokens de acceso y permisos en cada microservicio.
 type Guard struct {
 	secret []byte
+	perms  PermissionSource
 }
 
 // NewGuard crea el validador. El secreto debe tener al menos 32 caracteres.
+// Mientras no se le asigne otra fuente con WithPermissions aplica la matriz
+// inicial de permisos.
 func NewGuard(secret string) (*Guard, error) {
 	if len(secret) < 32 {
 		return nil, errors.New("JWT_SECRET debe tener al menos 32 caracteres")
 	}
-	return &Guard{secret: []byte(secret)}, nil
+	return &Guard{secret: []byte(secret), perms: StaticPermissions(DefaultMatrix())}, nil
 }
+
+// WithPermissions define de dónde se lee la matriz de permisos por rol.
+func (g *Guard) WithPermissions(src PermissionSource) *Guard {
+	g.perms = src
+	return g
+}
+
+// Permissions devuelve la fuente de permisos del validador.
+func (g *Guard) Permissions() PermissionSource { return g.perms }
 
 // Secret devuelve la llave de firma.
 func (g *Guard) Secret() []byte { return g.secret }
@@ -152,19 +152,61 @@ func (g *Guard) Authenticate(r *http.Request) (*Claims, error) {
 	return Parse(g.secret, strings.TrimPrefix(h, "Bearer "))
 }
 
-// Require exige un token válido y que el rol esté entre los permitidos.
-// Un usuario con cambio de contraseña pendiente no puede usar ningún módulo.
-func (g *Guard) Require(roles []string, next http.HandlerFunc) http.Handler {
-	return g.require(roles, false, next)
+// RequireAuth exige un token válido de cualquier rol. Un usuario con cambio de
+// contraseña pendiente no puede usar ningún módulo.
+func (g *Guard) RequireAuth(next http.HandlerFunc) http.Handler {
+	return g.require(nil, false, next)
 }
 
-// RequireAllowPending es igual a Require pero admite usuarios con cambio de
-// contraseña pendiente. Solo se usa en los endpoints de perfil y contraseña.
-func (g *Guard) RequireAllowPending(roles []string, next http.HandlerFunc) http.Handler {
-	return g.require(roles, true, next)
+// RequireAuthAllowPending es igual a RequireAuth pero admite usuarios con
+// cambio de contraseña pendiente. Solo se usa en los endpoints de perfil y
+// contraseña.
+func (g *Guard) RequireAuthAllowPending(next http.HandlerFunc) http.Handler {
+	return g.require(nil, true, next)
 }
 
-func (g *Guard) require(roles []string, allowPending bool, next http.HandlerFunc) http.Handler {
+// RequireModule exige que el rol del usuario tenga permitido el módulo en la
+// matriz de permisos vigente. Se consulta en cada petición: un cambio del
+// Administrador aplica sin que nadie tenga que volver a iniciar sesión.
+func (g *Guard) RequireModule(module string, next http.HandlerFunc) http.Handler {
+	return g.RequireAnyModule([]string{module}, next)
+}
+
+// RequireAnyModule exige al menos uno de los módulos indicados.
+func (g *Guard) RequireAnyModule(modules []string, next http.HandlerFunc) http.Handler {
+	return g.require(func(w http.ResponseWriter, r *http.Request, c *Claims) bool {
+		m, err := g.perms.Matrix(r.Context())
+		if err != nil {
+			// Sin poder leer los permisos no se deja pasar a nadie.
+			slog.Error("no se pudieron leer los permisos", "err", err, "path", r.URL.Path)
+			httpx.Error(w, http.StatusServiceUnavailable, "permissions_unavailable",
+				"No se pudieron verificar tus permisos. Intenta de nuevo en un momento.")
+			return false
+		}
+		for _, module := range modules {
+			if m.Allowed(c.Role, module) {
+				return true
+			}
+		}
+		httpx.Error(w, http.StatusForbidden, "forbidden", "Tu rol no tiene permiso para este módulo.")
+		return false
+	}, false, next)
+}
+
+// RequireRole exige que el rol esté entre los indicados, sin pasar por la
+// matriz. Se usa para lo que nunca es configurable, como administrar la propia
+// matriz de permisos, que es exclusivo del Administrador.
+func (g *Guard) RequireRole(roles []string, next http.HandlerFunc) http.Handler {
+	return g.require(func(w http.ResponseWriter, _ *http.Request, c *Claims) bool {
+		if slices.Contains(roles, c.Role) {
+			return true
+		}
+		httpx.Error(w, http.StatusForbidden, "forbidden", "Tu rol no tiene permiso para esta acción.")
+		return false
+	}, false, next)
+}
+
+func (g *Guard) require(allow func(http.ResponseWriter, *http.Request, *Claims) bool, allowPending bool, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := g.Authenticate(r)
 		if err != nil {
@@ -175,8 +217,7 @@ func (g *Guard) require(roles []string, allowPending bool, next http.HandlerFunc
 			httpx.Error(w, http.StatusForbidden, "password_change_required", "Debes cambiar tu contraseña antes de continuar.")
 			return
 		}
-		if !slices.Contains(roles, c.Role) {
-			httpx.Error(w, http.StatusForbidden, "forbidden", "Tu rol no tiene permiso para esta acción.")
+		if allow != nil && !allow(w, r, c) {
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))

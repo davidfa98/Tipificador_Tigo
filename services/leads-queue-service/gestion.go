@@ -13,6 +13,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/solicitud"
 )
 
@@ -34,12 +35,20 @@ func observation(raw string, required bool) (string, string) {
 }
 
 // handleMine entrega el tablero del asesor: su gestión en curso, sus
-// solicitudes por retomar y su resumen del día.
+// solicitudes por retomar, su resumen del día y la entidad que atiende. La
+// gestión en curso va con los datos completos del cliente, porque el asesor
+// los necesita para llamarlo; las que están por retomar van ocultas hasta que
+// las retome.
 func (a *app) handleMine(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	ctx := r.Context()
 
-	actuales, err := solicitud.List(ctx, a.pool,
+	e, err := a.entityOf(ctx, c.UserID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	actuales, err := solicitud.List(ctx, a.pool, a.cipher,
 		" WHERE s.estado_gestion = 'EN_GESTION' AND s.assigned_agent_id = $1::bigint LIMIT 1", c.UserID)
 	if err != nil {
 		httpx.Internal(w, r, err)
@@ -54,7 +63,7 @@ func (a *app) handleMine(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	porRetomar, err := solicitud.List(ctx, a.pool, `
+	porRetomar, err := solicitud.List(ctx, a.pool, a.cipher, `
 		 WHERE s.estado_gestion = 'RETOMAR' AND s.assigned_agent_id = $1::bigint
 		 ORDER BY s.created_at ASC, s.id ASC LIMIT 100`, c.UserID)
 	if err != nil {
@@ -73,11 +82,13 @@ func (a *app) handleMine(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"actual":      actual,
 		"historial":   historial,
-		"por_retomar": porRetomar,
+		"por_retomar": solicitud.MaskAll(porRetomar),
 		"resumen_hoy": map[string]int64{
 			"cerradas": cierres, "seguimientos": seguimientos, "por_retomar": int64(len(porRetomar)),
 		},
 		"abandono_minutos": int(a.abandonAfter.Minutes()),
+		"entidad_id":       e.id,
+		"entidad":          e.name(),
 	})
 }
 
@@ -311,9 +322,14 @@ func (a *app) handleClose(w http.ResponseWriter, r *http.Request) {
 	a.respondTaken(w, r, id)
 }
 
+// errOtherEntity indica que la solicitud es de una entidad que el asesor no
+// atiende.
+var errOtherEntity = errors.New("la solicitud es de otra entidad")
+
 // handleReopen reabre una solicitud GESTIONADO para una gestión adicional
 // (por ejemplo, si algo quedó mal en la gestión). Queda en RETOMAR a nombre
-// del asesor que la reabre, con observación obligatoria.
+// del asesor que la reabre, con observación obligatoria. El asesor solo reabre
+// solicitudes de su entidad.
 func (a *app) handleReopen(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	id, ok := httpx.PathID(w, r, "id")
@@ -331,11 +347,18 @@ func (a *app) handleReopen(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, map[string]string{"observacion": msg})
 		return
 	}
-	err := a.reopen(r.Context(), c.UserID, id, obs)
+	e, err := a.entityOf(r.Context(), c.UserID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	err = a.reopen(r.Context(), c.UserID, e, id, obs)
 	var dup *errClientHasOpen
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		conflict(w, "not_reopenable", "Solo se pueden reabrir solicitudes en estado Gestionado.")
+	case errors.Is(err, errOtherEntity):
+		otherEntity(w, e)
 	case errors.As(err, &dup):
 		conflict(w, "duplicate_request", fmt.Sprintf(
 			"El cliente ya tiene otra solicitud abierta, la #%d. Gestiona esa en lugar de reabrir esta.", dup.open.ID))
@@ -350,33 +373,46 @@ func (a *app) handleReopen(w http.ResponseWriter, r *http.Request) {
 }
 
 // reopen pasa una solicitud GESTIONADO a RETOMAR a nombre del asesor. Devuelve
-// pgx.ErrNoRows si la solicitud no existe o no está cerrada y *errClientHasOpen
-// si el cliente ya tiene otra solicitud abierta: reabrir vuelve a dejar la
-// solicitud abierta, así que aplica la misma regla del registro.
-func (a *app) reopen(ctx context.Context, agentID, id int64, obs string) error {
+// pgx.ErrNoRows si la solicitud no existe o no está cerrada, errOtherEntity si
+// es de una entidad que el asesor no atiende y *errClientHasOpen si el cliente
+// ya tiene otra solicitud abierta: reabrir vuelve a dejar la solicitud
+// abierta, así que aplica la misma regla del registro.
+func (a *app) reopen(ctx context.Context, agentID int64, e entity, id int64, obs string) error {
 	return db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
-		var tipoDocumentoID int64
-		var numeroDocumento string
+		var tipoDocumentoID, operacionID int64
+		var guardado string
 		if err := tx.QueryRow(ctx, `
-			SELECT tipo_documento_id, numero_documento FROM solicitudes_cancelacion
-			 WHERE id = $1::bigint`, id).Scan(&tipoDocumentoID, &numeroDocumento); err != nil {
+			SELECT tipo_documento_id, numero_documento, operacion_id FROM solicitudes_cancelacion
+			 WHERE id = $1::bigint AND estado_gestion = 'GESTIONADO'`, id).Scan(&tipoDocumentoID, &guardado, &operacionID); err != nil {
 			return err
 		}
-		if err := lockClient(ctx, tx, tipoDocumentoID, numeroDocumento); err != nil {
+		if !e.covers(operacionID) {
+			return errOtherEntity
+		}
+		documento, err := a.cipher.Decrypt(pii.Document, guardado)
+		if err != nil {
 			return err
 		}
-		other, err := findOpen(ctx, tx, tipoDocumentoID, numeroDocumento, id)
+		cl := a.clientOf(tipoDocumentoID, documento)
+		if err := lockClient(ctx, tx, cl); err != nil {
+			return err
+		}
+		other, err := findOpen(ctx, tx, cl, id)
 		if err != nil {
 			return err
 		}
 		if other != nil {
 			return &errClientHasOpen{open: *other}
 		}
+		// Si la solicitud todavía no tenía huella de documento (una fila
+		// anterior al cifrado), se le pone ahora: al reabrirla vuelve a contar
+		// para la regla de duplicados.
 		tag, err := tx.Exec(ctx, `
 			UPDATE solicitudes_cancelacion
 			   SET estado_gestion = 'RETOMAR', prev_estado = NULL, assigned_agent_id = $2::bigint,
-			       assigned_at = now(), managed_at = NULL
-			 WHERE id = $1::bigint AND estado_gestion = 'GESTIONADO'`, id, agentID)
+			       assigned_at = now(), managed_at = NULL,
+			       numero_documento_hash = COALESCE(numero_documento_hash, $3)
+			 WHERE id = $1::bigint AND estado_gestion = 'GESTIONADO'`, id, agentID, cl.hash)
 		if err != nil {
 			return err
 		}

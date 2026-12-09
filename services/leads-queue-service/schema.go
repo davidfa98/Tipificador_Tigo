@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,27 +23,29 @@ const (
 func schemaSteps() []dbschema.Step {
 	cleanup := dbschema.DropHabeas
 	cleanup.After = schemaCleanupAfter
-	return []dbschema.Step{
+	steps := []dbschema.Step{
 		dbschema.HistorialActions,
 		dbschema.HabeasOptional,
 		dbschema.OneOpenPerClient,
-		cleanup,
 	}
+	steps = append(steps, dbschema.Common()...)
+	return append(steps, cleanup)
+}
+
+// requiredSteps son los ajustes sin los que este servicio no puede atender:
+// mientras el tratamiento de datos siga siendo obligatorio en la base no puede
+// registrar solicitudes, y sin la entidad por usuario ni las columnas del
+// cifrado fallarían la cola, el registro y la búsqueda de duplicados.
+var requiredSteps = []string{
+	dbschema.HabeasOptional.Name,
+	dbschema.UserEntity.Name,
+	dbschema.EncryptedData.Name,
 }
 
 // prepareSchema aplica los ajustes al arrancar y deja reintentando en segundo
-// plano los que queden pendientes. Solo uno es indispensable: mientras el
-// tratamiento de datos siga siendo obligatorio en la base, esta versión no
-// puede registrar solicitudes, así que es mejor no arrancar (en un despliegue
-// la versión anterior sigue atendiendo) que arrancar con el formulario roto.
+// plano los que queden pendientes. Si falta uno indispensable es mejor no
+// arrancar (en un despliegue la versión anterior sigue atendiendo) que
+// arrancar con el formulario o la cola rotos.
 func prepareSchema(ctx context.Context, pool *pgxpool.Pool, started time.Time) error {
-	pending := dbschema.Apply(ctx, pool, schemaSteps(), time.Since(started))
-	for _, st := range pending {
-		if st.Name == dbschema.HabeasOptional.Name {
-			return errors.New("la base de datos no está lista para esta versión: revisa el error anterior " +
-				"(¿se ejecutó database/schema.sql? ¿el usuario de DATABASE_URL es el dueño de las tablas?)")
-		}
-	}
-	go dbschema.Maintain(ctx, pool, pending, started, schemaRetryEvery)
-	return nil
+	return dbschema.Prepare(ctx, pool, schemaSteps(), requiredSteps, started, schemaRetryEvery)
 }

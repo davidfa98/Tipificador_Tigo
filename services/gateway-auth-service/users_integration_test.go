@@ -18,6 +18,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 )
 
 // Pruebas de integración del listado de usuarios y del ingreso. Requieren una
@@ -48,13 +50,64 @@ func testApp(t *testing.T) (*app, context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// La base de pruebas puede venir de una versión anterior del esquema.
+	if pending := dbschema.Apply(ctx, pool, dbschema.Common(), time.Hour); len(pending) > 0 {
+		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
+	}
+	// Sin copia en memoria: cada petición lee la matriz de permisos de la base.
+	perms := auth.NewDBPermissions(pool, 0)
+	guard.WithPermissions(perms)
+	ts, err := newTurnstile("", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &app{
-		pool: pool, guard: guard, limiter: newRateLimiter(1000, time.Minute),
+		pool: pool, guard: guard, perms: perms, turnstile: ts,
+		limiter: ratelimit.New(1000, time.Minute), failures: ratelimit.New(1000, 15*time.Minute),
 		cfg: settings{
 			accessTTL: 10 * time.Minute, idleTimeout: 30 * time.Minute, absoluteTimeout: 8 * time.Hour,
 			maxAttempts: 5, lockDuration: 15 * time.Minute,
 		},
 	}, ctx
+}
+
+// serve arma las rutas del servicio, con el permiso real de cada una.
+func serve(a *app) http.Handler {
+	mux := http.NewServeMux()
+	a.routes(mux)
+	return mux
+}
+
+// request llama a la API como lo haría el navegador y devuelve el código y el
+// cuerpo de la respuesta.
+func request(t *testing.T, h http.Handler, tok, method, target string, body any) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest(method, target, &buf)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	out := map[string]any{}
+	if rec.Body.Len() > 0 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s %s: respuesta sin JSON: %s", method, target, rec.Body.String())
+		}
+	}
+	return rec.Code, out
+}
+
+// errorCode devuelve el código de error de una respuesta de la API.
+func errorCode(out map[string]any) string {
+	e, _ := out["error"].(map[string]any)
+	code, _ := e["code"].(string)
+	return code
 }
 
 // userFixture crea usuarios de prueba cuyo nombre lleva una marca única, para
@@ -139,7 +192,7 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 		f.add(fmt.Sprintf("Camilo %s Tienda Dos %d", f.tag, i), auth.RoleAsesorTienda, &tiendas[1], true, "x")
 	}
 
-	handler := a.guard.Require(auth.RolesSupervision, a.handleListUsers)
+	handler := serve(a)
 	list := func(tok string, params url.Values) usersPage {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/api/users?"+params.Encode(), nil)
@@ -245,7 +298,13 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 	if got := list(supCallTok, q("q", f.tag, "role", auth.RoleAsesorTienda)); got.Total != 0 {
 		t.Errorf("el Supervisor Call no debía ver asesores de tienda: %d", got.Total)
 	}
+	// El Supervisor Tienda ya no administra usuarios con la matriz inicial. Si
+	// el Administrador le devuelve el módulo, solo ve a los de su tienda.
 	supTiendaTok := f.token(supTienda, auth.RoleSupervisorTienda, &tiendas[0])
+	if code, _ := request(t, handler, supTiendaTok, http.MethodGet, "/api/users", nil); code != http.StatusForbidden {
+		t.Fatalf("el Supervisor Tienda no debía poder listar usuarios con la matriz inicial: %d", code)
+	}
+	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, true)
 	if got := list(supTiendaTok, q("q", f.tag)); got.Total != 3 {
 		t.Errorf("el Supervisor Tienda debía ver solo a los 3 asesores de su tienda: %d", got.Total)
 	}

@@ -1,4 +1,4 @@
-import type { Estado, Role } from '../api/types';
+import type { Estado, Module, Profile, Role } from '../api/types';
 
 const TZ = 'America/Bogota';
 const dateTimeFmt = new Intl.DateTimeFormat('es-CO', { timeZone: TZ, dateStyle: 'short', timeStyle: 'short' });
@@ -55,16 +55,39 @@ export const ACCION_LABEL: Record<string, string> = {
   DEVOLUCION: 'Devuelta por el asesor',
 };
 
-// El Administrador tiene acceso a todos los módulos. Deben coincidir con
-// services/shared/auth/auth.go, que es donde se hace cumplir.
-export const FORMULARIO_ROLES: Role[] = ['ASESOR_TIENDA', 'ADMINISTRADOR'];
-export const GESTION_ROLES: Role[] = ['ASESOR_CALL', 'ADMINISTRADOR'];
-export const SUPERVISION_ROLES: Role[] = ['ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA'];
-// Los catálogos afectan a toda la operación: los supervisores no los administran.
-export const CATALOGOS_ROLES: Role[] = ['COORDINADOR', 'ADMINISTRADOR'];
+export const MODULE_LABEL: Record<Module, string> = {
+  FORMULARIO: 'Formulario',
+  GESTION: 'Gestión',
+  BUSQUEDA: 'Búsqueda',
+  INFORMES: 'Informes',
+  USUARIOS: 'Usuarios',
+  CATALOGOS: 'Catálogos',
+};
 
-export function homeFor(role: Role): string {
-  if (role === 'ASESOR_TIENDA') return '/formulario';
-  if (role === 'ASESOR_CALL') return '/gestion';
-  return '/informes';
+export const MODULE_PATH: Record<Module, string> = {
+  FORMULARIO: '/formulario',
+  GESTION: '/gestion',
+  BUSQUEDA: '/busqueda',
+  INFORMES: '/informes',
+  USUARIOS: '/usuarios',
+  CATALOGOS: '/catalogos',
+};
+
+/** Nombre de la entidad de un usuario. Sin entidad es Mixto: atiende todas. */
+export function entidadLabel(entidad: string | null | undefined): string {
+  return entidad || 'Mixto';
+}
+
+// Qué módulos usa cada rol lo define la matriz de permisos que configura el
+// Administrador; llega en el perfil (user.modules) y el backend la hace cumplir
+// en cada petición. Aquí solo se decide a qué pantalla entra primero cada rol.
+const HOME_ORDER: Module[] = ['FORMULARIO', 'GESTION', 'INFORMES', 'BUSQUEDA', 'USUARIOS', 'CATALOGOS'];
+
+export function homeFor(user: Pick<Profile, 'role' | 'modules'>): string {
+  const has = (m: Module) => user.modules.includes(m);
+  if (user.role === 'ASESOR_TIENDA' && has('FORMULARIO')) return MODULE_PATH.FORMULARIO;
+  if (user.role === 'ASESOR_CALL' && has('GESTION')) return MODULE_PATH.GESTION;
+  if (user.role !== 'ASESOR_TIENDA' && user.role !== 'ASESOR_CALL' && has('INFORMES')) return MODULE_PATH.INFORMES;
+  const first = HOME_ORDER.find(has);
+  return first ? MODULE_PATH[first] : '/sin-modulos';
 }

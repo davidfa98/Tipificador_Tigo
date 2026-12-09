@@ -27,8 +27,29 @@ function CallLink({ label, phone }: { label: string; phone: string }) {
   );
 }
 
-/** Datos clave del cliente y estado actual de la gestión (solo lectura). */
+/** Teléfono oculto: solo los últimos dígitos, sin enlace para llamar. */
+function HiddenPhone({ label, phone }: { label: string; phone: string }) {
+  return (
+    <div className="tt-call tt-call-hidden">
+      <span className="tt-call-icon" aria-hidden="true">
+        <Icon name="lock" />
+      </span>
+      <span className="tt-call-text">
+        <span className="tt-call-label">{label}</span>
+        <span className="tt-call-number">{phone}</span>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Datos clave del cliente y estado actual de la gestión (solo lectura). Cuando
+ * el servidor envía los datos ocultos (s.datos_ocultos), el nombre llega
+ * parcial y del documento y los teléfonos solo llegan los últimos 3 dígitos:
+ * el dato completo nunca está en el navegador.
+ */
 export function SolicitudData({ s }: { s: Solicitud }) {
+  const Phone = s.datos_ocultos ? HiddenPhone : CallLink;
   return (
     <div className="tt-solicitud">
       <div className="tt-solicitud-head">
@@ -40,9 +61,15 @@ export function SolicitudData({ s }: { s: Solicitud }) {
         </div>
         <EstadoLabel estado={s.estado_gestion} size="medium" />
       </div>
+      {s.datos_ocultos && (
+        <p className="tt-datos-ocultos">
+          <Icon name="shield alternate" />
+          Datos del cliente ocultos por protección de datos. Los ve completos el asesor que tiene tomada la solicitud.
+        </p>
+      )}
       <div className="tt-contactos">
-        <CallLink label="Contacto 1" phone={s.numero_contacto_1} />
-        {s.numero_contacto_2 && <CallLink label="Contacto 2" phone={s.numero_contacto_2} />}
+        <Phone label="Contacto 1" phone={s.numero_contacto_1} />
+        {s.numero_contacto_2 && <Phone label="Contacto 2" phone={s.numero_contacto_2} />}
       </div>
       <dl className="tt-datos">
         <Field label={s.tipo_documento}>{s.numero_documento}</Field>

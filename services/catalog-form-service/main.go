@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/config"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
 
@@ -32,6 +34,8 @@ func main() {
 }
 
 func run() error {
+	ctx := context.Background()
+	started := time.Now()
 	secret, err := config.Must("JWT_SECRET")
 	if err != nil {
 		return err
@@ -40,11 +44,19 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	pool, err := db.Connect(context.Background())
+	pool, err := db.Connect(ctx)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
+	// Los permisos por rol se leen de la base en cada petición.
+	guard.WithPermissions(auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5)))
+	// Una base creada con una versión anterior se actualiza sola al arrancar.
+	// Este servicio puede atender aunque algún paso quede pendiente: mientras
+	// no exista la tabla de permisos rige la matriz inicial.
+	if err := dbschema.Prepare(ctx, pool, dbschema.Common(), nil, started, time.Minute); err != nil {
+		return err
+	}
 
 	a := &app{
 		pool:  pool,
@@ -60,13 +72,15 @@ func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, a.pool))
 
 	// Lectura: cualquier usuario autenticado (el formulario y los filtros los usan).
-	mux.Handle("GET /api/catalogs", guard.Require(auth.AllRoles, a.handleActiveCatalogs))
-	mux.Handle("GET /api/form/rules", guard.Require(auth.AllRoles, a.handleFormRules))
-	mux.Handle("POST /api/form/validate", guard.Require(auth.RolesFormulario, a.handleValidateForm))
+	mux.Handle("GET /api/catalogs", guard.RequireAuth(a.handleActiveCatalogs))
+	mux.Handle("GET /api/form/rules", guard.RequireAuth(a.handleFormRules))
+	mux.Handle("POST /api/form/validate", guard.RequireModule(auth.ModuleFormulario, a.handleValidateForm))
 
-	// Administración: solo el Coordinador y el Administrador.
-	mux.Handle("GET /api/catalogs/items", guard.Require(auth.RolesCatalogos, a.handleListItems))
-	mux.Handle("POST /api/catalogs/items", guard.Require(auth.RolesCatalogos, a.handleCreateItem))
-	mux.Handle("PATCH /api/catalogs/items/{id}", guard.Require(auth.RolesCatalogos, a.handleUpdateItem))
+	// Administración: quien tenga el módulo Catálogos en la matriz de permisos
+	// (al inicio, solo el Coordinador y el Administrador).
+	c := auth.ModuleCatalogos
+	mux.Handle("GET /api/catalogs/items", guard.RequireModule(c, a.handleListItems))
+	mux.Handle("POST /api/catalogs/items", guard.RequireModule(c, a.handleCreateItem))
+	mux.Handle("PATCH /api/catalogs/items/{id}", guard.RequireModule(c, a.handleUpdateItem))
 	return mux
 }

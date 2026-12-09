@@ -2,37 +2,38 @@ import type { ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Container, Dropdown, Icon, Menu, type SemanticICONS } from 'semantic-ui-react';
 import { useAuth, useUser } from '../auth/AuthContext';
-import type { Role } from '../api/types';
+import type { Module } from '../api/types';
 import { APP_NAME } from '../branding';
-import { CATALOGOS_ROLES, FORMULARIO_ROLES, GESTION_ROLES, ROLE_LABEL, SUPERVISION_ROLES } from '../lib/format';
+import { MODULE_LABEL, MODULE_PATH, ROLE_LABEL, entidadLabel } from '../lib/format';
 import Logo from './Logo';
 
-interface NavItem {
-  to: string;
-  label: string;
-  icon: SemanticICONS;
-  roles: Role[];
-}
-
-const NAV: NavItem[] = [
-  { to: '/formulario', label: 'Formulario', icon: 'edit outline', roles: FORMULARIO_ROLES },
-  { to: '/gestion', label: 'Gestión', icon: 'headphones', roles: GESTION_ROLES },
-  { to: '/informes', label: 'Informes', icon: 'chart bar outline', roles: SUPERVISION_ROLES },
-  {
-    to: '/busqueda',
-    label: 'Búsqueda',
-    icon: 'search',
-    roles: ['ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'],
-  },
-  { to: '/usuarios', label: 'Usuarios', icon: 'users', roles: SUPERVISION_ROLES },
-  { to: '/catalogos', label: 'Catálogos', icon: 'list alternate outline', roles: CATALOGOS_ROLES },
+// Orden del menú. Cada módulo aparece si la matriz de permisos se lo da al rol.
+const NAV: { module: Module; icon: SemanticICONS }[] = [
+  { module: 'FORMULARIO', icon: 'edit outline' },
+  { module: 'GESTION', icon: 'headphones' },
+  { module: 'INFORMES', icon: 'chart bar outline' },
+  { module: 'BUSQUEDA', icon: 'search' },
+  { module: 'USUARIOS', icon: 'users' },
+  { module: 'CATALOGOS', icon: 'list alternate outline' },
 ];
 
 export default function Layout({ children }: { children: ReactNode }) {
   const user = useUser();
   const { logout } = useAuth();
   const navigate = useNavigate();
-  const nav = NAV.filter((n) => n.roles.includes(user.role));
+  const nav = NAV.filter((n) => user.modules.includes(n.module)).map((n) => ({
+    to: MODULE_PATH[n.module],
+    label: MODULE_LABEL[n.module],
+    icon: n.icon,
+  }));
+  // Quien gestiona ve en su menú la entidad que atiende.
+  const scope = [
+    ROLE_LABEL[user.role],
+    user.tienda,
+    user.modules.includes('GESTION') ? `Entidad ${entidadLabel(user.entidad)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div className="tt-app">
@@ -58,14 +59,14 @@ export default function Layout({ children }: { children: ReactNode }) {
                   <span className="tt-user-avatar" aria-hidden="true">{initials(user.full_name)}</span>
                   <span className="tt-user-text">
                     <span className="tt-user-name">{user.full_name}</span>
-                    <span className="tt-user-role">{ROLE_LABEL[user.role]}{user.tienda ? ` · ${user.tienda}` : ''}</span>
+                    <span className="tt-user-role">{scope}</span>
                   </span>
                 </span>
               }
             >
               <Dropdown.Menu>
                 <Dropdown.Header content={user.full_name} />
-                <Dropdown.Header className="tt-user-menu-role" content={`${ROLE_LABEL[user.role]}${user.tienda ? ` · ${user.tienda}` : ''} · ${user.username}`} />
+                <Dropdown.Header className="tt-user-menu-role" content={`${scope} · ${user.username}`} />
                 <Dropdown.Divider />
                 <Dropdown.Item icon="key" text="Cambiar contraseña" onClick={() => navigate('/cambiar-clave')} />
                 <Dropdown.Item icon="sign-out" text="Cerrar sesión" onClick={() => void logout()} />
