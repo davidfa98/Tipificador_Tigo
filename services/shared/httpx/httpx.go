@@ -90,10 +90,31 @@ func PathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 	return id, true
 }
 
-// ClientIP obtiene la IP del cliente detrás del balanceador.
+// clientIPHeader es la cabecera en la que el borde de la plataforma entrega la
+// IP real del cliente (en DigitalOcean App Platform, do-connecting-ip).
+var clientIPHeader = config.Get("CLIENT_IP_HEADER", "")
+
+// ClientIP obtiene la IP del cliente detrás del balanceador. De ella dependen
+// los límites contra bots, así que no puede tomarse de un dato que el cliente
+// controle:
+//
+//  1. Si CLIENT_IP_HEADER está definida se usa esa cabecera, que escribe el
+//     borde de la plataforma.
+//  2. Si no, la última dirección de X-Forwarded-For, que es la que agrega el
+//     proxy más cercano (nginx en docker compose). Las anteriores las pudo
+//     escribir el propio cliente para saltarse el límite.
+//  3. Sin proxy, la dirección de la conexión.
 func ClientIP(r *http.Request) string {
+	if clientIPHeader != "" {
+		if ip := strings.TrimSpace(r.Header.Get(clientIPHeader)); ip != "" {
+			return ip
+		}
+	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
+			return ip
+		}
 	}
 	host := r.RemoteAddr
 	if i := strings.LastIndex(host, ":"); i > 0 {

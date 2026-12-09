@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -22,12 +24,16 @@ import (
 )
 
 type userView struct {
-	ID                 int64      `json:"id"`
-	Username           string     `json:"username"`
-	FullName           string     `json:"full_name"`
-	Role               string     `json:"role"`
-	TiendaID           *int64     `json:"tienda_id"`
-	Tienda             *string    `json:"tienda"`
+	ID       int64   `json:"id"`
+	Username string  `json:"username"`
+	FullName string  `json:"full_name"`
+	Role     string  `json:"role"`
+	TiendaID *int64  `json:"tienda_id"`
+	Tienda   *string `json:"tienda"`
+	// Entidad: la operación cuyas solicitudes atiende en Gestión. Sin entidad
+	// (null) es Mixto: atiende todas.
+	EntidadID          *int64     `json:"entidad_id"`
+	Entidad            *string    `json:"entidad"`
 	IsActive           bool       `json:"is_active"`
 	MustChangePassword bool       `json:"must_change_password"`
 	Locked             bool       `json:"locked"`
@@ -36,15 +42,63 @@ type userView struct {
 }
 
 const userViewSelect = `
-SELECT u.id, u.username, u.full_name, u.role, u.tienda_id, t.label, u.is_active, u.must_change_password,
+SELECT u.id, u.username, u.full_name, u.role, u.tienda_id, t.label, u.entidad_id, e.label,
+       u.is_active, u.must_change_password,
        (u.locked_until IS NOT NULL AND u.locked_until > now()), u.last_login_at, u.created_at
-  FROM users u LEFT JOIN catalog_items t ON t.id = u.tienda_id `
+  FROM users u
+  LEFT JOIN catalog_items t ON t.id = u.tienda_id
+  LEFT JOIN catalog_items e ON e.id = u.entidad_id `
 
 func scanUserView(row pgx.Row) (userView, error) {
 	var v userView
-	err := row.Scan(&v.ID, &v.Username, &v.FullName, &v.Role, &v.TiendaID, &v.Tienda, &v.IsActive,
-		&v.MustChangePassword, &v.Locked, &v.LastLoginAt, &v.CreatedAt)
+	err := row.Scan(&v.ID, &v.Username, &v.FullName, &v.Role, &v.TiendaID, &v.Tienda, &v.EntidadID, &v.Entidad,
+		&v.IsActive, &v.MustChangePassword, &v.Locked, &v.LastLoginAt, &v.CreatedAt)
 	return v, err
+}
+
+// optionalID distingue, en un cuerpo JSON, un campo que no vino (no se cambia)
+// de uno que vino en null (se deja vacío). Hace falta para la entidad, donde
+// null significa Mixto.
+type optionalID struct {
+	Set   bool
+	Value *int64
+}
+
+func (o *optionalID) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if string(b) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v int64
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
+// entidadMixto es el valor del filtro del listado para los usuarios sin
+// entidad, que atienden todas las operaciones.
+const entidadMixto = "mixto"
+
+// resolveEntidad valida la entidad pedida: debe ser una operación del catálogo
+// activo. nil es Mixto y siempre es válido.
+func (a *app) resolveEntidad(ctx context.Context, requested *int64) (string, error) {
+	if requested == nil {
+		return "", nil
+	}
+	var ok bool
+	err := a.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM catalog_items
+		                WHERE id = $1::bigint AND catalog_type = 'OPERACION' AND is_active)`, *requested).Scan(&ok)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "La entidad no está en el catálogo activo de operaciones.", nil
+	}
+	return "", nil
 }
 
 // scopeTienda devuelve la tienda a la que queda limitado el actor, si aplica:
@@ -146,7 +200,7 @@ func queryInt(r *http.Request, name string, def int) int {
 
 // handleListUsers entrega una página de los usuarios que el actor administra.
 // Parámetros opcionales: q (nombre o cédula), role, estado (activos o
-// inactivos), page y page_size.
+// inactivos), entidad (el id de la operación o "mixto"), page y page_size.
 func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	query := r.URL.Query()
@@ -174,6 +228,19 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	case "inactivos":
 		active = new(bool)
 	}
+	// Entidad: "mixto" (sin entidad) o el id de la operación.
+	var entidad *int64
+	soloMixto := false
+	if want := query.Get("entidad"); want == entidadMixto {
+		soloMixto = true
+	} else if want != "" {
+		id, err := strconv.ParseInt(want, 10, 64)
+		if err != nil || id <= 0 {
+			respond([]userView{}, 0)
+			return
+		}
+		entidad = &id
+	}
 
 	const where = `
 		 WHERE u.role = ANY($1::text[]) AND u.id <> $2::bigint
@@ -181,8 +248,10 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		   AND ($4::boolean IS NULL OR u.is_active = $4::boolean)
 		   AND NOT EXISTS (
 		         SELECT 1 FROM unnest($5::text[]) AS term
-		          WHERE NOT (u.username LIKE term ESCAPE '\' OR ` + foldNameSQL + ` LIKE term ESCAPE '\'))`
-	args := []any{roles, c.UserID, scopeTienda(c), active, searchTerms(query.Get("q"))}
+		          WHERE NOT (u.username LIKE term ESCAPE '\' OR ` + foldNameSQL + ` LIKE term ESCAPE '\'))
+		   AND ($6::bigint IS NULL OR u.entidad_id = $6::bigint)
+		   AND (NOT $7::boolean OR u.entidad_id IS NULL)`
+	args := []any{roles, c.UserID, scopeTienda(c), active, searchTerms(query.Get("q")), entidad, soloMixto}
 
 	var total int64
 	if err := a.pool.QueryRow(r.Context(), `SELECT count(*) FROM users u`+where, args...).Scan(&total); err != nil {
@@ -197,7 +266,7 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := a.pool.Query(r.Context(), userViewSelect+where+`
 		 ORDER BY u.is_active DESC, u.full_name ASC, u.id ASC
-		 LIMIT $6::int OFFSET $7::bigint`, append(args, pageSize, offset)...)
+		 LIMIT $8::int OFFSET $9::bigint`, append(args, pageSize, offset)...)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -253,6 +322,8 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		FullName string `json:"full_name"`
 		Role     string `json:"role"`
 		TiendaID *int64 `json:"tienda_id"`
+		// Entidad del usuario: el id de una operación, o null para Mixto.
+		EntidadID *int64 `json:"entidad_id"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -281,6 +352,14 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if msg != "" {
 		errs["tienda_id"] = msg
 	}
+	msg, err = a.resolveEntidad(r.Context(), in.EntidadID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if msg != "" {
+		errs["entidad_id"] = msg
+	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, errs)
 		return
@@ -297,9 +376,10 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	var id int64
 	err = a.pool.QueryRow(r.Context(), `
-		INSERT INTO users (username, password_hash, full_name, role, tienda_id, must_change_password, created_by_user_id)
-		VALUES ($1, $2, $3, $4, $5::bigint, TRUE, $6::bigint) RETURNING id`,
-		username, string(hash), fullName, in.Role, tienda, c.UserID).Scan(&id)
+		INSERT INTO users (username, password_hash, full_name, role, tienda_id, entidad_id,
+		                   must_change_password, created_by_user_id)
+		VALUES ($1, $2, $3, $4, $5::bigint, $6::bigint, TRUE, $7::bigint) RETURNING id`,
+		username, string(hash), fullName, in.Role, tienda, in.EntidadID, c.UserID).Scan(&id)
 	if _, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
 		return
@@ -353,6 +433,9 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		FullName *string `json:"full_name"`
 		IsActive *bool   `json:"is_active"`
 		TiendaID *int64  `json:"tienda_id"`
+		// Entidad: el id de una operación, null para pasar al usuario a Mixto,
+		// o ausente para no cambiarla.
+		EntidadID optionalID `json:"entidad_id"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -385,6 +468,21 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		tienda = t
 	}
+	// La entidad se puede cambiar en cualquier momento, por ejemplo para pasar
+	// a un asesor a Mixto y apoyar una cola represada. Aplica de inmediato: la
+	// cola la consulta en cada petición.
+	entidad := target.EntidadID
+	if in.EntidadID.Set {
+		msg, err := a.resolveEntidad(r.Context(), in.EntidadID.Value)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if msg != "" {
+			errs["entidad_id"] = msg
+		}
+		entidad = in.EntidadID.Value
+	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, errs)
 		return
@@ -396,11 +494,12 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	// Al desactivar se revocan las sesiones abiertas del usuario.
 	_, err := a.pool.Exec(r.Context(), `
 		WITH upd AS (
-			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint, username = $5
+			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint, username = $5,
+			                 entidad_id = $6::bigint
 			 WHERE id = $1::bigint)
 		UPDATE user_sessions SET revoked_at = now()
 		 WHERE user_id = $1::bigint AND revoked_at IS NULL AND NOT $3::boolean`,
-		target.ID, fullName, isActive, tienda, username)
+		target.ID, fullName, isActive, tienda, username, entidad)
 	if _, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
 		return
@@ -414,7 +513,22 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	if !sameID(target.EntidadID, v.EntidadID) {
+		slog.Info("entidad de usuario cambiada", "por", c.UserID, "usuario", target.ID,
+			"antes", entidadLabel(target.Entidad), "ahora", entidadLabel(v.Entidad))
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"user": v})
+}
+
+func sameID(a, b *int64) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+func entidadLabel(label *string) string {
+	if label == nil {
+		return "Mixto"
+	}
+	return *label
 }
 
 func (a *app) handleResetPassword(w http.ResponseWriter, r *http.Request) {

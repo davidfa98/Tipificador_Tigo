@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
@@ -27,9 +30,13 @@ type resultCount struct {
 }
 
 type agentRow struct {
-	AgentID             int64    `json:"agent_id"`
-	FullName            string   `json:"full_name"`
-	IsActive            bool     `json:"is_active"`
+	AgentID  int64  `json:"agent_id"`
+	FullName string `json:"full_name"`
+	IsActive bool   `json:"is_active"`
+	// EntidadID y Entidad: la entidad que atiende el asesor. Sin EntidadID es
+	// Mixto.
+	EntidadID           *int64   `json:"entidad_id"`
+	Entidad             string   `json:"entidad"`
 	Cerradas            int64    `json:"cerradas"`
 	Seguimientos        int64    `json:"seguimientos"`
 	Tomadas             int64    `json:"tomadas"`
@@ -57,12 +64,33 @@ type storeAdvisorRow struct {
 	Gestionadas int64   `json:"gestionadas"`
 }
 
+// entityQueueRow es la cola de una entidad (una operación del catálogo).
+type entityQueueRow struct {
+	EntidadID           int64      `json:"entidad_id"`
+	Entidad             string     `json:"entidad"`
+	Pendientes          int64      `json:"pendientes"`
+	EnGestion           int64      `json:"en_gestion"`
+	PorRetomar          int64      `json:"por_retomar"`
+	PendienteMasAntigua *time.Time `json:"pendiente_mas_antigua"`
+	// Asesores: asesores call activos asignados solo a esta entidad. Los
+	// Mixto, que apoyan todas las colas, van en dashboard.AsesoresMixto.
+	Asesores int64 `json:"asesores"`
+}
+
 type dashboard struct {
-	Range          string            `json:"range"`
-	Desde          time.Time         `json:"desde"`
-	GeneradoEn     time.Time         `json:"generado_en"`
-	TiendaScopeID  *int64            `json:"tienda_scope_id"`
-	General        overview          `json:"general"`
+	Range         string    `json:"range"`
+	Desde         time.Time `json:"desde"`
+	GeneradoEn    time.Time `json:"generado_en"`
+	TiendaScopeID *int64    `json:"tienda_scope_id"`
+	// EntidadID y Entidad: el filtro por entidad aplicado. Sin EntidadID el
+	// informe cubre todas las entidades.
+	EntidadID *int64   `json:"entidad_id"`
+	Entidad   *string  `json:"entidad"`
+	General   overview `json:"general"`
+	// ColaPorEntidad siempre trae todas las entidades, haya o no filtro, para
+	// comparar las colas y decidir a qué asesores pasar a Mixto.
+	ColaPorEntidad []entityQueueRow  `json:"cola_por_entidad"`
+	AsesoresMixto  int64             `json:"asesores_mixto"`
 	PorResultado   []resultCount     `json:"por_resultado"`
 	Agentes        []agentRow        `json:"agentes"`
 	Tiendas        []storeRow        `json:"tiendas"`
@@ -84,9 +112,33 @@ func (a *app) rangeStart(rng string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// entityFilter lee el filtro ?entidad=<id> del informe. Devuelve nil si no se
+// pidió filtro. La entidad debe ser una operación del catálogo: así el filtro
+// no admite valores arbitrarios (que además llenarían la caché).
+func (a *app) entityFilter(ctx context.Context, raw string) (id *int64, label *string, msg string, err error) {
+	if raw == "" || raw == "todas" {
+		return nil, nil, "", nil
+	}
+	n, parseErr := strconv.ParseInt(raw, 10, 64)
+	if parseErr != nil || n <= 0 {
+		return nil, nil, "Entidad inválida.", nil
+	}
+	var l string
+	err = a.pool.QueryRow(ctx, `
+		SELECT label FROM catalog_items WHERE id = $1::bigint AND catalog_type = 'OPERACION'`, n).Scan(&l)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, "La entidad no existe en el catálogo de operaciones.", nil
+	}
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return &n, &l, "", nil
+}
+
 // handleDashboard entrega el panel de supervisión. Todas las consultas están
 // acotadas por rango de fechas o por estados abiertos (conjuntos pequeños) y el
-// resultado se guarda en caché para no cargar la base de datos.
+// resultado se guarda en caché para no cargar la base de datos. Con
+// ?entidad=<id> el informe cuenta solo las solicitudes de esa operación.
 func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	rng := r.URL.Query().Get("range")
@@ -98,6 +150,15 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "invalid_range", "Rango inválido. Usa today, 7d o 30d.")
 		return
 	}
+	entidadID, entidad, msg, err := a.entityFilter(r.Context(), r.URL.Query().Get("entidad"))
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if msg != "" {
+		httpx.Error(w, http.StatusBadRequest, "invalid_entity", msg)
+		return
+	}
 	var scope *int64
 	if c.Role == auth.RoleSupervisorTienda && a.supervisorTiendaOwnStore {
 		scope = c.TiendaID
@@ -106,23 +167,33 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if scope != nil {
 		key = rng + "|" + strconv.FormatInt(*scope, 10)
 	}
+	if entidadID != nil {
+		key += "|e" + strconv.FormatInt(*entidadID, 10)
+	}
 	if cached, ok := a.cache.Get(key); ok {
 		httpx.JSON(w, http.StatusOK, cached)
 		return
 	}
-	d, err := a.buildDashboard(r.Context(), rng, since, scope)
+	d, err := a.buildDashboard(r.Context(), rng, since, scope, entidadID)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	d.Entidad = entidad
 	a.cache.Set(key, d)
 	httpx.JSON(w, http.StatusOK, d)
 }
 
-func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, scope *int64) (*dashboard, error) {
-	d := &dashboard{Range: rng, Desde: since, GeneradoEn: time.Now().UTC(), TiendaScopeID: scope,
-		PorResultado: []resultCount{}, Agentes: []agentRow{}, Tiendas: []storeRow{}, AsesoresTienda: []storeAdvisorRow{}}
-	const inScope = `($2::bigint IS NULL OR tienda_id = $2::bigint)`
+// buildDashboard arma el informe. scope limita a una tienda y entidad a una
+// operación; nil es sin límite.
+func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, scope, entidad *int64) (*dashboard, error) {
+	d := &dashboard{Range: rng, Desde: since, GeneradoEn: time.Now().UTC(), TiendaScopeID: scope, EntidadID: entidad,
+		ColaPorEntidad: []entityQueueRow{}, PorResultado: []resultCount{}, Agentes: []agentRow{},
+		Tiendas: []storeRow{}, AsesoresTienda: []storeAdvisorRow{}}
+	const (
+		inEntity = `($3::bigint IS NULL OR operacion_id = $3::bigint)`
+		inScope  = `($2::bigint IS NULL OR tienda_id = $2::bigint) AND ` + inEntity
+	)
 
 	// 1. Panel general.
 	err := a.pool.QueryRow(ctx, `
@@ -135,19 +206,62 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		  (SELECT count(*) FROM solicitudes_cancelacion WHERE managed_at >= $1::timestamptz AND `+inScope+`),
 		  (SELECT extract(epoch FROM avg(managed_at - created_at))::float8 FROM solicitudes_cancelacion
 		    WHERE managed_at >= $1::timestamptz AND `+inScope+`)`,
-		since, scope).Scan(&d.General.Pendientes, &d.General.EnGestion, &d.General.PorRetomar,
+		since, scope, entidad).Scan(&d.General.Pendientes, &d.General.EnGestion, &d.General.PorRetomar,
 		&d.General.PendienteMasAntigua, &d.General.CreadasEnRango, &d.General.GestionadasEnRango,
 		&d.General.PromedioCierreSegs)
 	if err != nil {
 		return nil, fmt.Errorf("panel general: %w", err)
 	}
 
-	// 2. Cierres por resultado.
+	// 2. Cola por entidad: cuánto hay represado en cada operación y cuántos
+	// asesores la atienden. No depende del filtro por entidad.
 	rows, err := a.pool.Query(ctx, `
+		SELECT o.id, o.label, COALESCE(q.pendientes, 0), COALESCE(q.en_gestion, 0), COALESCE(q.retomar, 0),
+		       q.mas_antigua, COALESCE(ag.asesores, 0)
+		  FROM catalog_items o
+		  LEFT JOIN (SELECT operacion_id,
+		                    count(*) FILTER (WHERE estado_gestion = 'PENDIENTE') AS pendientes,
+		                    count(*) FILTER (WHERE estado_gestion = 'EN_GESTION') AS en_gestion,
+		                    count(*) FILTER (WHERE estado_gestion = 'RETOMAR') AS retomar,
+		                    min(created_at) FILTER (WHERE estado_gestion = 'PENDIENTE') AS mas_antigua
+		               FROM solicitudes_cancelacion
+		              WHERE estado_gestion IN ('PENDIENTE', 'EN_GESTION', 'RETOMAR')
+		                AND ($1::bigint IS NULL OR tienda_id = $1::bigint)
+		              GROUP BY operacion_id) q ON q.operacion_id = o.id
+		  LEFT JOIN (SELECT entidad_id, count(*) AS asesores FROM users
+		              WHERE role = 'ASESOR_CALL' AND is_active AND entidad_id IS NOT NULL
+		              GROUP BY entidad_id) ag ON ag.entidad_id = o.id
+		 WHERE o.catalog_type = 'OPERACION' AND (o.is_active OR q.operacion_id IS NOT NULL)
+		 ORDER BY o.sort_order ASC, o.label ASC`, scope)
+	if err != nil {
+		return nil, fmt.Errorf("cola por entidad: %w", err)
+	}
+	for rows.Next() {
+		var er entityQueueRow
+		if err := rows.Scan(&er.EntidadID, &er.Entidad, &er.Pendientes, &er.EnGestion, &er.PorRetomar,
+			&er.PendienteMasAntigua, &er.Asesores); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		d.ColaPorEntidad = append(d.ColaPorEntidad, er)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := a.pool.QueryRow(ctx, `
+		SELECT count(*) FROM users WHERE role = 'ASESOR_CALL' AND is_active AND entidad_id IS NULL`).
+		Scan(&d.AsesoresMixto); err != nil {
+		return nil, fmt.Errorf("asesores mixto: %w", err)
+	}
+
+	// 3. Cierres por resultado.
+	rows, err = a.pool.Query(ctx, `
 		SELECT c.label, count(*)
 		  FROM solicitudes_cancelacion s JOIN catalog_items c ON c.id = s.resultado_id
 		 WHERE s.managed_at >= $1::timestamptz AND ($2::bigint IS NULL OR s.tienda_id = $2::bigint)
-		 GROUP BY c.label ORDER BY count(*) DESC, c.label`, since, scope)
+		   AND ($3::bigint IS NULL OR s.operacion_id = $3::bigint)
+		 GROUP BY c.label ORDER BY count(*) DESC, c.label`, since, scope, entidad)
 	if err != nil {
 		return nil, fmt.Errorf("por resultado: %w", err)
 	}
@@ -164,18 +278,23 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		return nil, err
 	}
 
-	// 3. Gestiones por agente. El JOIN con solicitudes solo se usa cuando hay
-	// que filtrar por tienda; sin filtro se lee únicamente el historial.
+	// 4. Gestiones por agente. El JOIN con solicitudes solo se usa cuando hay
+	// que filtrar por tienda o por entidad; sin filtro se lee únicamente el
+	// historial. Con filtro por entidad salen los asesores que la atienden
+	// (los de esa entidad y los Mixto) y los que tengan gestiones en ella.
 	histFrom := `gestion_historial h`
-	if scope != nil {
+	if scope != nil || entidad != nil {
 		histFrom = `gestion_historial h JOIN solicitudes_cancelacion sh
-		            ON sh.id = h.solicitud_id AND sh.tienda_id = $2::bigint`
+		            ON sh.id = h.solicitud_id
+		           AND ($2::bigint IS NULL OR sh.tienda_id = $2::bigint)
+		           AND ($3::bigint IS NULL OR sh.operacion_id = $3::bigint)`
 	}
 	rows, err = a.pool.Query(ctx, `
-		SELECT u.id, u.full_name, u.is_active,
+		SELECT u.id, u.full_name, u.is_active, u.entidad_id, COALESCE(e.label, 'Mixto'),
 		       COALESCE(h.cierres, 0), COALESCE(h.seguimientos, 0), COALESCE(h.tomadas, 0),
 		       COALESCE(s.en_gestion, 0), COALESCE(s.retomar, 0), g.promedio
 		  FROM users u
+		  LEFT JOIN catalog_items e ON e.id = u.entidad_id
 		  LEFT JOIN (
 		        SELECT h.agent_id,
 		               count(*) FILTER (WHERE h.accion = 'CIERRE') AS cierres,
@@ -197,16 +316,19 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		          FROM solicitudes_cancelacion
 		         WHERE managed_at >= $1::timestamptz AND assigned_at IS NOT NULL AND `+inScope+`
 		         GROUP BY assigned_agent_id) g ON g.assigned_agent_id = u.id
-		 WHERE (u.role = 'ASESOR_CALL' AND (u.is_active OR h.agent_id IS NOT NULL))
+		 WHERE (u.role = 'ASESOR_CALL'
+		        AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL
+		             OR (u.is_active AND ($3::bigint IS NULL OR u.entidad_id IS NULL OR u.entidad_id = $3::bigint))))
 		    OR (u.role = 'ADMINISTRADOR' AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL))
 		 ORDER BY COALESCE(h.cierres, 0) DESC, u.full_name ASC
-		 LIMIT 500`, since, scope)
+		 LIMIT 500`, since, scope, entidad)
 	if err != nil {
 		return nil, fmt.Errorf("por agente: %w", err)
 	}
 	for rows.Next() {
 		var ar agentRow
-		if err := rows.Scan(&ar.AgentID, &ar.FullName, &ar.IsActive, &ar.Cerradas, &ar.Seguimientos, &ar.Tomadas,
+		if err := rows.Scan(&ar.AgentID, &ar.FullName, &ar.IsActive, &ar.EntidadID, &ar.Entidad,
+			&ar.Cerradas, &ar.Seguimientos, &ar.Tomadas,
 			&ar.EnGestion, &ar.PorRetomar, &ar.PromedioGestionSegs); err != nil {
 			rows.Close()
 			return nil, err
@@ -218,26 +340,28 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		return nil, err
 	}
 
-	// 4. Resumen por tienda.
+	// 5. Resumen por tienda.
 	rows, err = a.pool.Query(ctx, `
 		SELECT t.id, t.label, r.label, COALESCE(c.creadas, 0), COALESCE(o.pendientes, 0),
 		       COALESCE(o.en_gestion, 0), COALESCE(o.retomar, 0), COALESCE(g.gestionadas, 0)
 		  FROM catalog_items t
 		  LEFT JOIN catalog_items r ON r.id = t.parent_id
 		  LEFT JOIN (SELECT tienda_id, count(*) AS creadas FROM solicitudes_cancelacion
-		              WHERE created_at >= $1::timestamptz GROUP BY tienda_id) c ON c.tienda_id = t.id
+		              WHERE created_at >= $1::timestamptz AND `+inEntity+`
+		              GROUP BY tienda_id) c ON c.tienda_id = t.id
 		  LEFT JOIN (SELECT tienda_id,
 		                    count(*) FILTER (WHERE estado_gestion = 'PENDIENTE') AS pendientes,
 		                    count(*) FILTER (WHERE estado_gestion = 'EN_GESTION') AS en_gestion,
 		                    count(*) FILTER (WHERE estado_gestion = 'RETOMAR') AS retomar
 		               FROM solicitudes_cancelacion
-		              WHERE estado_gestion IN ('PENDIENTE', 'EN_GESTION', 'RETOMAR')
+		              WHERE estado_gestion IN ('PENDIENTE', 'EN_GESTION', 'RETOMAR') AND `+inEntity+`
 		              GROUP BY tienda_id) o ON o.tienda_id = t.id
 		  LEFT JOIN (SELECT tienda_id, count(*) AS gestionadas FROM solicitudes_cancelacion
-		              WHERE managed_at >= $1::timestamptz GROUP BY tienda_id) g ON g.tienda_id = t.id
+		              WHERE managed_at >= $1::timestamptz AND `+inEntity+`
+		              GROUP BY tienda_id) g ON g.tienda_id = t.id
 		 WHERE t.catalog_type = 'TIENDA' AND ($2::bigint IS NULL OR t.id = $2::bigint)
 		   AND (t.is_active OR c.creadas > 0 OR o.tienda_id IS NOT NULL)
-		 ORDER BY COALESCE(c.creadas, 0) DESC, t.label ASC`, since, scope)
+		 ORDER BY COALESCE(c.creadas, 0) DESC, t.label ASC`, since, scope, entidad)
 	if err != nil {
 		return nil, fmt.Errorf("por tienda: %w", err)
 	}
@@ -255,7 +379,7 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		return nil, err
 	}
 
-	// 5. Solicitudes registradas por asesor de tienda.
+	// 6. Solicitudes registradas por asesor de tienda.
 	rows, err = a.pool.Query(ctx, `
 		SELECT u.id, u.full_name, t.label, COALESCE(c.creadas, 0), COALESCE(c.gestionadas, 0)
 		  FROM users u
@@ -263,13 +387,13 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, s
 		  LEFT JOIN (SELECT created_by_user_id, count(*) AS creadas,
 		                    count(*) FILTER (WHERE estado_gestion = 'GESTIONADO') AS gestionadas
 		               FROM solicitudes_cancelacion
-		              WHERE created_at >= $1::timestamptz
+		              WHERE created_at >= $1::timestamptz AND `+inEntity+`
 		              GROUP BY created_by_user_id) c ON c.created_by_user_id = u.id
 		 WHERE ((u.role = 'ASESOR_TIENDA' AND (u.is_active OR c.creadas > 0)
 		         AND ($2::bigint IS NULL OR u.tienda_id = $2::bigint))
 		     OR (u.role = 'ADMINISTRADOR' AND c.creadas > 0 AND $2::bigint IS NULL))
 		 ORDER BY COALESCE(c.creadas, 0) DESC, u.full_name ASC
-		 LIMIT 500`, since, scope)
+		 LIMIT 500`, since, scope, entidad)
 	if err != nil {
 		return nil, fmt.Errorf("por asesor de tienda: %w", err)
 	}

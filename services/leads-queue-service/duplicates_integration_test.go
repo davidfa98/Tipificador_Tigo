@@ -19,6 +19,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/formrules"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 )
 
 // Pruebas de integración de la regla de duplicados: un cliente (tipo y número
@@ -51,9 +52,22 @@ func clientForm(t *testing.T, a *app, ctx context.Context) (form formrules.Norma
 	form.NumeroDocumento = fmt.Sprintf("9%09d", time.Now().UnixNano()%1_000_000_000)
 	form.NumeroContacto1, form.NumeroQR = "3000000001", "3000000002"
 	t.Cleanup(func() {
-		_, _ = a.pool.Exec(ctx, `DELETE FROM solicitudes_cancelacion WHERE numero_documento = $1`, form.NumeroDocumento)
+		_, _ = a.pool.Exec(ctx, `DELETE FROM solicitudes_cancelacion WHERE numero_documento_hash = $1`,
+			a.cipher.Index(pii.Document, form.NumeroDocumento))
 	})
 	return form, products[1], docTypes[1]
+}
+
+// countByDocument cuenta las solicitudes del documento, que está cifrado en la
+// base: se busca por su huella.
+func countByDocument(t *testing.T, a *app, ctx context.Context, documento, extra string) int {
+	t.Helper()
+	var n int
+	if err := a.pool.QueryRow(ctx, `SELECT count(*) FROM solicitudes_cancelacion WHERE numero_documento_hash = $1`+extra,
+		a.cipher.Index(pii.Document, documento)).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func setEstado(t *testing.T, a *app, ctx context.Context, id int64, estado string) {
@@ -121,9 +135,8 @@ func TestOneOpenRequestPerClient(t *testing.T) {
 	}
 	_, err = a.createSolicitud(ctx, again, tienda)
 	wantOpen(t, err, first, "EN_GESTION", "registro con la primera en gestión")
-	var total int
-	if err := a.pool.QueryRow(ctx, `SELECT count(*) FROM solicitudes_cancelacion WHERE numero_documento = $1`, form.NumeroDocumento).Scan(&total); err != nil || total != 1 {
-		t.Fatalf("los intentos bloqueados no debían guardar nada: n=%d err=%v", total, err)
+	if total := countByDocument(t, a, ctx, form.NumeroDocumento, ""); total != 1 {
+		t.Fatalf("los intentos bloqueados no debían guardar nada: n=%d", total)
 	}
 
 	// El mismo número con otro tipo de documento es otro cliente.
@@ -141,21 +154,21 @@ func TestOneOpenRequestPerClient(t *testing.T) {
 	}
 
 	// La cerrada no se puede reabrir mientras la nueva siga abierta.
-	wantOpen(t, a.reopen(ctx, call, first, "Se intenta reabrir"), second, "PENDIENTE", "reapertura con otra abierta")
+	wantOpen(t, a.reopen(ctx, call, mixto, first, "Se intenta reabrir"), second, "PENDIENTE", "reapertura con otra abierta")
 	if got := estadoOf(t, a, ctx, first); got != "GESTIONADO" {
 		t.Fatalf("la reapertura bloqueada no debía cambiar el estado: %s", got)
 	}
 	// Solo se reabre lo que está cerrado y existe.
-	if err := a.reopen(ctx, call, second, "No está cerrada"); !errors.Is(err, pgx.ErrNoRows) {
+	if err := a.reopen(ctx, call, mixto, second, "No está cerrada"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("reabrir una solicitud abierta: %v", err)
 	}
-	if err := a.reopen(ctx, call, 1<<60, "No existe"); !errors.Is(err, pgx.ErrNoRows) {
+	if err := a.reopen(ctx, call, mixto, 1<<60, "No existe"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("reabrir una solicitud inexistente: %v", err)
 	}
 
 	// Cerrada la nueva, la primera se reabre y vuelve a bloquear el registro.
 	setEstado(t, a, ctx, second, "GESTIONADO")
-	if err := a.reopen(ctx, call, first, "Quedó mal tipificada"); err != nil {
+	if err := a.reopen(ctx, call, mixto, first, "Quedó mal tipificada"); err != nil {
 		t.Fatalf("reapertura: %v", err)
 	}
 	if got := estadoOf(t, a, ctx, first); got != "RETOMAR" {
@@ -166,9 +179,8 @@ func TestOneOpenRequestPerClient(t *testing.T) {
 }
 
 // Veinte registros simultáneos del mismo cliente: entra uno solo y los demás
-// reciben el aviso con esa solicitud. Se prueba con el índice único y sin él,
-// que es como queda una base mientras tenga duplicados antiguos: ahí la regla
-// depende únicamente del candado por cliente.
+// reciben el aviso con esa solicitud. Se prueba con los índices únicos y sin
+// ellos: ahí la regla depende únicamente del candado por cliente.
 func TestConcurrentRegistrationsSameClient(t *testing.T) {
 	for _, withIndex := range []bool{true, false} {
 		t.Run(fmt.Sprintf("indice=%v", withIndex), func(t *testing.T) {
@@ -177,11 +189,13 @@ func TestConcurrentRegistrationsSameClient(t *testing.T) {
 				// Se registra primero para que se ejecute de último, cuando los
 				// datos de la prueba ya se borraron.
 				t.Cleanup(func() {
-					if pending := dbschema.Apply(ctx, a.pool, []dbschema.Step{dbschema.OneOpenPerClient}, 0); len(pending) > 0 {
-						t.Error("no se pudo volver a crear el índice de duplicados")
+					steps := []dbschema.Step{dbschema.OneOpenPerClient, dbschema.EncryptedData}
+					if pending := dbschema.Apply(ctx, a.pool, steps, 0); len(pending) > 0 {
+						t.Error("no se pudieron volver a crear los índices de duplicados")
 					}
 				})
-				if _, err := a.pool.Exec(ctx, `DROP INDEX solicitudes_cliente_abierta_key`); err != nil {
+				if _, err := a.pool.Exec(ctx,
+					`DROP INDEX solicitudes_cliente_abierta_key, solicitudes_cliente_abierta_hash_key`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -238,10 +252,8 @@ func TestConcurrentRegistrationsSameClient(t *testing.T) {
 					wantOpen(t, err, created, "PENDIENTE", "registro simultáneo")
 				}
 			}
-			var open int
-			if err := a.pool.QueryRow(ctx, `SELECT count(*) FROM solicitudes_cancelacion
-				WHERE numero_documento = $1 AND estado_gestion <> 'GESTIONADO'`, form.NumeroDocumento).Scan(&open); err != nil || open != 1 {
-				t.Fatalf("debía quedar una sola solicitud abierta: n=%d err=%v", open, err)
+			if open := countByDocument(t, a, ctx, form.NumeroDocumento, ` AND estado_gestion <> 'GESTIONADO'`); open != 1 {
+				t.Fatalf("debía quedar una sola solicitud abierta: n=%d", open)
 			}
 		})
 	}
@@ -258,9 +270,7 @@ func TestFormularioEndpointsReportOpenRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	mux.Handle("POST /api/solicitudes", guard.Require(auth.RolesFormulario, a.handleCreate))
-	mux.Handle("GET /api/solicitudes/abierta", guard.Require(auth.RolesFormulario, a.handleOpenRequest))
+	mux := a.routes(guard)
 	token := func(role string, tienda *int64) string {
 		tok, _, err := auth.Sign(guard.Secret(), auth.Claims{UserID: f.agents[0], Username: "1", Role: role, TiendaID: tienda}, time.Minute)
 		if err != nil {
@@ -312,8 +322,31 @@ func TestFormularioEndpointsReportOpenRequest(t *testing.T) {
 	}
 	created := out["solicitud"].(map[string]any)
 	id := created["id"].(float64)
-	if created["numero_documento"] != form.NumeroDocumento || created["nombre_cliente"] != "MARIA PEÑA" || created["estado_gestion"] != "PENDIENTE" {
-		t.Fatalf("la solicitud no quedó normalizada: %v", created)
+	// La confirmación vuelve con los datos del cliente ocultos.
+	wantDoc := "******" + form.NumeroDocumento[len(form.NumeroDocumento)-3:]
+	if created["numero_documento"] != wantDoc || created["nombre_cliente"] != "MA*** PE***" ||
+		created["numero_contacto_1"] != "******001" || created["datos_ocultos"] != true || created["estado_gestion"] != "PENDIENTE" {
+		t.Fatalf("la confirmación debía volver con los datos ocultos: %v", created)
+	}
+	// En la base quedó normalizada y cifrada: ni el documento ni los
+	// teléfonos están en claro, y se descifran con la llave.
+	var doc, tel1, qr, nombre string
+	var tel2 *string
+	if err := a.pool.QueryRow(ctx, `
+		SELECT numero_documento, numero_contacto_1, numero_contacto_2, numero_qr, nombre_cliente
+		  FROM solicitudes_cancelacion WHERE id = $1::bigint`, int64(id)).Scan(&doc, &tel1, &tel2, &qr, &nombre); err != nil {
+		t.Fatal(err)
+	}
+	for campo, guardado := range map[string]string{"documento": doc, "contacto 1": tel1, "qr": qr} {
+		if !pii.IsEncrypted(guardado) {
+			t.Fatalf("el %s quedó en claro en la base: %q", campo, guardado)
+		}
+	}
+	if tel2 != nil || nombre != "MARIA PEÑA" {
+		t.Fatalf("contacto 2 = %v, nombre = %q", tel2, nombre)
+	}
+	if plain, err := a.cipher.Decrypt(pii.Document, doc); err != nil || plain != form.NumeroDocumento {
+		t.Fatalf("el documento no se descifra al valor normalizado: %q %v", plain, err)
 	}
 
 	// Segundo intento, con otro producto: 409 con la solicitud que ya está abierta.

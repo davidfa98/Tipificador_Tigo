@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,6 +17,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 )
 
 const serviceName = "gateway-auth-service"
@@ -33,10 +35,19 @@ type settings struct {
 }
 
 type app struct {
-	pool    *pgxpool.Pool
-	guard   *auth.Guard
-	cfg     settings
-	limiter *rateLimiter
+	pool  *pgxpool.Pool
+	guard *auth.Guard
+	// perms es la matriz de permisos por rol. Este servicio es el único que la
+	// cambia; los demás la leen de la base.
+	perms *auth.DBPermissions
+	cfg   settings
+	// limiter limita los intentos de ingreso por dirección IP y por minuto.
+	limiter *ratelimit.Limiter
+	// failures cuenta los ingresos fallidos por dirección IP: al llegar al tope
+	// esa dirección queda bloqueada un rato, aunque pruebe con cédulas distintas.
+	failures *ratelimit.Limiter
+	// turnstile es la verificación anti-bot del ingreso (opcional).
+	turnstile *turnstile
 }
 
 func main() {
@@ -64,9 +75,18 @@ func run() error {
 	}
 	defer pool.Close()
 
+	ts, err := newTurnstile(config.Get("TURNSTILE_SITE_KEY", ""), config.Get("TURNSTILE_SECRET_KEY", ""),
+		config.Get("TURNSTILE_VERIFY_URL", ""))
+	if err != nil {
+		return err
+	}
+	perms := auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5))
+	guard.WithPermissions(perms)
+
 	a := &app{
 		pool:  pool,
 		guard: guard,
+		perms: perms,
 		cfg: settings{
 			accessTTL:       config.Minutes("ACCESS_TOKEN_MINUTES", 10),
 			idleTimeout:     config.Minutes("SESSION_IDLE_MINUTES", 30),
@@ -75,34 +95,32 @@ func run() error {
 			lockDuration:    config.Minutes("LOGIN_LOCK_MINUTES", 15),
 			cookieSecure:    config.Bool("COOKIE_SECURE", true),
 		},
-		limiter: newRateLimiter(config.Int("LOGIN_RATE_PER_MINUTE", 20), time.Minute),
+		limiter: ratelimit.New(config.Int("LOGIN_RATE_PER_MINUTE", 20), time.Minute),
+		failures: ratelimit.New(config.Int("LOGIN_IP_MAX_FAILURES", 30),
+			config.Minutes("LOGIN_IP_BLOCK_MINUTES", 15)),
+		turnstile: ts,
+	}
+	if !ts.enabled() && a.cfg.cookieSecure {
+		slog.Warn("verificación anti-bot desactivada: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY para activarla en el ingreso")
 	}
 
 	if err := a.bootstrapAdmin(ctx); err != nil {
 		return err
 	}
-	// Base creada con una versión anterior: se deja la regla de que el usuario
-	// de ingreso es la cédula. Si aún queda algún usuario con letras se
-	// reintenta hasta que lo corrijan; mientras tanto ese usuario no ingresa.
-	pending := dbschema.Apply(ctx, pool, []dbschema.Step{dbschema.CedulaUsernames}, 0)
-	go dbschema.Maintain(ctx, pool, pending, started, schemaRetryEvery)
+	// Una base creada con una versión anterior se actualiza sola al arrancar.
+	// La entidad por usuario es indispensable para este servicio. La regla de
+	// la cédula puede quedar pendiente si aún hay algún usuario con letras: se
+	// reintenta hasta que lo corrijan y mientras tanto ese usuario no ingresa.
+	steps := append([]dbschema.Step{dbschema.CedulaUsernames}, dbschema.Common()...)
+	if err := dbschema.Prepare(ctx, pool, steps, []string{dbschema.UserEntity.Name}, started, schemaRetryEvery); err != nil {
+		return err
+	}
 	go a.cleanupSessionsLoop(ctx)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, pool))
 
-	// Autenticación y sesión.
-	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
-	mux.HandleFunc("POST /api/auth/refresh", a.handleRefresh)
-	mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
-	mux.Handle("GET /api/auth/me", guard.RequireAllowPending(auth.AllRoles, a.handleMe))
-	mux.Handle("POST /api/auth/change-password", guard.RequireAllowPending(auth.AllRoles, a.handleChangePassword))
-
-	// Usuarios: solo roles de supervisión, cada uno dentro de su alcance.
-	mux.Handle("GET /api/users", guard.Require(auth.RolesSupervision, a.handleListUsers))
-	mux.Handle("POST /api/users", guard.Require(auth.RolesSupervision, a.handleCreateUser))
-	mux.Handle("PATCH /api/users/{id}", guard.Require(auth.RolesSupervision, a.handleUpdateUser))
-	mux.Handle("POST /api/users/{id}/reset-password", guard.Require(auth.RolesSupervision, a.handleResetPassword))
+	a.routes(mux)
 
 	// Gateway hacia los microservicios internos.
 	if err := registerProxies(mux, guard); err != nil {
@@ -113,5 +131,54 @@ func run() error {
 		httpx.Error(w, http.StatusNotFound, "not_found", "Ruta no encontrada.")
 	})
 
-	return httpx.Run(serviceName, 8081, mux)
+	return httpx.Run(serviceName, 8081, a.httpsOnly(mux))
+}
+
+// routes registra las rutas propias del servicio con el permiso de cada una.
+func (a *app) routes(mux *http.ServeMux) {
+	guard := a.guard
+
+	// Autenticación y sesión.
+	mux.HandleFunc("GET /api/auth/config", a.handleAuthConfig)
+	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
+	mux.HandleFunc("POST /api/auth/refresh", a.handleRefresh)
+	mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
+	mux.Handle("GET /api/auth/me", guard.RequireAuthAllowPending(a.handleMe))
+	mux.Handle("POST /api/auth/change-password", guard.RequireAuthAllowPending(a.handleChangePassword))
+
+	// Usuarios: quien tenga el módulo en la matriz de permisos, cada uno dentro
+	// de su alcance (qué roles puede crear y administrar).
+	u := auth.ModuleUsuarios
+	mux.Handle("GET /api/users", guard.RequireModule(u, a.handleListUsers))
+	mux.Handle("POST /api/users", guard.RequireModule(u, a.handleCreateUser))
+	mux.Handle("PATCH /api/users/{id}", guard.RequireModule(u, a.handleUpdateUser))
+	mux.Handle("POST /api/users/{id}/reset-password", guard.RequireModule(u, a.handleResetPassword))
+
+	// Roles y permisos: exclusivo del Administrador y no configurable, para que
+	// nadie pueda darse permisos a sí mismo.
+	admin := []string{auth.RoleAdministrador}
+	mux.Handle("GET /api/permissions", guard.RequireRole(admin, a.handleGetPermissions))
+	mux.Handle("PUT /api/permissions", guard.RequireRole(admin, a.handleUpdatePermissions))
+	mux.Handle("GET /api/permissions/audit", guard.RequireRole(admin, a.handlePermissionsAudit))
+}
+
+// httpsOnly refuerza el uso de HTTPS en producción (COOKIE_SECURE=true): pide
+// al navegador que nunca vuelva a usar http con este sitio y, si una petición
+// llegó al borde por http, la manda a https en lugar de atenderla.
+func (a *app) httpsOnly(next http.Handler) http.Handler {
+	if !a.cfg.cookieSecure {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "http") {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				httpx.Error(w, http.StatusBadRequest, "https_required", "Usa https para conectarte.")
+				return
+			}
+			http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		next.ServeHTTP(w, r)
+	})
 }

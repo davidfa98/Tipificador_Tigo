@@ -15,7 +15,10 @@ package dbschema
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -188,6 +191,178 @@ $$`,
 	Pending: "hay usuarios cuyo usuario de ingreso no es una cédula; no pueden iniciar sesión hasta que se corrijan desde Usuarios",
 }
 
+// RolePermissions crea la matriz de permisos por rol (qué módulos usa cada
+// rol) y el historial de sus cambios, con la matriz inicial. El Administrador
+// no tiene filas: siempre conserva acceso total y la base ni siquiera admite
+// restringirlo. Solo Supervisor Call, Coordinador y Administrador administran
+// usuarios; el Supervisor Tienda ya no.
+var RolePermissions = Step{
+	Name: "permisos por rol",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE TABLE IF NOT EXISTS role_permissions (
+    role               TEXT        NOT NULL,
+    module             TEXT        NOT NULL,
+    allowed            BOOLEAN     NOT NULL,
+    updated_by_user_id BIGINT      REFERENCES users (id),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT role_permissions_pkey PRIMARY KEY (role, module),
+    CONSTRAINT role_permissions_role_chk CHECK (role IN (
+      'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA')),
+    CONSTRAINT role_permissions_module_chk CHECK (module IN (
+      'FORMULARIO', 'GESTION', 'BUSQUEDA', 'INFORMES', 'USUARIOS', 'CATALOGOS'))
+  );
+  CREATE TABLE IF NOT EXISTS permission_audit (
+    id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    changed_by_user_id BIGINT      NOT NULL REFERENCES users (id),
+    role               TEXT        NOT NULL,
+    module             TEXT        NOT NULL,
+    allowed_before     BOOLEAN     NOT NULL,
+    allowed_after      BOOLEAN     NOT NULL,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS permission_audit_created_idx
+    ON permission_audit (created_at DESC, id DESC);
+  ALTER TABLE role_permissions ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE permission_audit ENABLE ROW LEVEL SECURITY;
+  INSERT INTO role_permissions (role, module, allowed) VALUES
+    ('COORDINADOR',       'FORMULARIO', FALSE), ('COORDINADOR',       'GESTION',   FALSE),
+    ('COORDINADOR',       'BUSQUEDA',   TRUE),  ('COORDINADOR',       'INFORMES',  TRUE),
+    ('COORDINADOR',       'USUARIOS',   TRUE),  ('COORDINADOR',       'CATALOGOS', TRUE),
+    ('SUPERVISOR_CALL',   'FORMULARIO', FALSE), ('SUPERVISOR_CALL',   'GESTION',   FALSE),
+    ('SUPERVISOR_CALL',   'BUSQUEDA',   TRUE),  ('SUPERVISOR_CALL',   'INFORMES',  TRUE),
+    ('SUPERVISOR_CALL',   'USUARIOS',   TRUE),  ('SUPERVISOR_CALL',   'CATALOGOS', FALSE),
+    ('SUPERVISOR_TIENDA', 'FORMULARIO', FALSE), ('SUPERVISOR_TIENDA', 'GESTION',   FALSE),
+    ('SUPERVISOR_TIENDA', 'BUSQUEDA',   TRUE),  ('SUPERVISOR_TIENDA', 'INFORMES',  TRUE),
+    ('SUPERVISOR_TIENDA', 'USUARIOS',   FALSE), ('SUPERVISOR_TIENDA', 'CATALOGOS', FALSE),
+    ('ASESOR_CALL',       'FORMULARIO', FALSE), ('ASESOR_CALL',       'GESTION',   TRUE),
+    ('ASESOR_CALL',       'BUSQUEDA',   TRUE),  ('ASESOR_CALL',       'INFORMES',  FALSE),
+    ('ASESOR_CALL',       'USUARIOS',   FALSE), ('ASESOR_CALL',       'CATALOGOS', FALSE),
+    ('ASESOR_TIENDA',     'FORMULARIO', TRUE),  ('ASESOR_TIENDA',     'GESTION',   FALSE),
+    ('ASESOR_TIENDA',     'BUSQUEDA',   TRUE),  ('ASESOR_TIENDA',     'INFORMES',  FALSE),
+    ('ASESOR_TIENDA',     'USUARIOS',   FALSE), ('ASESOR_TIENDA',     'CATALOGOS', FALSE)
+  ON CONFLICT (role, module) DO NOTHING;
+END
+$$`,
+	Done: `SELECT to_regclass('role_permissions') IS NOT NULL
+	          AND to_regclass('permission_audit') IS NOT NULL
+	          AND to_regclass('permission_audit_created_idx') IS NOT NULL`,
+}
+
+// UserEntity agrega la entidad del usuario: la operación (Tigo, Coltel...)
+// cuyas solicitudes atiende en Gestión. Vacía significa Mixto: atiende todas.
+// Los usuarios que ya existían quedan en Mixto, para no cortar la operación.
+var UserEntity = Step{
+	Name: "entidad por usuario",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS entidad_id BIGINT REFERENCES catalog_items (id);
+  CREATE INDEX IF NOT EXISTS users_entidad_idx ON users (entidad_id) WHERE entidad_id IS NOT NULL;
+END
+$$`,
+	Done: `SELECT to_regclass('users_entidad_idx') IS NOT NULL AND EXISTS (
+		SELECT 1 FROM pg_attribute
+		 WHERE attrelid = 'users'::regclass AND attname = 'entidad_id' AND NOT attisdropped)`,
+}
+
+// EncryptedData prepara la solicitud para guardar cifrados el documento y los
+// teléfonos del cliente. Las columnas de siempre pasan a guardar el dato
+// cifrado (enc:v1:...) y cada una gana una columna hermana con su huella, que
+// es por la que se busca y se detectan los duplicados. No cifra nada por sí
+// mismo: las filas que ya existían las cifra leads-queue-service, que es quien
+// tiene la llave. El índice de la cola por entidad también va aquí.
+var EncryptedData = Step{
+	Name: "datos del cliente cifrados",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE solicitudes_cancelacion
+    ADD COLUMN IF NOT EXISTS numero_documento_hash  TEXT,
+    ADD COLUMN IF NOT EXISTS numero_contacto_1_hash TEXT,
+    ADD COLUMN IF NOT EXISTS numero_contacto_2_hash TEXT,
+    ADD COLUMN IF NOT EXISTS numero_qr_hash         TEXT;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'solicitudes_qr_chk'
+       AND conrelid = 'solicitudes_cancelacion'::regclass
+       AND pg_get_constraintdef(oid) LIKE '%enc:v1:%') THEN
+    ALTER TABLE solicitudes_cancelacion
+      DROP CONSTRAINT IF EXISTS solicitudes_documento_chk,
+      DROP CONSTRAINT IF EXISTS solicitudes_contacto_1_chk,
+      DROP CONSTRAINT IF EXISTS solicitudes_contacto_2_chk,
+      DROP CONSTRAINT IF EXISTS solicitudes_qr_chk;
+    ALTER TABLE solicitudes_cancelacion
+      ADD CONSTRAINT solicitudes_documento_chk CHECK (
+        numero_documento ~ '^[A-Z0-9]{4,20}$' OR numero_documento ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+      ADD CONSTRAINT solicitudes_contacto_1_chk CHECK (
+        numero_contacto_1 ~ '^[0-9]{10}$' OR numero_contacto_1 ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+      ADD CONSTRAINT solicitudes_contacto_2_chk CHECK (
+        numero_contacto_2 IS NULL OR numero_contacto_2 ~ '^[0-9]{10}$'
+        OR numero_contacto_2 ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
+      ADD CONSTRAINT solicitudes_qr_chk CHECK (
+        numero_qr ~ '^[0-9]{10}$' OR numero_qr ~ '^enc:v1:[A-Za-z0-9_-]{24,}$');
+  END IF;
+  CREATE INDEX IF NOT EXISTS solicitudes_documento_hash_idx
+    ON solicitudes_cancelacion (numero_documento_hash);
+  CREATE INDEX IF NOT EXISTS solicitudes_contacto_1_hash_idx
+    ON solicitudes_cancelacion (numero_contacto_1_hash);
+  CREATE INDEX IF NOT EXISTS solicitudes_contacto_2_hash_idx
+    ON solicitudes_cancelacion (numero_contacto_2_hash) WHERE numero_contacto_2_hash IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS solicitudes_qr_hash_idx
+    ON solicitudes_cancelacion (numero_qr_hash);
+  CREATE UNIQUE INDEX IF NOT EXISTS solicitudes_cliente_abierta_hash_key
+    ON solicitudes_cancelacion (tipo_documento_id, numero_documento_hash)
+    WHERE estado_gestion <> 'GESTIONADO';
+  CREATE INDEX IF NOT EXISTS solicitudes_sin_cifrar_idx
+    ON solicitudes_cancelacion (numero_documento) WHERE numero_documento_hash IS NULL;
+  CREATE INDEX IF NOT EXISTS solicitudes_cola_entidad_idx
+    ON solicitudes_cancelacion (estado_gestion, operacion_id, created_at ASC, id ASC);
+  DROP INDEX IF EXISTS solicitudes_documento_idx;
+  DROP INDEX IF EXISTS solicitudes_contacto_1_idx;
+  DROP INDEX IF EXISTS solicitudes_contacto_2_idx;
+  DROP INDEX IF EXISTS solicitudes_qr_idx;
+END
+$$`,
+	Done: `SELECT to_regclass('solicitudes_cliente_abierta_hash_key') IS NOT NULL
+	          AND to_regclass('solicitudes_sin_cifrar_idx') IS NOT NULL
+	          AND to_regclass('solicitudes_cola_entidad_idx') IS NOT NULL
+	          AND to_regclass('solicitudes_contacto_1_hash_idx') IS NOT NULL
+	          AND to_regclass('solicitudes_contacto_2_hash_idx') IS NOT NULL
+	          AND to_regclass('solicitudes_qr_hash_idx') IS NOT NULL
+	          AND to_regclass('solicitudes_documento_hash_idx') IS NOT NULL
+	          AND to_regclass('solicitudes_documento_idx') IS NULL
+	          AND to_regclass('solicitudes_contacto_1_idx') IS NULL
+	          AND to_regclass('solicitudes_contacto_2_idx') IS NULL
+	          AND to_regclass('solicitudes_qr_idx') IS NULL
+	          AND EXISTS (
+	                SELECT 1 FROM pg_constraint
+	                 WHERE conname = 'solicitudes_qr_chk'
+	                   AND conrelid = 'solicitudes_cancelacion'::regclass
+	                   AND pg_get_constraintdef(oid) LIKE '%enc:v1:%')`,
+}
+
+// Common son los ajustes que necesitan todos los servicios: los permisos por
+// rol se validan en cada uno, y la entidad y el cifrado los usan los que leen
+// o escriben solicitudes. Cada servicio los aplica al arrancar; el candado
+// común evita que se pisen.
+func Common() []Step {
+	return []Step{RolePermissions, UserEntity, EncryptedData}
+}
+
+// Names devuelve los nombres de los pasos, para mensajes y registros.
+func Names(steps []Step) []string {
+	out := make([]string, len(steps))
+	for i, st := range steps {
+		out[i] = st.Name
+	}
+	return out
+}
+
 // Al arrancar, un paso que falla se intenta hasta startupAttempts veces con
 // una pausa entre intentos. Lo habitual es que falle por una tabla ocupada,
 // que se libera en segundos.
@@ -274,4 +449,26 @@ func Maintain(ctx context.Context, pool *pgxpool.Pool, pending []Step, started t
 			return
 		}
 	}
+}
+
+// Prepare aplica los pasos al arrancar un servicio y deja reintentando en
+// segundo plano los que queden pendientes. Si queda pendiente alguno de los
+// indispensables devuelve un error: el servicio no puede atender sin ellos y es
+// mejor que no arranque (en un despliegue la versión anterior sigue
+// atendiendo) a que arranque fallando en cada petición.
+func Prepare(ctx context.Context, pool *pgxpool.Pool, steps []Step, required []string, started time.Time, retryEvery time.Duration) error {
+	pending := Apply(ctx, pool, steps, time.Since(started))
+	var missing []string
+	for _, st := range pending {
+		if slices.Contains(required, st.Name) {
+			missing = append(missing, st.Name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("la base de datos no está lista para esta versión (falta: %s): revisa el error anterior "+
+			"(¿se ejecutó database/schema.sql? ¿el usuario de DATABASE_URL es el dueño de las tablas?)",
+			strings.Join(missing, ", "))
+	}
+	go Maintain(ctx, pool, pending, started, retryEvery)
+	return nil
 }

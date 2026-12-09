@@ -16,17 +16,28 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/config"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 )
 
 const serviceName = "search-reporting-service"
 
 type app struct {
 	pool *pgxpool.Pool
-	loc  *time.Location
+	// cipher descifra los datos del cliente (para mostrarlos ocultos) y
+	// calcula la huella con la que se buscan el documento y los teléfonos.
+	cipher *pii.Cipher
+	loc    *time.Location
 	// true: el Supervisor Tienda solo ve en Informes los datos de su tienda.
 	supervisorTiendaOwnStore bool
 	cache                    *httpx.TTLCache[*dashboard]
+	// searchLimiter y detailLimiter limitan las búsquedas y las consultas de
+	// detalle por usuario y por minuto, para que la búsqueda no sirva para
+	// recorrer la base cliente por cliente.
+	searchLimiter *ratelimit.Limiter
+	detailLimiter *ratelimit.Limiter
 }
 
 func main() {
@@ -38,6 +49,10 @@ func main() {
 }
 
 func run() error {
+	started := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	secret, err := config.Must("JWT_SECRET")
 	if err != nil {
 		return err
@@ -50,29 +65,51 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	pool, err := db.Connect(context.Background())
+	// Sin llave no se arranca: no se podría buscar por documento ni teléfono.
+	cipher, err := pii.FromEnv()
+	if err != nil {
+		return err
+	}
+	pool, err := db.Connect(ctx)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
+	// Los permisos por rol se leen de la base en cada petición.
+	guard.WithPermissions(auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5)))
+
+	// La búsqueda usa las huellas del documento y los teléfonos, y los
+	// informes la entidad de cada usuario: sin esas columnas no se arranca.
+	required := []string{dbschema.UserEntity.Name, dbschema.EncryptedData.Name}
+	if err := dbschema.Prepare(ctx, pool, dbschema.Common(), required, started, time.Minute); err != nil {
+		return err
+	}
 
 	a := &app{
 		pool:                     pool,
+		cipher:                   cipher,
 		loc:                      loc,
 		supervisorTiendaOwnStore: strings.EqualFold(config.Get("REPORT_SCOPE_SUPERVISOR_TIENDA", "ALL"), "TIENDA"),
 		cache:                    httpx.NewTTLCache[*dashboard](config.Seconds("REPORT_CACHE_SECONDS", 30)),
+		searchLimiter:            ratelimit.New(config.Int("SEARCH_RATE_PER_MINUTE", 30), time.Minute),
+		detailLimiter:            ratelimit.New(config.Int("SEARCH_DETAIL_RATE_PER_MINUTE", 60), time.Minute),
 	}
+	return httpx.Run(serviceName, 8084, a.routes(guard))
+}
 
+// routes registra las rutas del servicio con el permiso que exige cada una.
+func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, pool))
+	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, a.pool))
 
-	// Búsqueda: todos los roles, siempre en solo lectura. Este servicio no
-	// expone ninguna operación de escritura sobre las solicitudes.
-	mux.Handle("GET /api/search", guard.Require(auth.RolesBusqueda, a.handleSearch))
-	mux.Handle("GET /api/search/solicitudes/{id}", guard.Require(auth.RolesBusqueda, a.handleDetail))
+	// Búsqueda: siempre en solo lectura y con los datos del cliente ocultos
+	// para todos los roles. Este servicio no expone ninguna operación de
+	// escritura sobre las solicitudes.
+	b := auth.ModuleBusqueda
+	mux.Handle("GET /api/search", guard.RequireModule(b, a.handleSearch))
+	mux.Handle("GET /api/search/solicitudes/{id}", guard.RequireModule(b, a.handleDetail))
 
-	// Informes: exclusivo de supervisión.
-	mux.Handle("GET /api/reports/dashboard", guard.Require(auth.RolesSupervision, a.handleDashboard))
-
-	return httpx.Run(serviceName, 8084, mux)
+	// Informes.
+	mux.Handle("GET /api/reports/dashboard", guard.RequireModule(auth.ModuleInformes, a.handleDashboard))
+	return mux
 }

@@ -26,6 +26,10 @@ func Connect(ctx context.Context) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("DATABASE_URL inválida: %w", err)
 	}
+	// En producción la conexión a la base va siempre cifrada (sslmode=require).
+	if config.Bool("DB_REQUIRE_TLS", false) && !alwaysTLS(cfg.ConnConfig) {
+		return nil, errors.New("DB_REQUIRE_TLS está activo y DATABASE_URL no obliga a cifrar la conexión: agrega ?sslmode=require")
+	}
 	cfg.MaxConns = int32(config.Int("DB_MAX_CONNS", 5))
 	cfg.MinConns = 0
 	cfg.MaxConnIdleTime = 5 * time.Minute
@@ -53,6 +57,20 @@ func Connect(ctx context.Context) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("no se pudo conectar a la base de datos: %w", err)
 	}
 	return pool, nil
+}
+
+// alwaysTLS indica si la conexión solo puede establecerse cifrada: ni el
+// intento principal ni los de respaldo (sslmode=prefer o allow) van en claro.
+func alwaysTLS(cc *pgx.ConnConfig) bool {
+	if cc.TLSConfig == nil {
+		return false
+	}
+	for _, fb := range cc.Fallbacks {
+		if fb.TLSConfig == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // IsUniqueViolation indica si el error es una violación de unicidad y devuelve
