@@ -3,7 +3,7 @@ import { Dimmer, Loader } from 'semantic-ui-react';
 import type { ReactElement } from 'react';
 import { useAuth } from './auth/AuthContext';
 import type { Role } from './api/types';
-import { FORMULARIO_ROLES, GESTION_ROLES, homeFor, SUPERVISION_ROLES } from './lib/format';
+import { CATALOGOS_ROLES, FORMULARIO_ROLES, GESTION_ROLES, homeFor, SUPERVISION_ROLES } from './lib/format';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import ChangePassword from './pages/ChangePassword';
@@ -42,7 +42,7 @@ export default function App() {
         <Route path="/busqueda" element={guard(ALL, <Busqueda />)} />
         <Route path="/informes" element={guard(SUPERVISION_ROLES, <Informes />)} />
         <Route path="/usuarios" element={guard(SUPERVISION_ROLES, <Usuarios />)} />
-        <Route path="/catalogos" element={guard(SUPERVISION_ROLES, <Catalogos />)} />
+        <Route path="/catalogos" element={guard(CATALOGOS_ROLES, <Catalogos />)} />
         <Route path="/cambiar-clave" element={<ChangePassword />} />
         <Route path="*" element={<Navigate to={homeFor(user.role)} replace />} />
       </Routes>

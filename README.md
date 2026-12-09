@@ -88,13 +88,14 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 | --- | :-: | :-: | :-: | :-: | :-: | --- |
 | Administrador | Sí | Sí | Lectura y acciones de gestión | Sí | Sí | Todos los roles |
 | Coordinador | | | Lectura | Sí | Sí | Supervisor Call y Supervisor Tienda |
-| Supervisor Call | | | Lectura | Sí | Sí | Solo Asesor Call Center |
-| Supervisor Tienda | | | Lectura | Sí | Sí | Solo Asesor Tienda de su tienda |
+| Supervisor Call | | | Lectura | Sí | | Solo Asesor Call Center |
+| Supervisor Tienda | | | Lectura | Sí | | Solo Asesor Tienda de su tienda |
 | Asesor Call Center | | Sí | Lectura y acciones de gestión | | | |
 | Asesor Tienda | Sí | | Lectura | | | |
 
 - **El Administrador usa todos los módulos.** Como no pertenece a una tienda, en el Formulario elige la regional y la tienda. Lo que gestione o registre aparece a su nombre en los informes.
 - **Bloqueo duro de gestión:** solo el Asesor Call Center y el Administrador pueden tomar, actualizar, cerrar, retomar o reabrir una solicitud. Los roles de tienda, los supervisores y el Coordinador reciben `403` del backend aunque llamen a la API directamente.
+- **Catálogos solo para el Coordinador y el Administrador:** un cambio de catálogo afecta el formulario y la tipificación de toda la operación. Los supervisores y los asesores no ven el módulo y reciben `403` del backend si llaman a la API directamente. Todos los roles siguen leyendo los catálogos activos.
 - **Sin escalamiento de privilegios:** el backend rechaza crear o modificar un usuario cuyo rol no esté en la lista permitida para quien lo crea. La interfaz solo ofrece esos roles.
 - La matriz vive en un solo lugar: `services/shared/auth/auth.go`.
 
@@ -227,7 +228,7 @@ El primer despliegue falla a propósito mientras esas variables tengan el texto 
 
 ## Operación diaria
 
-**Ajustar catálogos.** Los supervisores, el Coordinador y el Administrador lo hacen desde el módulo **Catálogos**; el cambio aplica de inmediato. También se puede por SQL:
+**Ajustar catálogos.** Solo el Coordinador y el Administrador lo hacen desde el módulo **Catálogos**; el cambio aplica de inmediato. También se puede por SQL:
 
 ```sql
 -- Nuevo resultado que cierra la gestión

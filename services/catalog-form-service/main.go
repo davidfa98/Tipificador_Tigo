@@ -51,18 +51,22 @@ func run() error {
 		cache: httpx.NewTTLCache[map[string][]item](config.Seconds("CATALOG_CACHE_SECONDS", 30)),
 	}
 
+	return httpx.Run(serviceName, 8082, a.routes(guard))
+}
+
+// routes registra las rutas del servicio con el permiso que exige cada una.
+func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, pool))
+	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, a.pool))
 
 	// Lectura: cualquier usuario autenticado (el formulario y los filtros los usan).
 	mux.Handle("GET /api/catalogs", guard.Require(auth.AllRoles, a.handleActiveCatalogs))
 	mux.Handle("GET /api/form/rules", guard.Require(auth.AllRoles, a.handleFormRules))
 	mux.Handle("POST /api/form/validate", guard.Require(auth.RolesFormulario, a.handleValidateForm))
 
-	// Administración: de Supervisor hacia arriba.
-	mux.Handle("GET /api/catalogs/items", guard.Require(auth.RolesSupervision, a.handleListItems))
-	mux.Handle("POST /api/catalogs/items", guard.Require(auth.RolesSupervision, a.handleCreateItem))
-	mux.Handle("PATCH /api/catalogs/items/{id}", guard.Require(auth.RolesSupervision, a.handleUpdateItem))
-
-	return httpx.Run(serviceName, 8082, mux)
+	// Administración: solo el Coordinador y el Administrador.
+	mux.Handle("GET /api/catalogs/items", guard.Require(auth.RolesCatalogos, a.handleListItems))
+	mux.Handle("POST /api/catalogs/items", guard.Require(auth.RolesCatalogos, a.handleCreateItem))
+	mux.Handle("PATCH /api/catalogs/items/{id}", guard.Require(auth.RolesCatalogos, a.handleUpdateItem))
+	return mux
 }

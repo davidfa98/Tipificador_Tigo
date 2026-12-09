@@ -60,6 +60,8 @@ export const ACCION_LABEL: Record<string, string> = {
 export const FORMULARIO_ROLES: Role[] = ['ASESOR_TIENDA', 'ADMINISTRADOR'];
 export const GESTION_ROLES: Role[] = ['ASESOR_CALL', 'ADMINISTRADOR'];
 export const SUPERVISION_ROLES: Role[] = ['ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA'];
+// Los catálogos afectan a toda la operación: los supervisores no los administran.
+export const CATALOGOS_ROLES: Role[] = ['COORDINADOR', 'ADMINISTRADOR'];
 
 export function homeFor(role: Role): string {
   if (role === 'ASESOR_TIENDA') return '/formulario';
