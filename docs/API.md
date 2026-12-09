@@ -35,13 +35,12 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 
 | Método y ruta | Roles | Descripción |
 | --- | --- | --- |
-| `POST /api/auth/login` | Público | `{username, password}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`. `user.must_set_cedula` es `true` si la persona aún entra con un usuario anterior con letras. |
+| `POST /api/auth/login` | Público | `{username, password}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`. Un usuario que no sea una cédula recibe `401 invalid_credentials`. |
 | `POST /api/auth/refresh` | Sesión | Renueva el token de acceso. |
 | `POST /api/auth/logout` | Sesión | Revoca la sesión. |
 | `GET /api/auth/me` | Todos | Perfil, tienda asignada y roles que puede crear. |
 | `POST /api/auth/change-password` | Todos | `{current_password, new_password}`. Cierra las demás sesiones. |
-| `POST /api/auth/set-cedula` | Todos | `{cedula, current_password}`. Solo para quien aún entra con un usuario con letras: deja la cédula como su usuario de ingreso, una única vez. Devuelve la sesión renovada. `409 cedula_already_set` si ya ingresa con cédula. |
-| `GET /api/users` | Supervisión | Usuarios dentro del alcance de quien consulta. |
+| `GET /api/users` | Supervisión | Una página de los usuarios dentro del alcance de quien consulta. Parámetros opcionales: `q` (nombre o cédula; no distingue tildes ni mayúsculas), `role`, `estado` (`activos` o `inactivos`), `page` y `page_size` (20 por defecto, máximo 100). Devuelve `{users, total, page, page_size}`, con los activos primero y por nombre. |
 | `POST /api/users` | Supervisión | `{username, full_name, role, tienda_id?}`. `username` es la cédula: 5 a 12 dígitos. Devuelve el usuario y `temporary_password` una sola vez. |
 | `PATCH /api/users/{id}` | Supervisión | `{username?, full_name?, is_active?, tienda_id?}`. `username` corrige la cédula de ingreso. |
 | `POST /api/users/{id}/reset-password` | Supervisión | Genera una contraseña temporal y desbloquea la cuenta. |
@@ -53,7 +52,7 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | Método y ruta | Roles | Descripción |
 | --- | --- | --- |
 | `GET /api/catalogs` | Todos | Catálogos activos agrupados por tipo. |
-| `GET /api/form/rules` | Todos | Reglas de validación y aviso de tratamiento de datos vigente. |
+| `GET /api/form/rules` | Todos | Reglas de validación del formulario. |
 | `POST /api/form/validate` | Asesor Tienda, Administrador | Valida y normaliza el formulario sin guardarlo. |
 | `GET /api/catalogs/items?type=` | Supervisión | Valores de un tipo, incluidos los inactivos. |
 | `POST /api/catalogs/items` | Supervisión | `{catalog_type, label, parent_id?, validation_pattern?, estado_resultante?, sort_order?}`. |
@@ -70,6 +69,7 @@ Tipos de catálogo: `REGIONAL`, `TIENDA`, `OPERACION`, `PRODUCTO`, `TIPO_DOCUMEN
 | Método y ruta | Roles | Descripción |
 | --- | --- | --- |
 | `POST /api/solicitudes` | Asesor Tienda, Administrador | Registra una solicitud. |
+| `GET /api/solicitudes/abierta?tipo_documento_id=&numero_documento=` | Asesor Tienda, Administrador | Dice si el cliente ya tiene una solicitud abierta: `{abierta: null}` o `{abierta: {id, estado_gestion, created_at}}`. El formulario la usa para avisar antes de guardar. |
 | `GET /api/queue` | Asesor Call, Administrador | Cola de pendientes en orden FIFO y total. |
 | `POST /api/queue/take-next` | Asesor Call, Administrador | Toma automática de la más antigua. |
 | `POST /api/queue/{id}/take` | Asesor Call, Administrador | Toma manual. |
@@ -95,13 +95,11 @@ Cuerpo de `POST /api/solicitudes`:
   "numero_documento": "1032456789",
   "numero_contacto_1": "3001234567",
   "numero_contacto_2": "",
-  "numero_qr": "3109876543",
-  "acepta_habeas_data": true,
-  "habeas_data_notice_id": 1
+  "numero_qr": "3109876543"
 }
 ```
 
-Si ya existe una solicitud abierta para el mismo documento, producto y operación responde `409` con `code: duplicate_request` y el `solicitud_id` existente.
+Un cliente (tipo y número de documento) solo puede tener una solicitud abierta, sin importar el producto o la operación. Si ya tiene una, responde `409` con `code: duplicate_request` y los datos de esa solicitud: `solicitud_id`, `estado` y `created_at`. Con todas sus solicitudes en `GESTIONADO` se puede registrar de nuevo. Reabrir una solicitud (`POST /api/gestion/{id}/reopen`) aplica la misma regla.
 
 ## search-reporting-service
 

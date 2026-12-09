@@ -279,28 +279,9 @@ func (a *app) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"item": updated})
 }
 
-type notice struct {
-	ID      int64  `json:"id"`
-	Version string `json:"version"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-}
-
 // handleFormRules publica las reglas de gobernanza para que el frontend valide
 // con exactamente los mismos criterios que el backend.
-func (a *app) handleFormRules(w http.ResponseWriter, r *http.Request) {
-	var n *notice
-	var row notice
-	err := a.pool.QueryRow(r.Context(), `
-		SELECT id, version, title, body FROM legal_notices WHERE code = 'HABEAS_DATA' AND is_active`).
-		Scan(&row.ID, &row.Version, &row.Title, &row.Body)
-	switch {
-	case err == nil:
-		n = &row
-	case !errors.Is(err, pgx.ErrNoRows):
-		httpx.Internal(w, r, err)
-		return
-	}
+func (a *app) handleFormRules(w http.ResponseWriter, _ *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"phone_digits":             governance.PhoneDigits,
 		"name_min_length":          governance.NameMinLen,
@@ -308,7 +289,6 @@ func (a *app) handleFormRules(w http.ResponseWriter, r *http.Request) {
 		"default_document_pattern": governance.DefaultDocPattern,
 		"observation_min_length":   governance.ObservationMinLen,
 		"observation_max_length":   governance.ObservationMaxLen,
-		"habeas_data":              n,
 	})
 }
 

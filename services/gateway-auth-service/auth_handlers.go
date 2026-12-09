@@ -18,7 +18,6 @@ import (
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/config"
-	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
@@ -49,18 +48,15 @@ type userRecord struct {
 }
 
 type profile struct {
-	ID                 int64   `json:"id"`
-	Username           string  `json:"username"`
-	FullName           string  `json:"full_name"`
-	Role               string  `json:"role"`
-	TiendaID           *int64  `json:"tienda_id"`
-	Tienda             *string `json:"tienda"`
-	RegionalID         *int64  `json:"regional_id"`
-	MustChangePassword bool    `json:"must_change_password"`
-	// MustSetCedula marca a los usuarios creados antes de que el ingreso fuera
-	// con la cédula: deben registrarla una vez para seguir.
-	MustSetCedula  bool     `json:"must_set_cedula"`
-	CreatableRoles []string `json:"creatable_roles"`
+	ID                 int64    `json:"id"`
+	Username           string   `json:"username"`
+	FullName           string   `json:"full_name"`
+	Role               string   `json:"role"`
+	TiendaID           *int64   `json:"tienda_id"`
+	Tienda             *string  `json:"tienda"`
+	RegionalID         *int64   `json:"regional_id"`
+	MustChangePassword bool     `json:"must_change_password"`
+	CreatableRoles     []string `json:"creatable_roles"`
 }
 
 type sessionResponse struct {
@@ -89,7 +85,7 @@ func (u userRecord) profile() profile {
 	}
 	return profile{ID: u.ID, Username: u.Username, FullName: u.FullName, Role: u.Role, TiendaID: u.TiendaID,
 		Tienda: u.Tienda, RegionalID: u.RegionalID, MustChangePassword: u.MustChangePassword,
-		MustSetCedula: !governance.ValidCedula(u.Username), CreatableRoles: roles}
+		CreatableRoles: roles}
 }
 
 func hashToken(token string) string {
@@ -135,7 +131,15 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	const invalid = "Cédula o contraseña incorrectas."
+	// Solo se ingresa con la cédula. Lo que no tenga forma de cédula se rechaza
+	// sin consultar la base, con la misma respuesta y el mismo tiempo que un
+	// usuario inexistente.
 	username := governance.NormalizeUsername(in.Username)
+	if !governance.ValidCedula(username) {
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+		httpx.Error(w, http.StatusUnauthorized, "invalid_credentials", invalid)
+		return
+	}
 
 	u, err := scanUser(a.pool.QueryRow(ctx, userSelect+"WHERE u.username = $1", username))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -318,59 +322,9 @@ func (a *app) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	a.issue(w, u, c.SessionID)
 }
 
-// handleSetCedula deja la cédula como usuario de ingreso de quien todavía entra
-// con un usuario anterior (con letras). Se hace una sola vez y pide la
-// contraseña actual. Después, una corrección la hace quien administra al usuario.
-func (a *app) handleSetCedula(w http.ResponseWriter, r *http.Request) {
-	c := auth.From(r.Context())
-	var in struct {
-		Cedula          string `json:"cedula"`
-		CurrentPassword string `json:"current_password"`
-	}
-	if !httpx.Decode(w, r, &in) {
-		return
-	}
-	ctx := r.Context()
-	u, err := scanUser(a.pool.QueryRow(ctx, userSelect+"WHERE u.id = $1::bigint", c.UserID))
-	if err != nil || !u.IsActive {
-		httpx.Error(w, http.StatusUnauthorized, "unauthorized", "Sesión inválida o vencida. Inicia sesión de nuevo.")
-		return
-	}
-	if governance.ValidCedula(u.Username) {
-		httpx.Error(w, http.StatusConflict, "cedula_already_set",
-			"Tu usuario ya es tu cédula. Si quedó mal escrita, pide a tu supervisor que la corrija.")
-		return
-	}
-	cedula := governance.NormalizeUsername(in.Cedula)
-	if !governance.ValidCedula(cedula) {
-		httpx.FieldErrors(w, map[string]string{"cedula": governance.CedulaRuleMessage})
-		return
-	}
-	if len(in.CurrentPassword) > governance.PasswordMaxLen ||
-		bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.CurrentPassword)) != nil {
-		httpx.FieldErrors(w, map[string]string{"current_password": "La contraseña no es correcta."})
-		return
-	}
-	if in.CurrentPassword == cedula {
-		httpx.FieldErrors(w, map[string]string{"cedula": "Tu contraseña no puede ser igual a tu cédula. Cambia primero la contraseña."})
-		return
-	}
-	_, err = a.pool.Exec(ctx, `UPDATE users SET username = $2 WHERE id = $1::bigint`, u.ID, cedula)
-	if _, dup := db.IsUniqueViolation(err); dup {
-		httpx.FieldErrors(w, map[string]string{"cedula": cedulaTaken})
-		return
-	}
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	slog.Info("usuario de ingreso cambiado a cédula", "user_id", u.ID)
-	u.Username = cedula
-	a.issue(w, u, c.SessionID)
-}
-
 // bootstrapAdmin crea el primer Administrador a partir de variables de entorno
-// si todavía no existe ninguno. Queda obligado a cambiar la contraseña.
+// si todavía no existe ninguno. Queda obligado a cambiar la contraseña. Mientras
+// exista un Administrador las variables no se leen ni se validan.
 func (a *app) bootstrapAdmin(ctx context.Context) error {
 	username := governance.NormalizeUsername(config.Get("BOOTSTRAP_ADMIN_USERNAME", ""))
 	password := config.Get("BOOTSTRAP_ADMIN_PASSWORD", "")
@@ -385,8 +339,8 @@ func (a *app) bootstrapAdmin(ctx context.Context) error {
 	if exists {
 		return nil
 	}
-	if !governance.ValidUsername(username) {
-		return errors.New("BOOTSTRAP_ADMIN_USERNAME inválido: usa la cédula del administrador (solo números) o 3 a 40 caracteres entre letras minúsculas, números, punto, guion o guion bajo")
+	if !governance.ValidCedula(username) {
+		return errors.New("BOOTSTRAP_ADMIN_USERNAME inválido: escribe la cédula del administrador, solo números (5 a 12 dígitos)")
 	}
 	if msg := governance.ValidatePassword(password, username); msg != "" {
 		return fmt.Errorf("BOOTSTRAP_ADMIN_PASSWORD inválida: %s", msg)

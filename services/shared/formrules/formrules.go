@@ -19,33 +19,30 @@ type Querier interface {
 
 // Input es el contrato JSON del formulario.
 type Input struct {
-	RegionalID         int64  `json:"regional_id"`
-	TiendaID           int64  `json:"tienda_id"`
-	OperacionID        int64  `json:"operacion_id"`
-	ProductoID         int64  `json:"producto_id"`
-	NombreCliente      string `json:"nombre_cliente"`
-	TipoDocumentoID    int64  `json:"tipo_documento_id"`
-	NumeroDocumento    string `json:"numero_documento"`
-	NumeroContacto1    string `json:"numero_contacto_1"`
-	NumeroContacto2    string `json:"numero_contacto_2"`
-	NumeroQR           string `json:"numero_qr"`
-	AceptaHabeasData   bool   `json:"acepta_habeas_data"`
-	HabeasDataNoticeID int64  `json:"habeas_data_notice_id"`
+	RegionalID      int64  `json:"regional_id"`
+	TiendaID        int64  `json:"tienda_id"`
+	OperacionID     int64  `json:"operacion_id"`
+	ProductoID      int64  `json:"producto_id"`
+	NombreCliente   string `json:"nombre_cliente"`
+	TipoDocumentoID int64  `json:"tipo_documento_id"`
+	NumeroDocumento string `json:"numero_documento"`
+	NumeroContacto1 string `json:"numero_contacto_1"`
+	NumeroContacto2 string `json:"numero_contacto_2"`
+	NumeroQR        string `json:"numero_qr"`
 }
 
 // Normalized es el formulario ya limpio y listo para guardar.
 type Normalized struct {
-	RegionalID         int64   `json:"regional_id"`
-	TiendaID           int64   `json:"tienda_id"`
-	OperacionID        int64   `json:"operacion_id"`
-	ProductoID         int64   `json:"producto_id"`
-	NombreCliente      string  `json:"nombre_cliente"`
-	TipoDocumentoID    int64   `json:"tipo_documento_id"`
-	NumeroDocumento    string  `json:"numero_documento"`
-	NumeroContacto1    string  `json:"numero_contacto_1"`
-	NumeroContacto2    *string `json:"numero_contacto_2"`
-	NumeroQR           string  `json:"numero_qr"`
-	HabeasDataNoticeID int64   `json:"habeas_data_notice_id"`
+	RegionalID      int64   `json:"regional_id"`
+	TiendaID        int64   `json:"tienda_id"`
+	OperacionID     int64   `json:"operacion_id"`
+	ProductoID      int64   `json:"producto_id"`
+	NombreCliente   string  `json:"nombre_cliente"`
+	TipoDocumentoID int64   `json:"tipo_documento_id"`
+	NumeroDocumento string  `json:"numero_documento"`
+	NumeroContacto1 string  `json:"numero_contacto_1"`
+	NumeroContacto2 *string `json:"numero_contacto_2"`
+	NumeroQR        string  `json:"numero_qr"`
 }
 
 type catalogRow struct {
@@ -148,23 +145,5 @@ func Validate(ctx context.Context, q Querier, in Input, userTienda *int64) (Norm
 		errs["numero_qr"] = "Debe tener exactamente 10 dígitos."
 	}
 
-	// Autorización de tratamiento de datos (Ley 1581).
-	if !in.AceptaHabeasData {
-		errs["acepta_habeas_data"] = "El cliente debe autorizar el tratamiento de sus datos."
-	} else {
-		var activeID int64
-		err := q.QueryRow(ctx,
-			`SELECT id FROM legal_notices WHERE code = 'HABEAS_DATA' AND is_active`).Scan(&activeID)
-		switch {
-		case err == pgx.ErrNoRows:
-			errs["acepta_habeas_data"] = "No hay un aviso de tratamiento de datos vigente. Avisa a tu supervisor."
-		case err != nil:
-			return out, nil, err
-		case activeID != in.HabeasDataNoticeID:
-			errs["acepta_habeas_data"] = "El aviso de tratamiento de datos cambió. Recarga la página y vuelve a aceptarlo."
-		default:
-			out.HabeasDataNoticeID = activeID
-		}
-	}
 	return out, errs, nil
 }

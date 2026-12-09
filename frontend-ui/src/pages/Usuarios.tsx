@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Button, Confirm, Form, Icon, Label, Message, Modal, Segment, Table } from 'semantic-ui-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Button, Confirm, Dropdown, Form, Icon, Input, Label, Message, Modal, Pagination, Segment, Table } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, patch, post } from '../api/client';
-import type { Role, UserView } from '../api/types';
+import type { Role, UserView, UsersPage } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
 import { ROLE_LABEL, formatDateTime } from '../lib/format';
@@ -11,6 +11,30 @@ import { normalizeCedula, validCedula } from '../lib/validation';
 const CEDULA_RULE = 'Escribe la cédula solo con números, entre 5 y 12 dígitos.';
 
 const NEEDS_TIENDA: Role[] = ['ASESOR_TIENDA', 'SUPERVISOR_TIENDA'];
+
+type EstadoFiltro = '' | 'activos' | 'inactivos';
+
+/** Lo que se le pide al servidor: texto buscado, filtros y página. */
+interface Filters {
+  q: string;
+  role: Role | '';
+  estado: EstadoFiltro;
+  page: number;
+}
+
+const NO_FILTERS: Filters = { q: '', role: '', estado: '', page: 1 };
+
+// Semantic UI no muestra el texto de una opción con valor vacío: "todos" tiene valor propio.
+const ALL = 'TODOS';
+
+const ESTADO_OPTIONS = [
+  { key: ALL, value: ALL, text: 'Todos los estados' },
+  { key: 'activos', value: 'activos', text: 'Activos' },
+  { key: 'inactivos', value: 'inactivos', text: 'Inactivos' },
+];
+
+// Espera tras la última tecla antes de buscar solo.
+const SEARCH_DELAY_MS = 350;
 
 interface Credentials {
   username: string;
@@ -22,7 +46,12 @@ export default function Usuarios() {
   const me = useUser();
   const { catalogs } = useCatalogs();
   const roles = me.creatable_roles;
-  const [users, setUsers] = useState<UserView[] | null>(null);
+  // El servidor busca, filtra y pagina: la pantalla solo guarda la página visible.
+  const [data, setData] = useState<UsersPage | null>(null);
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(false);
+  const requestSeq = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
@@ -51,14 +80,54 @@ export default function Usuarios() {
   const needsTienda = role !== '' && NEEDS_TIENDA.includes(role);
 
   const load = useCallback(() => {
-    get<{ users: UserView[] }>('/api/users')
+    const seq = ++requestSeq.current;
+    const params = new URLSearchParams({ page: String(filters.page) });
+    if (filters.q) params.set('q', filters.q);
+    if (filters.role) params.set('role', filters.role);
+    if (filters.estado) params.set('estado', filters.estado);
+    setLoading(true);
+    get<UsersPage>(`/api/users?${params}`)
       .then((r) => {
-        setUsers(r.users);
+        if (seq !== requestSeq.current) return; // llegó tarde: ya se pidió otra cosa
+        const lastPage = Math.max(1, Math.ceil(r.total / r.page_size));
+        if (r.page > lastPage) {
+          // La página quedó vacía (por ejemplo, al desactivar al último de la lista).
+          setFilters((f) => ({ ...f, page: lastPage }));
+          return;
+        }
+        setData(r);
         setError(null);
+        setLoading(false);
       })
-      .catch((e) => setError(errorMessage(e)));
-  }, []);
+      .catch((e) => {
+        if (seq !== requestSeq.current) return;
+        setError(errorMessage(e));
+        setLoading(false);
+      });
+  }, [filters]);
   useEffect(load, [load]);
+
+  // Busca solo poco después de dejar de escribir; el botón y Enter buscan de inmediato.
+  const applySearch = useCallback((text: string) => {
+    const q = text.trim();
+    setFilters((f) => (f.q === q ? f : { ...f, q, page: 1 }));
+  }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => applySearch(search), SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [search, applySearch]);
+
+  const clearFilters = () => {
+    setSearch('');
+    setFilters(NO_FILTERS);
+  };
+  const filtered = filters.q !== '' || filters.role !== '' || filters.estado !== '';
+  const users = data?.users ?? null;
+  const total = data?.total ?? 0;
+  const pageSize = data?.page_size ?? 20;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const firstShown = total === 0 ? 0 : (filters.page - 1) * pageSize + 1;
+  const lastShown = Math.min(total, firstShown + (users?.length ?? 0) - 1);
 
   const openCreate = () => {
     setUsername('');
@@ -98,8 +167,7 @@ export default function Usuarios() {
   const openEdit = (u: UserView) => {
     setEditing(u);
     setEditName(u.full_name);
-    // Un usuario anterior con letras empieza con la cédula vacía para escribirla.
-    setEditCedula(validCedula(u.username) ? u.username : '');
+    setEditCedula(normalizeCedula(u.username));
     setEditFields({});
     setEditError(null);
   };
@@ -174,11 +242,87 @@ export default function Usuarios() {
 
       {error && <Message negative content={error} onDismiss={() => setError(null)} />}
 
-      <Segment className="tt-card" loading={!users}>
+      <Segment className="tt-card" loading={!data && !error}>
+        <form
+          className="tt-users-tools"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            applySearch(search);
+          }}
+        >
+          <Input
+            id="tt-usuarios-buscar"
+            className="tt-users-search"
+            icon={
+              search ? (
+                <Icon name="close" link aria-label="Borrar la búsqueda" onClick={() => setSearch('')} />
+              ) : (
+                <Icon name="search" />
+              )
+            }
+            loading={loading && !!data && !search}
+            placeholder="Buscar por nombre o cédula"
+            aria-label="Buscar usuarios por nombre o cédula"
+            autoComplete="off"
+            maxLength={80}
+            value={search}
+            onChange={(_, d) => setSearch(d.value)}
+          />
+          <Button primary type="submit" className="tt-users-search-btn" loading={loading && !!data}>
+            <Icon name="search" />
+            Buscar
+          </Button>
+          {roles.length > 1 && (
+            <Dropdown
+              id="tt-usuarios-filtro-rol"
+              selection
+              aria-label="Filtrar por rol"
+              className="tt-users-filter"
+              options={[{ key: ALL, value: ALL, text: 'Todos los roles' }, ...roles.map((r) => ({ key: r, value: r, text: ROLE_LABEL[r] }))]}
+              value={filters.role || ALL}
+              onChange={(_, d) => setFilters((f) => ({ ...f, role: d.value === ALL ? '' : (d.value as Role), page: 1 }))}
+            />
+          )}
+          <Dropdown
+            id="tt-usuarios-filtro-estado"
+            selection
+            aria-label="Filtrar por estado"
+            className="tt-users-filter"
+            options={ESTADO_OPTIONS}
+            value={filters.estado || ALL}
+            onChange={(_, d) => setFilters((f) => ({ ...f, estado: d.value === ALL ? '' : (d.value as EstadoFiltro), page: 1 }))}
+          />
+        </form>
+        {data && (
+          <p className="tt-users-count" role="status" aria-live="polite">
+            {total === 0
+              ? 'Sin resultados'
+              : `Mostrando ${firstShown} a ${lastShown} de ${total} ${total === 1 ? 'usuario' : 'usuarios'}`}
+            {filtered && total > 0 && (
+              <>
+                {' · '}
+                <button type="button" className="tt-link" onClick={clearFilters}>
+                  Quitar filtros
+                </button>
+              </>
+            )}
+          </p>
+        )}
+
         {users && users.length === 0 ? (
           <div className="tt-empty">
-            <Icon name="users" size="big" />
-            <p>Aún no hay usuarios a tu cargo.</p>
+            <Icon name={filtered ? 'search' : 'users'} size="big" />
+            {filtered ? (
+              <>
+                <p>Ningún usuario coincide con la búsqueda.</p>
+                <Button basic primary onClick={clearFilters}>
+                  Quitar filtros
+                </Button>
+              </>
+            ) : (
+              <p>Aún no hay usuarios a tu cargo.</p>
+            )}
           </div>
         ) : (
           <Table compact basic="very" unstackable className="tt-rtable">
@@ -197,10 +341,7 @@ export default function Usuarios() {
               {users?.map((u) => (
                 <Table.Row key={u.id} disabled={busyId === u.id}>
                   <Table.Cell className="tt-rt-title">{u.full_name}</Table.Cell>
-                  <Table.Cell data-label="Cédula">
-                    {u.username}
-                    {!validCedula(u.username) && <div className="tt-sub">Usuario anterior: falta su cédula</div>}
-                  </Table.Cell>
+                  <Table.Cell data-label="Cédula">{u.username}</Table.Cell>
                   <Table.Cell data-label="Rol">{ROLE_LABEL[u.role]}</Table.Cell>
                   <Table.Cell data-label="Tienda">{u.tienda ?? '—'}</Table.Cell>
                   <Table.Cell data-label="Estado" className="tt-rt-estado">
@@ -228,6 +369,23 @@ export default function Usuarios() {
               ))}
             </Table.Body>
           </Table>
+        )}
+        {totalPages > 1 && (
+          <div className="tt-users-pages">
+            <Pagination
+              className="tt-pagination"
+              aria-label="Páginas de usuarios"
+              activePage={filters.page}
+              totalPages={totalPages}
+              siblingRange={1}
+              boundaryRange={1}
+              firstItem={null}
+              lastItem={null}
+              prevItem={{ content: <Icon name="angle left" />, icon: true, 'aria-label': 'Página anterior' }}
+              nextItem={{ content: <Icon name="angle right" />, icon: true, 'aria-label': 'Página siguiente' }}
+              onPageChange={(_, d) => setFilters((f) => ({ ...f, page: Number(d.activePage) }))}
+            />
+          </div>
         )}
       </Segment>
 
@@ -351,11 +509,7 @@ export default function Usuarios() {
               onChange={(_, d) => setEditCedula(normalizeCedula(d.value))}
               error={(editCedula !== '' && !validCedula(editCedula) ? CEDULA_RULE : editFields.username) || undefined}
             />
-            <p className="tt-hint">
-              {editing && !validCedula(editing.username)
-                ? `Hoy ingresa con "${editing.username}". Al guardar pasará a ingresar con su cédula y la misma contraseña.`
-                : 'Si cambias la cédula, la persona ingresa con la nueva y la misma contraseña.'}
-            </p>
+            <p className="tt-hint">Si cambias la cédula, la persona ingresa con la nueva y la misma contraseña.</p>
             <Message error size="small" content={editError} />
           </Form>
         </Modal.Content>

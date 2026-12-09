@@ -102,17 +102,15 @@ func TestEmail(t *testing.T) {
 	}
 }
 
-func TestPasswordAndUsername(t *testing.T) {
-	if ValidatePassword("Clave2026", "juan") != "" {
+func TestPassword(t *testing.T) {
+	if ValidatePassword("Clave2026", "1023456789") != "" {
 		t.Error("contraseña válida rechazada")
 	}
-	for _, p := range []string{"corta1", "sololetras", "12345678", "juan.perez1"} {
-		if ValidatePassword(p, "juan.perez1") == "" {
+	// Corta, sin números, sin letras e igual a la cédula con la que se ingresa.
+	for _, p := range []string{"corta1", "sololetras", "12345678", "1023456789"} {
+		if ValidatePassword(p, "1023456789") == "" {
 			t.Errorf("contraseña %q debería rechazarse", p)
 		}
-	}
-	if NormalizeUsername("  Juan.Perez ") != "juan.perez" || !ValidUsername("juan.perez") || ValidUsername("j p") || ValidUsername("ab") {
-		t.Error("reglas de usuario incorrectas")
 	}
 }
 
@@ -140,10 +138,12 @@ func TestCedulaAsUsername(t *testing.T) {
 			t.Errorf("ValidCedula(%q) debería ser inválida", bad)
 		}
 	}
-	// Los usuarios anteriores con letras siguen teniendo un formato aceptado
-	// para poder ingresar y registrar su cédula.
-	if !ValidUsername("admin") || !ValidUsername("1023456789") {
-		t.Error("el formato general de usuario debe aceptar cédulas y usuarios anteriores")
+	// Ya no hay ingreso con usuarios de letras: lo que no sea una cédula no
+	// pasa la validación ni siquiera después de normalizarlo.
+	for _, in := range []string{"Admin", "sup.call", "juan perez", "1023456789x"} {
+		if ValidCedula(NormalizeUsername(in)) {
+			t.Errorf("%q no debería aceptarse como usuario de ingreso", in)
+		}
 	}
 }
 
