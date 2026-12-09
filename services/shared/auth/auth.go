@@ -43,8 +43,11 @@ var (
 	RolesResumenAgentes = []string{RoleAsesorCall, RoleSupervisorCall, RoleCoordinador, RoleAdministrador}
 	// Usan el Módulo Búsqueda (solo lectura).
 	RolesBusqueda = AllRoles
-	// Ven el Módulo Informes, administran catálogos y usuarios.
+	// Ven el Módulo Informes y administran usuarios.
 	RolesSupervision = []string{RoleAdministrador, RoleCoordinador, RoleSupervisorCall, RoleSupervisorTienda}
+	// Administran los catálogos. Un cambio aquí afecta el formulario y la
+	// tipificación de toda la operación, por eso los supervisores no entran.
+	RolesCatalogos = []string{RoleCoordinador, RoleAdministrador}
 )
 
 // creatable indica qué roles puede crear y administrar cada rol.

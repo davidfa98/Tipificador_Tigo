@@ -54,9 +54,9 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | `GET /api/catalogs` | Todos | Catálogos activos agrupados por tipo. |
 | `GET /api/form/rules` | Todos | Reglas de validación del formulario. |
 | `POST /api/form/validate` | Asesor Tienda, Administrador | Valida y normaliza el formulario sin guardarlo. |
-| `GET /api/catalogs/items?type=` | Supervisión | Valores de un tipo, incluidos los inactivos. |
-| `POST /api/catalogs/items` | Supervisión | `{catalog_type, label, parent_id?, validation_pattern?, estado_resultante?, sort_order?}`. |
-| `PATCH /api/catalogs/items/{id}` | Supervisión | `{label?, is_active?, sort_order?, parent_id?, validation_pattern?, estado_resultante?}`. |
+| `GET /api/catalogs/items?type=` | Coordinador, Administrador | Valores de un tipo, incluidos los inactivos. |
+| `POST /api/catalogs/items` | Coordinador, Administrador | `{catalog_type, label, parent_id?, validation_pattern?, estado_resultante?, sort_order?}`. |
+| `PATCH /api/catalogs/items/{id}` | Coordinador, Administrador | `{label?, is_active?, sort_order?, parent_id?, validation_pattern?, estado_resultante?}`. |
 
 Tipos de catálogo: `REGIONAL`, `TIENDA`, `OPERACION`, `PRODUCTO`, `TIPO_DOCUMENTO`, `RESULTADO_GESTION`, `MOTIVO_CANCELACION`.
 

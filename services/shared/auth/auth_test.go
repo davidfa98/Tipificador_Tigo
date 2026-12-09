@@ -41,7 +41,7 @@ func TestGestionIsExclusive(t *testing.T) {
 func TestAdministradorUsaTodosLosModulos(t *testing.T) {
 	grupos := map[string][]string{
 		"formulario": RolesFormulario, "gestión": RolesGestion, "resumen de agentes": RolesResumenAgentes,
-		"búsqueda": RolesBusqueda, "supervisión": RolesSupervision,
+		"búsqueda": RolesBusqueda, "supervisión": RolesSupervision, "catálogos": RolesCatalogos,
 	}
 	for nombre, roles := range grupos {
 		if !slices.Contains(roles, RoleAdministrador) {
@@ -50,6 +50,19 @@ func TestAdministradorUsaTodosLosModulos(t *testing.T) {
 	}
 	if !slices.Equal(RolesFormulario, []string{RoleAsesorTienda, RoleAdministrador}) {
 		t.Errorf("solo ASESOR_TIENDA y ADMINISTRADOR registran solicitudes, hay: %v", RolesFormulario)
+	}
+}
+
+func TestCatalogosSoloCoordinadorYAdministrador(t *testing.T) {
+	want := []string{RoleCoordinador, RoleAdministrador}
+	if !slices.Equal(RolesCatalogos, want) {
+		t.Fatalf("solo %v administran catálogos, hay: %v", want, RolesCatalogos)
+	}
+	// Los supervisores y los asesores nunca cambian un catálogo.
+	for _, r := range []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda} {
+		if slices.Contains(RolesCatalogos, r) {
+			t.Errorf("%s no puede administrar catálogos", r)
+		}
 	}
 }
 
