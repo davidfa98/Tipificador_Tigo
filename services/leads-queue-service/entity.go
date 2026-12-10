@@ -16,7 +16,7 @@ import (
 // mismas que aplican la búsqueda y los informes.
 //
 // El alcance se lee de la base en cada petición y no del token: así, cuando
-// el Coordinador pasa a un asesor de una entidad a otra, el cambio aplica de
+// el Líder pasa a un asesor de una entidad a otra, el cambio aplica de
 // inmediato, sin que el asesor vuelva a iniciar sesión.
 //
 // Una solicitud fuera del alcance se responde igual que una que no existe: así

@@ -371,7 +371,7 @@ func TestBusquedaEncuentraLoQueAunNoSeHaCifrado(t *testing.T) {
 func TestBusquedaEInformesPorRol(t *testing.T) {
 	f := newFixture(t, nil)
 	tigo, _ := f.operations()
-	informes := []string{auth.RoleAdministrador, auth.RoleCoordinador, auth.RoleSupervisorCall, auth.RoleSupervisorTienda}
+	informes := []string{auth.RoleAdministrador, auth.RoleLider, auth.RoleSupervisorCall, auth.RoleSupervisorTienda}
 	for _, role := range auth.AllRoles {
 		tok := f.token(f.user(role, callEntity(role, tigo)), role)
 		if code, _, _ := f.get(tok, "/api/search?q=1234567890"); code != http.StatusOK {
@@ -457,13 +457,13 @@ func (f *fixture) testEntities() (idA, idB int64, labelA, labelB string) {
 	return idA, idB, labelA, labelB
 }
 
-// Informes del Coordinador, que ve todas las entidades: filtro por entidad y
+// Informes del Líder, que ve todas las entidades: filtro por entidad y
 // conteo de la cola por entidad. La prueba usa dos entidades propias; las
 // variables se llaman tigo y coltel para leerla como el caso real.
 func TestInformesPorEntidad(t *testing.T) {
 	f := newFixture(t, nil)
 	tigo, coltel, labelTigo, labelColtel := f.testEntities()
-	sup := f.token(f.user(auth.RoleCoordinador, nil), auth.RoleCoordinador)
+	sup := f.token(f.user(auth.RoleLider, nil), auth.RoleLider)
 
 	type queue struct {
 		entidad                                     string
@@ -518,7 +518,7 @@ func TestInformesPorEntidad(t *testing.T) {
 	if all["asesores_mixto"].(float64) < 1 || all["mixto_enabled"] != false {
 		t.Fatalf("debía contarse al menos el asesor sin entidad de la prueba: %v", all["asesores_mixto"])
 	}
-	// Sin filtro el informe cuenta todas las entidades, y el Coordinador puede
+	// Sin filtro el informe cuenta todas las entidades, y el Líder puede
 	// cambiar el filtro.
 	if general(all, "pendientes") < 4 || general(all, "creadas_en_rango") < 6 || all["entidad_id"] != nil || all["entidad"] != nil ||
 		all["entidad_fija"] != false || all["regional_scope_id"] != nil || all["tienda_scope_id"] != nil {

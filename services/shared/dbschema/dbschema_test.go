@@ -22,8 +22,8 @@ func TestSchemaFileHasTheSameBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := string(raw)
-	for _, st := range []Step{HistorialActions, DropHabeas, OneOpenPerClient, CedulaUsernames,
-		RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes} {
+	for _, st := range []Step{RoleLider, HistorialActions, DropHabeas, OneOpenPerClient, CedulaUsernames,
+		RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes, TwoStepVerification} {
 		if !strings.Contains(schema, st.SQL+";") {
 			t.Errorf("database/schema.sql no tiene el bloque de %q tal como está en dbschema.go", st.Name)
 		}
@@ -326,17 +326,17 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 			}
 		}
 	}
-	// Regla inicial: los dos supervisores y el Coordinador administran
+	// Regla inicial: los dos supervisores y el Líder administran
 	// usuarios; los asesores no.
 	if !seeded[auth.RoleSupervisorTienda][auth.ModuleUsuarios] || !seeded[auth.RoleSupervisorCall][auth.ModuleUsuarios] ||
-		!seeded[auth.RoleCoordinador][auth.ModuleUsuarios] ||
+		!seeded[auth.RoleLider][auth.ModuleUsuarios] ||
 		seeded[auth.RoleAsesorCall][auth.ModuleUsuarios] || seeded[auth.RoleAsesorTienda][auth.ModuleUsuarios] {
-		t.Error("solo los supervisores, el Coordinador y el Administrador debían quedar con Usuarios")
+		t.Error("solo los supervisores, el Líder y el Administrador debían quedar con Usuarios")
 	}
 	// La base no admite restringir al Administrador ni módulos inventados.
 	for _, bad := range []string{
 		`INSERT INTO role_permissions (role, module, allowed) VALUES ('ADMINISTRADOR', 'USUARIOS', FALSE)`,
-		`INSERT INTO role_permissions (role, module, allowed) VALUES ('COORDINADOR', 'NOMINA', TRUE)`,
+		`INSERT INTO role_permissions (role, module, allowed) VALUES ('LIDER', 'NOMINA', TRUE)`,
 	} {
 		if _, err := pool.Exec(ctx, bad); err == nil {
 			t.Errorf("la base debía rechazar: %s", bad)
@@ -356,11 +356,11 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 	}
 	// El historial exige quién hizo el cambio.
 	if _, err := pool.Exec(ctx, `INSERT INTO permission_audit (role, module, allowed_before, allowed_after)
-		VALUES ('COORDINADOR', 'INFORMES', TRUE, FALSE)`); err == nil {
+		VALUES ('LIDER', 'INFORMES', TRUE, FALSE)`); err == nil {
 		t.Error("el historial debía exigir el usuario que hizo el cambio")
 	}
 	mustExec(t, ctx, pool, `INSERT INTO permission_audit (changed_by_user_id, role, module, allowed_before, allowed_after)
-		VALUES (1, 'COORDINADOR', 'INFORMES', TRUE, FALSE)`)
+		VALUES (1, 'LIDER', 'INFORMES', TRUE, FALSE)`)
 
 	// 2. Entidad por usuario: a los que ya existían no se les asigna ninguna
 	// (los reasigna una persona, con database/usuarios_en_mixto.sql) y la
@@ -499,5 +499,188 @@ func TestSupervisorTiendaRespetaLaDecisionDelAdministrador(t *testing.T) {
 	}
 	if supervisorTiendaUsuarios(t, ctx, pool) {
 		t.Fatal("la casilla la había decidido el Administrador: no debía cambiar")
+	}
+}
+
+// coordinadorRelease deja la base como la dejó la versión anterior al cambio
+// de nombre: el rol se llamaba COORDINADOR en los usuarios, en la matriz de
+// permisos (con una casilla que el Administrador había cambiado) y en el
+// historial de permisos.
+var coordinadorRelease = []string{
+	`CREATE TABLE users (
+		id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		username text NOT NULL,
+		role text NOT NULL,
+		password_hash text NOT NULL DEFAULT 'hash',
+		CONSTRAINT users_role_chk CHECK (role IN (
+			'ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+			'ASESOR_CALL', 'ASESOR_TIENDA')))`,
+	`CREATE TABLE role_permissions (
+		role text NOT NULL,
+		module text NOT NULL,
+		allowed boolean NOT NULL,
+		updated_by_user_id bigint REFERENCES users (id),
+		updated_at timestamptz NOT NULL DEFAULT now(),
+		CONSTRAINT role_permissions_pkey PRIMARY KEY (role, module),
+		CONSTRAINT role_permissions_role_chk CHECK (role IN (
+			'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA')))`,
+	`CREATE TABLE permission_audit (
+		id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		changed_by_user_id bigint NOT NULL REFERENCES users (id),
+		role text NOT NULL,
+		module text NOT NULL,
+		allowed_before boolean NOT NULL,
+		allowed_after boolean NOT NULL,
+		created_at timestamptz NOT NULL DEFAULT now())`,
+	`INSERT INTO users (username, role, password_hash) VALUES
+		('1000000001', 'ADMINISTRADOR', 'h-admin'), ('1000000002', 'COORDINADOR', 'h-coord-1'),
+		('1000000003', 'COORDINADOR', 'h-coord-2'), ('1000000004', 'SUPERVISOR_CALL', 'h-sup')`,
+	`INSERT INTO role_permissions (role, module, allowed, updated_by_user_id) VALUES
+		('COORDINADOR', 'BUSQUEDA', TRUE, NULL), ('COORDINADOR', 'INFORMES', TRUE, NULL),
+		('COORDINADOR', 'USUARIOS', TRUE, NULL), ('COORDINADOR', 'CATALOGOS', FALSE, 1),
+		('COORDINADOR', 'FORMULARIO', FALSE, NULL), ('COORDINADOR', 'GESTION', FALSE, NULL),
+		('SUPERVISOR_CALL', 'INFORMES', TRUE, NULL)`,
+	`INSERT INTO permission_audit (changed_by_user_id, role, module, allowed_before, allowed_after)
+		VALUES (1, 'COORDINADOR', 'CATALOGOS', TRUE, FALSE)`,
+}
+
+// El cambio de nombre conserva a los mismos usuarios, con todo lo demás
+// igual, y los permisos que tenían (también los que cambió el Administrador).
+// Después la base ya no admite COORDINADOR, y volver a aplicar los bloques no
+// cambia nada.
+func TestRolCoordinadorPasaALider(t *testing.T) {
+	pool, ctx := testPool(t)
+	for _, sql := range coordinadorRelease {
+		mustExec(t, ctx, pool, sql)
+	}
+	type userRow struct {
+		ID         int64
+		Username   string
+		Role, Hash string
+	}
+	readUsers := func() []userRow {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT id, username, role, password_hash FROM users ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[userRow])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := readUsers()
+
+	if pending := Apply(ctx, pool, []Step{RoleLider, RolePermissions}, 0); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	after := readUsers()
+	if len(after) != len(before) {
+		t.Fatalf("cambió la cantidad de usuarios: %d -> %d", len(before), len(after))
+	}
+	for i, u := range before {
+		want := u
+		if u.Role == "COORDINADOR" {
+			want.Role = auth.RoleLider
+		}
+		if after[i] != want {
+			t.Errorf("usuario %d: %+v, se esperaba %+v", u.ID, after[i], want)
+		}
+	}
+	// Los permisos conservan su valor, incluida la casilla que había cambiado
+	// el Administrador, y quedan a nombre de LIDER; nada queda con el nombre
+	// anterior.
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM role_permissions WHERE role = 'COORDINADOR'`); n != 0 {
+		t.Fatalf("quedaron %d permisos con COORDINADOR", n)
+	}
+	if !query[bool](t, ctx, pool, `SELECT NOT allowed AND updated_by_user_id = 1 FROM role_permissions
+		WHERE role = 'LIDER' AND module = 'CATALOGOS'`) {
+		t.Error("la casilla que había cambiado el Administrador debía conservarse")
+	}
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM role_permissions WHERE role = 'LIDER' AND allowed`); n != 3 {
+		t.Errorf("el Líder debía conservar sus 3 módulos (Búsqueda, Informes y Usuarios): %d", n)
+	}
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM permission_audit WHERE role = 'LIDER'`); n != 1 {
+		t.Errorf("el historial de permisos debía quedar a nombre del Líder: %d", n)
+	}
+	// La base ya no admite el nombre anterior.
+	for _, bad := range []string{
+		`UPDATE users SET role = 'COORDINADOR' WHERE username = '1000000002'`,
+		`INSERT INTO role_permissions (role, module, allowed) VALUES ('COORDINADOR', 'NOMINA', TRUE)`,
+	} {
+		if _, err := pool.Exec(ctx, bad); err == nil {
+			t.Errorf("la base debía rechazar: %s", bad)
+		}
+	}
+	mustExec(t, ctx, pool, `INSERT INTO users (username, role) VALUES ('1000000005', 'LIDER')`)
+
+	// Volver a aplicar no cambia nada (como al reiniciar un servicio o volver
+	// a ejecutar database/schema.sql).
+	snapshot := readUsers()
+	mustExec(t, ctx, pool, RoleLider.SQL)
+	if pending := Apply(ctx, pool, []Step{RoleLider, RolePermissions}, time.Hour); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	again := readUsers()
+	if len(again) != len(snapshot) {
+		t.Fatal("volver a aplicar no debía cambiar los usuarios")
+	}
+	for i := range snapshot {
+		if again[i] != snapshot[i] {
+			t.Errorf("volver a aplicar cambió al usuario %+v", again[i])
+		}
+	}
+	if !query[bool](t, ctx, pool, `SELECT NOT allowed FROM role_permissions WHERE role = 'LIDER' AND module = 'CATALOGOS'`) {
+		t.Error("volver a aplicar no debía pisar los permisos")
+	}
+}
+
+// La verificación en dos pasos nace obligatoria para el Administrador y el
+// Líder y apagada para los demás. La base no deja apagar la del
+// Administrador ni guardar un secreto sin cifrar.
+func TestVerificacionEnDosPasosEsquema(t *testing.T) {
+	pool, ctx := testPool(t)
+	for _, sql := range previousRelease {
+		mustExec(t, ctx, pool, sql)
+	}
+	steps := append(Common(), TwoStepVerification)
+	if pending := Apply(ctx, pool, steps, 0); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	rows, err := pool.Query(ctx, `SELECT role, required FROM mfa_role_settings`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for rows.Next() {
+		var role string
+		var required bool
+		if err := rows.Scan(&role, &required); err != nil {
+			t.Fatal(err)
+		}
+		got[role] = required
+	}
+	rows.Close()
+	for _, role := range auth.AllRoles {
+		want := role == auth.RoleAdministrador || role == auth.RoleLider
+		if v, ok := got[role]; !ok || v != want {
+			t.Errorf("%s: exigida=%v (existe=%v), se esperaba %v", role, v, ok, want)
+		}
+	}
+	for _, bad := range []string{
+		`UPDATE mfa_role_settings SET required = FALSE WHERE role = 'ADMINISTRADOR'`,
+		`UPDATE users SET mfa_secret = 'JBSWY3DPEHPK3PXP' WHERE username = '1000000001'`,
+		`INSERT INTO mfa_audit (actor_user_id, accion) VALUES (1, 'BORRADO')`,
+	} {
+		if _, err := pool.Exec(ctx, bad); err == nil {
+			t.Errorf("la base debía rechazar: %s", bad)
+		}
+	}
+	// Volver a aplicar no pisa lo configurado.
+	mustExec(t, ctx, pool, `UPDATE mfa_role_settings SET required = TRUE WHERE role = 'ASESOR_CALL'`)
+	mustExec(t, ctx, pool, TwoStepVerification.SQL)
+	if !query[bool](t, ctx, pool, `SELECT required FROM mfa_role_settings WHERE role = 'ASESOR_CALL'`) {
+		t.Error("volver a aplicar no debía cambiar la configuración por rol")
 	}
 }

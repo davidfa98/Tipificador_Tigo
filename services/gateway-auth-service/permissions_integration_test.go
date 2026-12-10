@@ -118,7 +118,7 @@ func TestRolesYPermisosSoloAdministrador(t *testing.T) {
 	h := serve(a)
 	toks, _ := f.tokens(anyStore(t, a, ctx))
 
-	change := map[string]any{"matrix": map[string]any{auth.RoleCoordinador: map[string]bool{auth.ModuleFormulario: true}}}
+	change := map[string]any{"matrix": map[string]any{auth.RoleLider: map[string]bool{auth.ModuleFormulario: true}}}
 	for _, role := range auth.AllRoles {
 		want := http.StatusForbidden
 		if role == auth.RoleAdministrador {
@@ -162,10 +162,10 @@ func TestMatrizInicialYCasillasFijas(t *testing.T) {
 			}
 		}
 	}
-	// Regla inicial: administran usuarios el Administrador, el Coordinador y
+	// Regla inicial: administran usuarios el Administrador, el Líder y
 	// los dos supervisores (cada uno dentro de su alcance). Los asesores no.
 	for role, allowed := range map[string]bool{
-		auth.RoleAdministrador: true, auth.RoleCoordinador: true, auth.RoleSupervisorCall: true,
+		auth.RoleAdministrador: true, auth.RoleLider: true, auth.RoleSupervisorCall: true,
 		auth.RoleSupervisorTienda: true, auth.RoleAsesorCall: false, auth.RoleAsesorTienda: false,
 	} {
 		if got[role][auth.ModuleUsuarios] != allowed {
@@ -188,8 +188,8 @@ func TestMatrizInicialYCasillasFijas(t *testing.T) {
 			t.Errorf("Gestión debía estar fija y apagada para %s: %v", role, c)
 		}
 	}
-	if _, ok := cell(auth.RoleCoordinador, auth.ModuleInformes); ok {
-		t.Error("Informes del Coordinador debía ser configurable")
+	if _, ok := cell(auth.RoleLider, auth.ModuleInformes); ok {
+		t.Error("Informes del Líder debía ser configurable")
 	}
 }
 
@@ -288,16 +288,16 @@ func TestCambiarPermisosAplicaYQuedaEnElHistorial(t *testing.T) {
 	}
 
 	// Varios cambios a la vez: un registro por casilla que cambia (Informes del
-	// Coordinador ya estaba activo y no cuenta). Al quitarles Usuarios, el
-	// Coordinador y el Supervisor Tienda pierden el acceso de inmediato.
+	// Líder ya estaba activo y no cuenta). Al quitarles Usuarios, el
+	// Líder y el Supervisor Tienda pierden el acceso de inmediato.
 	code, out = request(t, h, admin, http.MethodPut, "/api/permissions", map[string]any{"matrix": map[string]any{
 		auth.RoleSupervisorTienda: map[string]bool{auth.ModuleUsuarios: false},
-		auth.RoleCoordinador:      map[string]bool{auth.ModuleUsuarios: false, auth.ModuleInformes: true},
+		auth.RoleLider:            map[string]bool{auth.ModuleUsuarios: false, auth.ModuleInformes: true},
 	}})
 	if code != http.StatusOK || out["changes"] != float64(2) || countAudit() != 3 {
 		t.Fatalf("dos cambios a la vez: %d %v (historial=%d)", code, out, countAudit())
 	}
-	for _, tok := range []string{supTienda, toks[auth.RoleCoordinador]} {
+	for _, tok := range []string{supTienda, toks[auth.RoleLider]} {
 		if code, _ := request(t, h, tok, http.MethodGet, "/api/users", nil); code != http.StatusForbidden {
 			t.Fatalf("al quitar el permiso debía rechazarse de inmediato: %d", code)
 		}
@@ -343,7 +343,7 @@ func TestCasillasFijasNoSeCambian(t *testing.T) {
 	if code, errCode := put("DUEÑO", auth.ModuleUsuarios, true); code != http.StatusBadRequest || errCode != "invalid_matrix" {
 		t.Errorf("rol inventado: %d %s", code, errCode)
 	}
-	if code, errCode := put(auth.RoleCoordinador, "NOMINA", true); code != http.StatusBadRequest || errCode != "invalid_matrix" {
+	if code, errCode := put(auth.RoleLider, "NOMINA", true); code != http.StatusBadRequest || errCode != "invalid_matrix" {
 		t.Errorf("módulo inventado: %d %s", code, errCode)
 	}
 	if code, out := request(t, h, admin, http.MethodPut, "/api/permissions", map[string]any{"matrix": map[string]any{}}); code != http.StatusBadRequest {
@@ -389,7 +389,7 @@ func TestCasillasFijasNoSeCambian(t *testing.T) {
 }
 
 // Quién crea usuarios con la matriz inicial y a quién: el Administrador, el
-// Coordinador y los dos supervisores, cada uno dentro de su jerarquía. Un
+// Líder y los dos supervisores, cada uno dentro de su jerarquía. Un
 // supervisor solo crea asesores de su mismo tipo.
 func TestCrearUsuariosPorRol(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
@@ -401,7 +401,7 @@ func TestCrearUsuariosPorRol(t *testing.T) {
 	// del formulario (422) y quien no, 403, sin crear nada.
 	puede := map[string][]string{
 		auth.RoleAdministrador:    auth.AllRoles,
-		auth.RoleCoordinador:      {auth.RoleSupervisorCall, auth.RoleSupervisorTienda, auth.RoleAsesorCall, auth.RoleAsesorTienda},
+		auth.RoleLider:            {auth.RoleSupervisorCall, auth.RoleSupervisorTienda, auth.RoleAsesorCall, auth.RoleAsesorTienda},
 		auth.RoleSupervisorCall:   {auth.RoleAsesorCall},
 		auth.RoleSupervisorTienda: {auth.RoleAsesorTienda},
 		auth.RoleAsesorCall:       nil,

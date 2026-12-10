@@ -1674,6 +1674,125 @@ code {
   margin-top: 18px;
 }
 
+/* ---------- Verificación en dos pasos ---------- */
+.ui.form .field > .ui.input > input.tt-mfa-input {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.tt-mfa-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 6px;
+  font-size: 0.92rem;
+}
+.tt-mfa-steps {
+  margin: 0 0 16px;
+  padding-left: 1.3em;
+}
+.tt-mfa-steps > li {
+  margin-bottom: 10px;
+  line-height: 1.45;
+}
+.tt-mfa-steps > li::marker {
+  color: var(--tt-blue);
+  font-weight: 800;
+}
+/* El QR siempre sobre blanco y con margen, para que el celular lo lea. */
+.tt-mfa-qr {
+  display: flex;
+  justify-content: center;
+  margin: 12px 0 8px;
+}
+.tt-mfa-qr > img {
+  background: var(--tt-white);
+  padding: 8px;
+  border: 1px solid var(--tt-border);
+  border-radius: 12px;
+  width: 228px;
+  height: 228px;
+  image-rendering: pixelated;
+}
+.tt-mfa-manual {
+  margin-top: 6px;
+  font-size: 0.92rem;
+}
+.tt-mfa-manual > summary {
+  cursor: pointer;
+  color: var(--tt-blue);
+  font-weight: 700;
+}
+.tt-mfa-manual > p {
+  margin: 8px 0;
+  color: var(--tt-muted);
+}
+.tt-mfa-secret {
+  display: block;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  word-break: break-all;
+  background: var(--tt-surface);
+  user-select: all;
+}
+.tt-mfa-codes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 14px;
+  list-style: none;
+  background: var(--tt-surface);
+  border: 1px solid var(--tt-border);
+  border-radius: 12px;
+}
+.tt-mfa-codes code {
+  display: block;
+  text-align: center;
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--tt-white);
+  padding: 6px 4px;
+}
+.tt-mfa-codes-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.ui.checkbox.tt-mfa-saved {
+  display: block;
+  margin-bottom: 14px;
+}
+.tt-mfa-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+}
+.tt-mfa-toggle .ui.toggle.checkbox input:checked ~ label::before,
+.tt-mfa-toggle .ui.toggle.checkbox input:checked:focus ~ label::before {
+  background-color: var(--tt-blue) !important;
+}
+.tt-mfa-on {
+  font-weight: 700;
+  color: var(--tt-blue);
+}
+.tt-mfa-off {
+  color: var(--tt-muted);
+}
+@media (max-width: 860px) {
+  .tt-segmented {
+    flex-wrap: wrap;
+  }
+}
+
 /* ---------- Campos bloqueados legibles (por ejemplo, la tienda asignada) ---------- */
 .ui.form .disabled.field,
 .ui.form .disabled.field > label,

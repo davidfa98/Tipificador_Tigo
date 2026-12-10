@@ -144,7 +144,7 @@ func TestSupervisorCallSoloAdministraSuEntidad(t *testing.T) {
 	api := newUsersAPI(t, a, f)
 	tigo, coltel := operations(t, a, ctx)
 	tienda := anyStore(t, a, ctx)
-	_, coordinador := f.addCall("Coordinador "+f.tag, auth.RoleCoordinador, nil)
+	_, lider := f.addCall("Lider "+f.tag, auth.RoleLider, nil)
 
 	entidades := map[string]int64{"Tigo": tigo, "Coltel": coltel}
 	supervisores := map[string]string{}
@@ -183,7 +183,7 @@ func TestSupervisorCallSoloAdministraSuEntidad(t *testing.T) {
 			}
 			// Crear otro rol: 403, con cualquier entidad.
 			for _, role := range []string{auth.RoleAsesorTienda, auth.RoleSupervisorCall, auth.RoleSupervisorTienda,
-				auth.RoleCoordinador, auth.RoleAdministrador} {
+				auth.RoleLider, auth.RoleAdministrador} {
 				code, out := api.create(sup, role, map[string]any{"entidad_id": mia, "tienda_id": *tienda})
 				if code != http.StatusForbidden || errorCode(out) != "forbidden_role" {
 					t.Errorf("crear un %s debía responder 403 forbidden_role: %d %v", role, code, out)
@@ -276,10 +276,10 @@ func TestSupervisorCallSoloAdministraSuEntidad(t *testing.T) {
 		})
 	}
 
-	// El Coordinador sí pasa a un asesor de una entidad a otra, y el cambio
+	// El Líder sí pasa a un asesor de una entidad a otra, y el cambio
 	// mueve de inmediato quién lo administra.
-	if code, user := api.patch(coordinador, asesores["Tigo"], map[string]any{"entidad_id": coltel}); code != http.StatusOK || user["entidad"] != "Coltel" {
-		t.Fatalf("el Coordinador debía poder pasar al asesor a Coltel: %d %v", code, user)
+	if code, user := api.patch(lider, asesores["Tigo"], map[string]any{"entidad_id": coltel}); code != http.StatusOK || user["entidad"] != "Coltel" {
+		t.Fatalf("el Líder debía poder pasar al asesor a Coltel: %d %v", code, user)
 	}
 	if code, _ := api.patch(supervisores["Tigo"], asesores["Tigo"], map[string]any{"is_active": false}); code != http.StatusForbidden {
 		t.Fatalf("el Supervisor de Tigo ya no debía administrar al asesor que pasó a Coltel: %d", code)
@@ -304,7 +304,7 @@ func TestSupervisorTiendaSoloAdministraSuRegional(t *testing.T) {
 	asesorNorte, _ := f.addStore("Asesor "+f.tag+" Previo Norte", auth.RoleAsesorTienda, tiendasNorte[1])
 	asesorSur, _ := f.addStore("Asesor "+f.tag+" Previo Sur", auth.RoleAsesorTienda, tiendasSur[0])
 	deCall, _ := f.addCall("Asesor "+f.tag+" De Call", auth.RoleAsesorCall, &tigo)
-	_, coordinador := f.addCall("Coordinador "+f.tag, auth.RoleCoordinador, nil)
+	_, lider := f.addCall("Lider "+f.tag, auth.RoleLider, nil)
 
 	// Crear en su regional: en su tienda o en otra tienda de la misma regional.
 	id, user := api.mustCreate(supNorte, auth.RoleAsesorTienda, map[string]any{"tienda_id": tiendasNorte[0]})
@@ -340,7 +340,7 @@ func TestSupervisorTiendaSoloAdministraSuRegional(t *testing.T) {
 	}
 	// Crear otro rol: 403.
 	for _, role := range []string{auth.RoleAsesorCall, auth.RoleSupervisorTienda, auth.RoleSupervisorCall,
-		auth.RoleCoordinador, auth.RoleAdministrador} {
+		auth.RoleLider, auth.RoleAdministrador} {
 		code, out := api.create(supNorte, role, map[string]any{"tienda_id": tiendasNorte[0], "entidad_id": tigo})
 		if code != http.StatusForbidden || errorCode(out) != "forbidden_role" {
 			t.Errorf("crear un %s debía responder 403 forbidden_role: %d %v", role, code, out)
@@ -416,9 +416,9 @@ func TestSupervisorTiendaSoloAdministraSuRegional(t *testing.T) {
 		t.Fatalf("el asesor de la otra regional debía seguir en su tienda: %v", got)
 	}
 
-	// El Coordinador sí lo pasa de regional, y cambia quién lo administra.
-	if code, user := api.patch(coordinador, asesorSur, map[string]any{"tienda_id": tiendasNorte[0], "regional_id": norte}); code != http.StatusOK || user["regional_id"] != float64(norte) {
-		t.Fatalf("el Coordinador debía poder pasar al asesor de regional: %d %v", code, user)
+	// El Líder sí lo pasa de regional, y cambia quién lo administra.
+	if code, user := api.patch(lider, asesorSur, map[string]any{"tienda_id": tiendasNorte[0], "regional_id": norte}); code != http.StatusOK || user["regional_id"] != float64(norte) {
+		t.Fatalf("el Líder debía poder pasar al asesor de regional: %d %v", code, user)
 	}
 	if code, _ := api.patch(supSur, asesorSur, map[string]any{"is_active": false}); code != http.StatusForbidden {
 		t.Fatalf("el Supervisor del Sur ya no debía administrar al asesor que pasó al Norte: %d", code)
@@ -428,38 +428,38 @@ func TestSupervisorTiendaSoloAdministraSuRegional(t *testing.T) {
 	}
 }
 
-// El Coordinador crea supervisores eligiendo su entidad (Supervisor Call) o
+// El Líder crea supervisores eligiendo su entidad (Supervisor Call) o
 // su regional y tienda (Supervisor Tienda). Mixto no aparece ni se puede
 // asignar mientras esté desactivado.
-func TestCoordinadorEligeEntidadYRegional(t *testing.T) {
+func TestLiderEligeEntidadYRegional(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
 	api := newUsersAPI(t, a, f)
 	tigo, coltel := operations(t, a, ctx)
 	norte, tiendasNorte := f.regional("Norte", 2)
 	sur, tiendasSur := f.regional("Sur", 1)
-	_, coordinador := f.addCall("Coordinador "+f.tag, auth.RoleCoordinador, nil)
+	_, lider := f.addCall("Lider "+f.tag, auth.RoleLider, nil)
 	_, admin := f.addCall("Administrador "+f.tag, auth.RoleAdministrador, nil)
 
 	// Supervisor Call: con la entidad que elija.
-	supTigo, user := api.mustCreate(coordinador, auth.RoleSupervisorCall, map[string]any{"entidad_id": tigo})
+	supTigo, user := api.mustCreate(lider, auth.RoleSupervisorCall, map[string]any{"entidad_id": tigo})
 	if user["entidad"] != "Tigo" || user["tienda_id"] != nil {
 		t.Fatalf("Supervisor Call de Tigo: %v", user)
 	}
-	if _, user := api.mustCreate(coordinador, auth.RoleSupervisorCall, map[string]any{"entidad_id": coltel}); user["entidad"] != "Coltel" {
+	if _, user := api.mustCreate(lider, auth.RoleSupervisorCall, map[string]any{"entidad_id": coltel}); user["entidad"] != "Coltel" {
 		t.Fatalf("Supervisor Call de Coltel: %v", user)
 	}
-	asesor, _ := api.mustCreate(coordinador, auth.RoleAsesorCall, map[string]any{"entidad_id": coltel})
+	asesor, _ := api.mustCreate(lider, auth.RoleAsesorCall, map[string]any{"entidad_id": coltel})
 
 	// Mixto desactivado: un usuario de Call Center no se crea sin entidad ni se
 	// deja sin ella.
 	for _, role := range []string{auth.RoleSupervisorCall, auth.RoleAsesorCall} {
-		for _, tok := range []string{coordinador, admin} {
+		for _, tok := range []string{lider, admin} {
 			if code, out := api.create(tok, role, nil); code != http.StatusUnprocessableEntity || fieldError(out, "entidad_id") == "" {
 				t.Errorf("crear un %s sin entidad debía pedirla: %d %v", role, code, out)
 			}
 		}
 	}
-	if code, out := api.patch(coordinador, asesor, map[string]any{"entidad_id": nil}); code != http.StatusUnprocessableEntity || fieldError(out, "entidad_id") == "" {
+	if code, out := api.patch(lider, asesor, map[string]any{"entidad_id": nil}); code != http.StatusUnprocessableEntity || fieldError(out, "entidad_id") == "" {
 		t.Fatalf("pasar a Mixto debía rechazarse con Mixto desactivado: %d %v", code, out)
 	}
 	if got := entidadOf(t, a, ctx, asesor); !isID(got, coltel) {
@@ -467,31 +467,31 @@ func TestCoordinadorEligeEntidadYRegional(t *testing.T) {
 	}
 	// La entidad debe ser una operación del catálogo activo.
 	for _, bad := range []int64{tiendasNorte[0], 1 << 60} {
-		if code, out := api.create(coordinador, auth.RoleAsesorCall, map[string]any{"entidad_id": bad}); code != http.StatusUnprocessableEntity || fieldError(out, "entidad_id") == "" {
+		if code, out := api.create(lider, auth.RoleAsesorCall, map[string]any{"entidad_id": bad}); code != http.StatusUnprocessableEntity || fieldError(out, "entidad_id") == "" {
 			t.Errorf("la entidad %d debía rechazarse: %d %v", bad, code, out)
 		}
-		if code, out := api.patch(coordinador, asesor, map[string]any{"entidad_id": bad}); code != http.StatusUnprocessableEntity {
+		if code, out := api.patch(lider, asesor, map[string]any{"entidad_id": bad}); code != http.StatusUnprocessableEntity {
 			t.Errorf("editar con la entidad %d debía rechazarse: %d %v", bad, code, out)
 		}
 	}
 	// Cambiarla sí, y editar otro dato sin enviarla no la toca.
-	if code, user := api.patch(coordinador, asesor, map[string]any{"entidad_id": tigo}); code != http.StatusOK || user["entidad"] != "Tigo" {
+	if code, user := api.patch(lider, asesor, map[string]any{"entidad_id": tigo}); code != http.StatusOK || user["entidad"] != "Tigo" {
 		t.Fatalf("pasar al asesor a Tigo: %d %v", code, user)
 	}
-	if code, user := api.patch(coordinador, asesor, map[string]any{"full_name": "Agente " + f.tag + " Dos"}); code != http.StatusOK || user["entidad"] != "Tigo" {
+	if code, user := api.patch(lider, asesor, map[string]any{"full_name": "Agente " + f.tag + " Dos"}); code != http.StatusOK || user["entidad"] != "Tigo" {
 		t.Fatalf("editar el nombre no debía cambiar la entidad: %d %v", code, user)
 	}
-	if code, user := api.patch(coordinador, supTigo, map[string]any{"entidad_id": coltel}); code != http.StatusOK || user["entidad"] != "Coltel" {
+	if code, user := api.patch(lider, supTigo, map[string]any{"entidad_id": coltel}); code != http.StatusOK || user["entidad"] != "Coltel" {
 		t.Fatalf("pasar al Supervisor Call a Coltel: %d %v", code, user)
 	}
 
 	// Supervisor Tienda: con la tienda que elija, que fija la regional.
-	supNorte, user := api.mustCreate(coordinador, auth.RoleSupervisorTienda, map[string]any{"regional_id": norte, "tienda_id": tiendasNorte[1]})
+	supNorte, user := api.mustCreate(lider, auth.RoleSupervisorTienda, map[string]any{"regional_id": norte, "tienda_id": tiendasNorte[1]})
 	if user["regional_id"] != float64(norte) || user["tienda_id"] != float64(tiendasNorte[1]) || user["entidad_id"] != nil {
 		t.Fatalf("Supervisor Tienda del Norte: %v", user)
 	}
 	// Con solo la regional, si tiene una única tienda, queda en esa.
-	if _, user := api.mustCreate(coordinador, auth.RoleSupervisorTienda, map[string]any{"regional_id": sur}); user["tienda_id"] != float64(tiendasSur[0]) {
+	if _, user := api.mustCreate(lider, auth.RoleSupervisorTienda, map[string]any{"regional_id": sur}); user["tienda_id"] != float64(tiendasSur[0]) {
 		t.Fatalf("Supervisor Tienda del Sur, solo con la regional: %v", user)
 	}
 	for name, body := range map[string]map[string]any{
@@ -501,50 +501,50 @@ func TestCoordinadorEligeEntidadYRegional(t *testing.T) {
 		"una tienda que no existe":            {"tienda_id": int64(1) << 60},
 		"una operación en vez de la tienda":   {"tienda_id": tigo},
 	} {
-		if code, out := api.create(coordinador, auth.RoleSupervisorTienda, body); code != http.StatusUnprocessableEntity || fieldError(out, "tienda_id") == "" {
+		if code, out := api.create(lider, auth.RoleSupervisorTienda, body); code != http.StatusUnprocessableEntity || fieldError(out, "tienda_id") == "" {
 			t.Errorf("Supervisor Tienda con %s debía rechazarse en el campo tienda: %d %v", name, code, out)
 		}
 	}
-	if code, user := api.patch(coordinador, supNorte, map[string]any{"regional_id": sur, "tienda_id": tiendasSur[0]}); code != http.StatusOK || user["regional_id"] != float64(sur) {
+	if code, user := api.patch(lider, supNorte, map[string]any{"regional_id": sur, "tienda_id": tiendasSur[0]}); code != http.StatusOK || user["regional_id"] != float64(sur) {
 		t.Fatalf("pasar al Supervisor Tienda a otra regional: %d %v", code, user)
 	}
 	// La entidad solo aplica a Call Center.
 	for _, role := range []string{auth.RoleSupervisorTienda, auth.RoleAsesorTienda} {
-		if code, out := api.create(coordinador, role, map[string]any{"tienda_id": tiendasNorte[0], "entidad_id": tigo}); code != http.StatusUnprocessableEntity || fieldError(out, "entidad_id") == "" {
+		if code, out := api.create(lider, role, map[string]any{"tienda_id": tiendasNorte[0], "entidad_id": tigo}); code != http.StatusUnprocessableEntity || fieldError(out, "entidad_id") == "" {
 			t.Errorf("un %s no lleva entidad: %d %v", role, code, out)
 		}
 	}
-	if _, user := api.mustCreate(coordinador, auth.RoleAsesorTienda, map[string]any{"tienda_id": tiendasNorte[0]}); user["entidad_id"] != nil {
+	if _, user := api.mustCreate(lider, auth.RoleAsesorTienda, map[string]any{"tienda_id": tiendasNorte[0]}); user["entidad_id"] != nil {
 		t.Fatalf("un asesor de tienda no lleva entidad: %v", user)
 	}
-	// El Coordinador no crea a nadie de su nivel o superior.
-	for _, role := range []string{auth.RoleCoordinador, auth.RoleAdministrador} {
-		if code, out := api.create(coordinador, role, nil); code != http.StatusForbidden || errorCode(out) != "forbidden_role" {
-			t.Errorf("el Coordinador no debía crear un %s: %d %v", role, code, out)
+	// El Líder no crea a nadie de su nivel o superior.
+	for _, role := range []string{auth.RoleLider, auth.RoleAdministrador} {
+		if code, out := api.create(lider, role, nil); code != http.StatusForbidden || errorCode(out) != "forbidden_role" {
+			t.Errorf("el Líder no debía crear un %s: %d %v", role, code, out)
 		}
 	}
 
 	// Con Mixto activado por configuración vuelve a poderse asignar.
 	a.mixto = true
-	mixto, user := api.mustCreate(coordinador, auth.RoleAsesorCall, nil)
+	mixto, user := api.mustCreate(lider, auth.RoleAsesorCall, nil)
 	if user["entidad_id"] != nil || user["entidad"] != nil {
 		t.Fatalf("con Mixto activado, sin entidad queda en Mixto: %v", user)
 	}
-	if code, user := api.patch(coordinador, asesor, map[string]any{"entidad_id": nil}); code != http.StatusOK || user["entidad_id"] != nil {
+	if code, user := api.patch(lider, asesor, map[string]any{"entidad_id": nil}); code != http.StatusOK || user["entidad_id"] != nil {
 		t.Fatalf("con Mixto activado se puede pasar a Mixto: %d %v", code, user)
 	}
 	a.mixto = false
-	// Al desactivarlo de nuevo los datos se conservan: el Coordinador los
+	// Al desactivarlo de nuevo los datos se conservan: el Líder los
 	// encuentra con el filtro de los que siguen sin entidad, para reasignarlos.
-	pendientes, _ := api.list(coordinador, url.Values{"entidad": {entidadMixto}})
+	pendientes, _ := api.list(lider, url.Values{"entidad": {entidadMixto}})
 	if len(pendientes) != 2 || pendientes[mixto] == nil || pendientes[asesor] == nil {
 		t.Fatalf("el filtro de los que siguen sin entidad debía traer a los dos asesores: %v", pendientes)
 	}
-	if code, user := api.patch(coordinador, mixto, map[string]any{"entidad_id": tigo}); code != http.StatusOK || user["entidad"] != "Tigo" {
+	if code, user := api.patch(lider, mixto, map[string]any{"entidad_id": tigo}); code != http.StatusOK || user["entidad"] != "Tigo" {
 		t.Fatalf("reasignar a Tigo a un asesor que seguía en Mixto: %d %v", code, user)
 	}
 	// Editar otro dato de quien sigue sin entidad no obliga a asignarla ya.
-	if code, user := api.patch(coordinador, asesor, map[string]any{"full_name": "Agente " + f.tag + " Pendiente"}); code != http.StatusOK || user["entidad_id"] != nil {
+	if code, user := api.patch(lider, asesor, map[string]any{"full_name": "Agente " + f.tag + " Pendiente"}); code != http.StatusOK || user["entidad_id"] != nil {
 		t.Fatalf("editar el nombre de un asesor sin entidad: %d %v", code, user)
 	}
 

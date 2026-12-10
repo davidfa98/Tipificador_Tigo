@@ -72,7 +72,7 @@ func errCode(out map[string]any) string {
 // Búsqueda y detalle, rol por rol: un usuario de Call Center solo encuentra
 // las solicitudes de su entidad y uno de tienda las de su regional, se busque
 // por documento, teléfono, nombre o ID. Lo que está fuera del alcance se
-// responde como no encontrado, con su historial. Coordinador y Administrador
+// responde como no encontrado, con su historial. Líder y Administrador
 // ven todo.
 func TestBusquedaSoloEncuentraLoDelAlcance(t *testing.T) {
 	f := newFixture(t, nil)
@@ -113,7 +113,7 @@ func TestBusquedaSoloEncuentraLoDelAlcance(t *testing.T) {
 	}
 	viewers := []viewer{
 		{"Administrador", auth.RoleAdministrador, nil, nil, todas, ""},
-		{"Coordinador", auth.RoleCoordinador, nil, nil, todas, ""},
+		{"Líder", auth.RoleLider, nil, nil, todas, ""},
 		{"Asesor Call Tigo", auth.RoleAsesorCall, &tigo, nil, []string{"Tigo/Norte", "Tigo/Sur"}, labelColtel},
 		{"Asesor Call Coltel", auth.RoleAsesorCall, &coltel, nil, []string{"Coltel/Norte", "Coltel/Sur"}, labelTigo},
 		{"Supervisor Call Tigo", auth.RoleSupervisorCall, &tigo, nil, []string{"Tigo/Norte", "Tigo/Sur"}, labelColtel},
@@ -387,7 +387,7 @@ func TestInformesDelSupervisorCallSoloSuEntidad(t *testing.T) {
 }
 
 // Informes del Supervisor Tienda: limitados a su regional (o solo a su tienda,
-// con REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA). El Coordinador ve todas.
+// con REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA). El Líder ve todas.
 func TestInformesDelSupervisorTiendaSoloSuRegional(t *testing.T) {
 	f := newFixture(t, nil)
 	tigo, coltel, _, _ := f.testEntities()
@@ -488,11 +488,11 @@ func TestInformesDelSupervisorTiendaSoloSuRegional(t *testing.T) {
 		t.Fatalf("con el alcance por tienda debía ver solo su tienda: %+v %v", g, tiendas)
 	}
 
-	// El Coordinador ve todas las regionales.
-	out, g = read(f.token(f.user(auth.RoleCoordinador, nil), auth.RoleCoordinador), "range=today")
+	// El Líder ve todas las regionales.
+	out, g = read(f.token(f.user(auth.RoleLider, nil), auth.RoleLider), "range=today")
 	tiendas = rows(out, "tiendas", "tienda_id")
 	if g.pendientes < 5 || g.creadas < 8 || rows(out, "asesores_tienda", "user_id")[asesorNorte1]["creadas"] != float64(3) || out["regional_scope_id"] != nil || tiendas[tiendasNorte[0]] == nil || tiendas[tiendasSur[0]] == nil {
-		t.Fatalf("el Coordinador debía ver todas las regionales: %+v", g)
+		t.Fatalf("el Líder debía ver todas las regionales: %+v", g)
 	}
 }
 
@@ -530,16 +530,16 @@ func TestLaCacheDeInformesEsPorAlcance(t *testing.T) {
 			"Supervisor Call Coltel":        {auth.RoleSupervisorCall, &coltel, nil, "", 1},
 			"Supervisor Tienda del Norte":   {auth.RoleSupervisorTienda, nil, &tiendasNorte[0], "", 2},
 			"Supervisor Tienda del Sur":     {auth.RoleSupervisorTienda, nil, &tiendasSur[0], "", 1},
-			"Coordinador filtrando Tigo":    {auth.RoleCoordinador, nil, nil, "entidad=" + fmt.Sprint(tigo), 2},
-			"Coordinador filtrando Coltel":  {auth.RoleCoordinador, nil, nil, "entidad=" + fmt.Sprint(coltel), 1},
+			"Lider filtrando Tigo":          {auth.RoleLider, nil, nil, "entidad=" + fmt.Sprint(tigo), 2},
+			"Lider filtrando Coltel":        {auth.RoleLider, nil, nil, "entidad=" + fmt.Sprint(coltel), 1},
 			"Supervisor del Norte y Coltel": {auth.RoleSupervisorTienda, nil, &tiendasNorte[0], "entidad=" + fmt.Sprint(coltel), 0},
 		} {
 			if got := pendientes(c.role, c.entidad, c.tienda, c.query); got != c.want {
 				t.Errorf("pasada %d, %s: %v pendientes, se esperaban %v", pass+1, name, got, c.want)
 			}
 		}
-		if got := pendientes(auth.RoleCoordinador, nil, nil, ""); got < 3 {
-			t.Errorf("pasada %d, Coordinador: %v pendientes, se esperaban al menos 3", pass+1, got)
+		if got := pendientes(auth.RoleLider, nil, nil, ""); got < 3 {
+			t.Errorf("pasada %d, Líder: %v pendientes, se esperaban al menos 3", pass+1, got)
 		}
 	}
 }

@@ -5,8 +5,11 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 ## Autenticación
 
 1. `POST /api/auth/login` devuelve un `access_token` (10 minutos) y deja una cookie `HttpOnly` de sesión.
-2. Cada llamada envía `Authorization: Bearer <access_token>`.
-3. Cuando el token vence, `POST /api/auth/refresh` (con la cookie y la cabecera `X-TT-Client: web`) entrega uno nuevo mientras la sesión siga viva.
+2. Si al usuario se le exige la verificación en dos pasos, el login no abre sesión: responde `{mfa_required: true, mfa: {...}}` con un reto, y la sesión se abre en `POST /api/auth/mfa/verify` (código de la app o de respaldo) o, la primera vez, en `POST /api/auth/mfa/enroll` (código que confirma el QR). Ver [Verificación en dos pasos](#verificación-en-dos-pasos).
+3. Cada llamada envía `Authorization: Bearer <access_token>`.
+4. Cuando el token vence, `POST /api/auth/refresh` (con la cookie y la cabecera `X-TT-Client: web`) entrega uno nuevo mientras la sesión siga viva.
+
+El rol que antes se llamaba `COORDINADOR` ahora es `LIDER`. Un token emitido con el nombre anterior se acepta como `LIDER` hasta que vence.
 
 ## Permisos, alcance y datos ocultos
 
@@ -14,7 +17,7 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 - **Alcance.** Además del módulo, el servidor limita en cada consulta qué solicitudes y qué usuarios alcanza quien llama. Lo lee de la base en cada petición, así que un cambio aplica de inmediato.
   - Los roles de Call Center (`ASESOR_CALL`, `SUPERVISOR_CALL`) están limitados a su **entidad**: `entidad_id`, un valor del catálogo `OPERACION`. Los demás roles no tienen entidad.
   - Los roles de tienda (`ASESOR_TIENDA`, `SUPERVISOR_TIENDA`) están limitados a su **regional**: `regional_id`, la regional de su tienda.
-  - `COORDINADOR` y `ADMINISTRADOR` alcanzan todo.
+  - `LIDER` y `ADMINISTRADOR` alcanzan todo.
   - Una solicitud fuera del alcance responde `404 not_found` con el mismo cuerpo que una que no existe, en la cola, las tomas, la retoma, la reapertura, la búsqueda y el detalle. Las búsquedas y los listados simplemente no la traen.
   - Crear o editar un usuario fuera del rol, la entidad o la regional permitidos responde `403` (`forbidden_role`, `forbidden_scope` o `forbidden`), aunque el resto del cuerpo sea válido.
   - **Mixto** (un usuario de Call Center con `entidad_id: null`, que atiende todas) está desactivado mientras `ENTIDAD_MIXTO_ENABLED` no sea `true`. Desactivado, no se puede asignar y quien siga sin entidad no alcanza nada: las acciones responden `403 scope_unassigned`, y la cola, sus gestiones y la lista de usuarios salen vacías con un campo `aviso` que lo explica. El perfil trae `mixto_enabled`.
@@ -35,12 +38,12 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | HTTP | `code` habitual | Significado |
 | --- | --- | --- |
 | 400 | `invalid_json`, `invalid_query` | Solicitud mal formada |
-| 401 | `unauthorized`, `invalid_credentials`, `session_expired` | Sin sesión válida |
+| 401 | `unauthorized`, `invalid_credentials`, `session_expired`, `invalid_mfa_code`, `mfa_code_used`, `mfa_challenge_expired` | Sin sesión válida, código de verificación errado o ya usado, o el reto del segundo paso venció (hay que volver a poner la contraseña) |
 | 403 | `forbidden`, `forbidden_role`, `forbidden_scope`, `scope_unassigned`, `bot_check_failed`, `password_change_required`, `user_inactive` | El rol no tiene permiso, el usuario o el informe pedido está fuera del alcance, al usuario le falta su entidad o falló la verificación anti-bot |
 | 404 | `not_found`, `queue_empty` | No existe, está fuera del alcance de quien consulta o la cola está vacía |
-| 409 | `duplicate_request`, `already_managing`, `not_available`, `not_in_progress` | Conflicto con el estado actual |
-| 422 | `validation_error`, `invalid_matrix`, `locked_permission` | Errores por campo en `fields`, o una matriz de permisos inválida o con una casilla fija |
-| 423 | `account_locked` | Cuenta bloqueada por intentos fallidos |
+| 409 | `duplicate_request`, `already_managing`, `not_available`, `not_in_progress`, `mfa_enrollment_required`, `mfa_already_enrolled` | Conflicto con el estado actual |
+| 422 | `validation_error`, `invalid_matrix`, `locked_permission`, `locked_mfa`, `mfa_admin_not_excludable` | Errores por campo en `fields`, una matriz de permisos inválida o con una casilla fija, o un intento de apagar o excluir la verificación del Administrador |
+| 423 | `account_locked` | Cuenta bloqueada por intentos fallidos de contraseña o de código de verificación |
 | 429 | `too_many_requests`, `too_many_failures` | Demasiados intentos de ingreso, o demasiados envíos o búsquedas por minuto. Trae la cabecera `Retry-After` |
 | 503 | `bot_check_unavailable`, `login_busy` | No se pudo consultar la verificación anti-bot, o hay demasiadas personas ingresando en ese instante. `login_busy` trae `Retry-After: 5`, no cuenta como intento fallido y basta con reintentar |
 
@@ -49,7 +52,9 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | Método y ruta | Módulo | Descripción |
 | --- | --- | --- |
 | `GET /api/auth/config` | Público | `{turnstile_site_key}`. Llave pública de Cloudflare Turnstile, o `null` si la verificación anti-bot está desactivada. |
-| `POST /api/auth/login` | Público | `{username, password, turnstile_token?}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). `turnstile_token` es obligatorio cuando la verificación anti-bot está activa. Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`. Un usuario que no sea una cédula recibe `401 invalid_credentials`. |
+| `POST /api/auth/login` | Público | `{username, password, turnstile_token?}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). `turnstile_token` es obligatorio cuando la verificación anti-bot está activa. Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`, o `{mfa_required: true, mfa}` si se le exige la verificación en dos pasos. Un usuario que no sea una cédula recibe `401 invalid_credentials`. |
+| `POST /api/auth/mfa/verify` | Público, con reto | `{challenge, code}`. `code` es el de 6 dígitos de la app o un código de respaldo (`XXXXX-XXXXX`). Devuelve la sesión como el login; con un código de respaldo trae además `backup_codes_remaining`. |
+| `POST /api/auth/mfa/enroll` | Público, con reto | `{challenge, code}`. Primer ingreso: confirma con el código de la app el QR recibido. Devuelve la sesión y `backup_codes`, los 10 códigos de respaldo, esta única vez. |
 | `POST /api/auth/refresh` | Sesión | Renueva el token de acceso. Devuelve también el perfil con los módulos vigentes. |
 | `POST /api/auth/logout` | Sesión | Revoca la sesión. |
 | `GET /api/auth/me` | Sesión | Perfil: tienda y su regional (`tienda_id`, `tienda`, `regional_id`, `regional`), entidad (`entidad_id`, `entidad`), `mixto_enabled`, módulos (`modules`) y roles que puede crear (`creatable_roles`, vacío si no tiene el módulo Usuarios). |
@@ -62,7 +67,39 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | `PUT /api/permissions` | Solo Administrador | `{matrix: {ROL: {MODULO: true|false}}}` con las casillas que cambian. Una casilla fija responde `422 locked_permission`. Devuelve la matriz nueva y `changes`. Cada casilla que cambia queda en el historial. |
 | `GET /api/permissions/audit?page=&page_size=` | Solo Administrador | Historial de cambios, del más reciente al más antiguo: `{items: [{id, changed_by_user_id, changed_by, role, module, allowed_before, allowed_after, created_at}], total, page, page_size}`. |
 
-Con el módulo Usuarios, cada quien solo ve y administra los roles que puede crear: el Administrador todos; el Coordinador, supervisores y asesores; el Supervisor Call, Asesor Call Center; el Supervisor Tienda, Asesor Tienda de su tienda.
+Con el módulo Usuarios, cada quien solo ve y administra los roles que puede crear: el Administrador todos; el Líder, supervisores y asesores; el Supervisor Call, Asesor Call Center; el Supervisor Tienda, Asesor Tienda de su tienda.
+
+### Verificación en dos pasos
+
+TOTP estándar (RFC 6238): código de 6 dígitos cada 30 segundos, compatible con Google Authenticator y Microsoft Authenticator.
+
+**Reto.** Lo que trae `mfa` en la respuesta del login:
+
+| Campo | Descripción |
+| --- | --- |
+| `challenge` | Token firmado que se envía en `verify` o `enroll`. Vence en `expires_in` segundos (`MFA_CHALLENGE_MINUTES`, 5 por defecto) y deja de servir si la contraseña cambia. |
+| `mode` | `verify` si el usuario ya tiene el celular enrolado, `enroll` si es su primera vez (o se lo reiniciaron). |
+| `full_name`, `issuer` | Nombre del usuario y nombre con el que la cuenta aparece en la app (`MFA_ISSUER`). |
+| `qr`, `otpauth_url`, `secret`, `account` | Solo con `mode: enroll`: el QR en PNG (data URI), el enlace `otpauth://` que contiene y la clave en grupos de 4 para escribirla a mano. La clave viaja cifrada dentro del reto y solo se guarda al confirmar. |
+
+**Reglas.**
+
+- Se acepta el código del intervalo actual y el anterior o siguiente (±30 segundos). Un código ya usado responde `401 mfa_code_used` y no cuenta como intento fallido.
+- Un código errado responde `401 invalid_mfa_code` y suma al contador de la cuenta: con `LOGIN_MAX_ATTEMPTS` errados responde `423 account_locked` por `LOGIN_LOCK_MINUTES`, igual que la contraseña. También suma al bloqueo por dirección IP.
+- `verify` sin celular enrolado responde `409 mfa_enrollment_required`; `enroll` con celular ya enrolado, `409 mfa_already_enrolled`. En los dos casos el cliente vuelve a pedir la contraseña.
+- Cada código de respaldo sirve una vez. Se guardan solo como huella; el secreto de la app se guarda cifrado con `DATA_ENCRYPTION_KEY`.
+
+**Administración.** Solo `ADMINISTRADOR` y `LIDER`, sin importar la matriz de permisos. Cualquier otro rol recibe `403 forbidden`.
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/mfa/settings` | `{roles: [{role, required, locked, reason?}]}`. `ADMINISTRADOR` siempre trae `required: true` y `locked: true`. |
+| `PUT /api/mfa/roles` | `{roles: {ROL: true\|false}}` con los roles que cambian. Apagar `ADMINISTRADOR` responde `422 locked_mfa`. Devuelve `{roles, changes}`. Cada cambio queda en el historial. |
+| `GET /api/mfa/users?q=&excluidos=&page=&page_size=` | Usuarios de cualquier rol con el estado de su verificación: `{users: [{id, username, full_name, role, is_active, enrolled_at, excluded, excluded_at, excluded_by, required, backup_codes_left}], total, page, page_size}`. `q` busca por nombre o cédula; `excluidos=true` trae solo la lista de exclusión. |
+| `POST /api/mfa/exclusions` | `{user_id}`. Agrega al usuario a la lista de exclusión. Un Administrador responde `422 mfa_admin_not_excludable`. Devuelve `{user}`. |
+| `DELETE /api/mfa/exclusions/{id}` | Quita al usuario de la lista. Devuelve `{user}`. |
+| `POST /api/mfa/users/{id}/reset` | Reinicia la verificación (celular perdido): borra el secreto y los códigos de respaldo, quita el bloqueo y cierra las sesiones del usuario. Un Líder que intenta reiniciar a un Administrador recibe `403 forbidden`. Devuelve `{user}`. |
+| `GET /api/mfa/audit?page=&page_size=` | Historial, del más reciente al más antiguo: `{items: [{id, accion, role, detalle, ip, created_at, actor_id, actor, actor_username, target_id, target, target_username}], total, page, page_size}`. `accion`: `ROL_ACTIVADO`, `ROL_DESACTIVADO`, `EXCLUSION_AGREGADA`, `EXCLUSION_QUITADA`, `REINICIO`, `ENROLAMIENTO` o `CODIGO_RESPALDO`. |
 
 ## catalog-form-service
 

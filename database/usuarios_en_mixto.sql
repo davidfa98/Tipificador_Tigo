@@ -8,8 +8,7 @@
 --
 -- Este script SOLO LISTA esos usuarios: no cambia ninguno. La reasignación la
 -- decides tú, usuario por usuario, con las plantillas del final, o desde la
--- pantalla Usuarios con un Coordinador o un Administrador (filtro "Sin
--- entidad").
+-- pantalla Usuarios con un Líder o un Administrador (filtro "Sin entidad").
 --
 -- Ejecútalo ANTES de desplegar el cambio y reasigna a todos los que estén
 -- activos, para que nadie quede sin trabajo al entrar. Se puede ejecutar las

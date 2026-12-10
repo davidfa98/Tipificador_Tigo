@@ -1,6 +1,6 @@
 export type Role =
   | 'ADMINISTRADOR'
-  | 'COORDINADOR'
+  | 'LIDER'
   | 'SUPERVISOR_CALL'
   | 'SUPERVISOR_TIENDA'
   | 'ASESOR_CALL'
@@ -40,6 +40,92 @@ export interface Session {
   expires_at: string;
   idle_timeout_seconds: number;
   user: Profile;
+  /** Códigos de respaldo recién creados al enrolar la verificación en dos pasos. Se muestran una sola vez. */
+  backup_codes?: string[];
+  /** Códigos de respaldo que le quedan a quien acaba de ingresar con uno. */
+  backup_codes_remaining?: number;
+}
+
+/** Segundo paso del ingreso: lo que responde el servidor tras una contraseña correcta. */
+export interface MfaChallenge {
+  challenge: string;
+  /** verify: pide el código de la app. enroll: primera vez, muestra el QR. */
+  mode: 'verify' | 'enroll';
+  expires_in: number;
+  full_name: string;
+  /** Solo al enrolar: QR (data URI), enlace otpauth y secreto en grupos de 4 para escribirlo a mano. */
+  qr?: string;
+  otpauth_url?: string;
+  secret?: string;
+  issuer?: string;
+  account?: string;
+}
+
+export interface LoginResponse extends Partial<Session> {
+  mfa_required?: boolean;
+  mfa?: MfaChallenge;
+}
+
+/** Verificación en dos pasos de un rol (módulo Usuarios). */
+export interface MfaRoleSetting {
+  role: Role;
+  required: boolean;
+  /** Fija (la del Administrador). */
+  locked: boolean;
+  reason?: string;
+}
+
+export interface MfaUser {
+  id: number;
+  username: string;
+  full_name: string;
+  role: Role;
+  is_active: boolean;
+  enrolled_at: string | null;
+  excluded: boolean;
+  excluded_at: string | null;
+  excluded_by: string | null;
+  /** Se le pide la verificación al ingresar (por su rol y la lista de exclusión). */
+  required: boolean;
+  backup_codes_left: number;
+}
+
+export interface MfaUsersPage {
+  users: MfaUser[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export type MfaAccion =
+  | 'ROL_ACTIVADO'
+  | 'ROL_DESACTIVADO'
+  | 'EXCLUSION_AGREGADA'
+  | 'EXCLUSION_QUITADA'
+  | 'REINICIO'
+  | 'ENROLAMIENTO'
+  | 'CODIGO_RESPALDO';
+
+export interface MfaAuditEntry {
+  id: number;
+  accion: MfaAccion;
+  role: Role | null;
+  detalle: string | null;
+  ip: string | null;
+  created_at: string;
+  actor_id: number;
+  actor: string;
+  actor_username: string;
+  target_id: number | null;
+  target: string | null;
+  target_username: string | null;
+}
+
+export interface MfaAuditPage {
+  items: MfaAuditEntry[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
 export type CatalogType =

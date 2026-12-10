@@ -4,8 +4,9 @@ import { ApiError, errorMessage, get, patch, post } from '../api/client';
 import type { Role, UserView, UsersPage } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
-import { ROLE_LABEL, entidadLabel, formatDateTime, usesEntidad } from '../lib/format';
+import { ROLE_LABEL, entidadLabel, formatDateTime, managesMfa, usesEntidad } from '../lib/format';
 import RolesPermisos from './RolesPermisos';
+import VerificacionDosPasos from './VerificacionDosPasos';
 import { useCatalogs } from '../lib/useCatalogs';
 import { normalizeCedula, validCedula } from '../lib/validation';
 
@@ -53,9 +54,16 @@ export default function Usuarios() {
   const me = useUser();
   const { catalogs } = useCatalogs();
   const roles = me.creatable_roles;
-  // "Roles y permisos" es exclusivo del Administrador.
+  // "Roles y permisos" es exclusivo del Administrador. La verificación en dos
+  // pasos la administran el Administrador y el Líder.
   const isAdmin = me.role === 'ADMINISTRADOR';
-  const [tab, setTab] = useState<'usuarios' | 'permisos'>('usuarios');
+  const canMfa = managesMfa(me.role);
+  const [tab, setTab] = useState<'usuarios' | 'permisos' | 'verificacion'>('usuarios');
+  const tabs = [
+    { key: 'usuarios' as const, label: 'Usuarios', show: true },
+    { key: 'permisos' as const, label: 'Roles y permisos', show: isAdmin },
+    { key: 'verificacion' as const, label: 'Verificación en dos pasos', show: canMfa },
+  ].filter((t) => t.show);
   // Alcance de quien administra. Un Supervisor Call solo administra usuarios de
   // su entidad y un Supervisor Tienda solo los de su regional: se asignan solas
   // y no se pueden cambiar. El servidor lo exige en cada petición.
@@ -292,26 +300,20 @@ export default function Usuarios() {
                 : ''
         }.`}
       >
-        {isAdmin && (
+        {tabs.length > 1 && (
           <div className="tt-segmented" role="tablist" aria-label="Secciones de Usuarios">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'usuarios'}
-              className={`tt-segmented-item${tab === 'usuarios' ? ' active' : ''}`}
-              onClick={() => setTab('usuarios')}
-            >
-              Usuarios
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'permisos'}
-              className={`tt-segmented-item${tab === 'permisos' ? ' active' : ''}`}
-              onClick={() => setTab('permisos')}
-            >
-              Roles y permisos
-            </button>
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.key}
+                className={`tt-segmented-item${tab === t.key ? ' active' : ''}`}
+                onClick={() => setTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
         )}
         {tab === 'usuarios' && (
@@ -323,6 +325,7 @@ export default function Usuarios() {
       </PageHeader>
 
       {isAdmin && tab === 'permisos' && <RolesPermisos />}
+      {canMfa && tab === 'verificacion' && <VerificacionDosPasos />}
 
       {tab === 'usuarios' && error && <Message negative content={error} onDismiss={() => setError(null)} />}
       {tab === 'usuarios' && data?.aviso && <Message warning content={data.aviso} />}

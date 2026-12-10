@@ -3,7 +3,7 @@
 // entidad (la operación que atiende: Tigo, Coltel...) y su regional (la de su
 // tienda).
 //
-//   - Administrador y Coordinador: todo.
+//   - Administrador y Líder: todo.
 //   - Asesor Call Center y Supervisor Call: solo su entidad.
 //   - Asesor Tienda y Supervisor Tienda: solo su regional.
 //
@@ -100,11 +100,11 @@ func Load(ctx context.Context, q Querier, c *auth.Claims, mixto bool) (Scope, er
 
 // global indica si el rol ve y administra todo.
 func global(role string) bool {
-	return role == auth.RoleAdministrador || role == auth.RoleCoordinador
+	return role == auth.RoleAdministrador || role == auth.RoleLider
 }
 
 // AllEntitiesLabel es el nombre que se muestra para quien no está limitado a
-// una entidad: el Administrador, el Coordinador y los roles de tienda.
+// una entidad: el Administrador, el Líder y los roles de tienda.
 const AllEntitiesLabel = "Todas"
 
 // EntityLabel es el nombre, para mostrar, de la entidad a la que está limitado
@@ -166,9 +166,9 @@ func (s Scope) Unassigned() string {
 	}
 	switch {
 	case auth.RoleUsesEntidad(s.Role):
-		return "Tu usuario no tiene una entidad asignada. Pide a tu coordinador que te asigne una para poder trabajar."
+		return "Tu usuario no tiene una entidad asignada. Pide a tu líder que te asigne una para poder trabajar."
 	case auth.RoleNeedsTienda(s.Role):
-		return "Tu usuario no tiene una tienda asignada. Pide a tu coordinador que te la asigne para poder trabajar."
+		return "Tu usuario no tiene una tienda asignada. Pide a tu líder que te la asigne para poder trabajar."
 	}
 	return "Tu usuario no tiene un alcance asignado. Avisa al administrador."
 }
@@ -247,7 +247,7 @@ type UserFilter struct {
 // módulo Usuarios:
 //
 //   - Administrador: todos los roles, sin límite.
-//   - Coordinador: supervisores y asesores, sin límite.
+//   - Líder: supervisores y asesores, sin límite.
 //   - Supervisor Call: asesores de Call Center de su misma entidad.
 //   - Supervisor Tienda: asesores de tienda de su misma regional.
 func (s Scope) Users() UserFilter {
@@ -284,9 +284,9 @@ func (s Scope) UsersUnassigned() string {
 	}
 	switch s.Role {
 	case auth.RoleSupervisorCall:
-		return "Tu usuario no tiene una entidad asignada. Pide a tu coordinador que te asigne una para poder administrar usuarios."
+		return "Tu usuario no tiene una entidad asignada. Pide a tu líder que te asigne una para poder administrar usuarios."
 	case auth.RoleSupervisorTienda:
-		return "Tu usuario no tiene una tienda asignada. Pide a tu coordinador que te la asigne para poder administrar usuarios."
+		return "Tu usuario no tiene una tienda asignada. Pide a tu líder que te la asigne para poder administrar usuarios."
 	}
 	return "Tu rol no administra usuarios."
 }

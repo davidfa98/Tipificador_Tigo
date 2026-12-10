@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { post, refreshSession, setAccessToken, setSessionLostHandler, setSessionRefreshedHandler } from '../api/client';
-import type { Profile, Session } from '../api/types';
+import type { LoginResponse, MfaChallenge, Profile, Session } from '../api/types';
 
 type Status = 'loading' | 'anonymous' | 'authenticated';
 
@@ -9,8 +9,13 @@ interface AuthState {
   user: Profile | null;
   /** Mensaje para la pantalla de login (por ejemplo, sesión cerrada por inactividad). */
   notice: string | null;
-  /** turnstileToken: resultado de la verificación anti-bot, cuando está activa. */
-  login: (username: string, password: string, turnstileToken?: string) => Promise<void>;
+  /**
+   * Primer paso del ingreso. turnstileToken: resultado de la verificación
+   * anti-bot, cuando está activa. Si el rol del usuario exige la verificación
+   * en dos pasos devuelve el reto del segundo paso y la sesión todavía no se
+   * abre; si no, abre la sesión y devuelve null.
+   */
+  login: (username: string, password: string, turnstileToken?: string) => Promise<MfaChallenge | null>;
   logout: (notice?: string) => Promise<void>;
   /** Aplica una sesión renovada (por ejemplo, tras cambiar la contraseña). */
   applySession: (session: Session) => void;
@@ -74,13 +79,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (username: string, password: string, turnstileToken?: string) => {
-      const session = await post<Session>('/api/auth/login', {
+      const res = await post<LoginResponse>('/api/auth/login', {
         username,
         password,
         ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
       });
       setNotice(null);
-      applySession(session);
+      if (res.mfa_required && res.mfa) return res.mfa;
+      applySession(res as Session);
+      return null;
     },
     [applySession],
   );

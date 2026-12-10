@@ -77,7 +77,7 @@ func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	mux.Handle("POST /api/form/validate", guard.RequireModule(auth.ModuleFormulario, a.handleValidateForm))
 
 	// Administración: quien tenga el módulo Catálogos en la matriz de permisos
-	// (al inicio, solo el Coordinador y el Administrador).
+	// (al inicio, solo el Líder y el Administrador).
 	c := auth.ModuleCatalogos
 	mux.Handle("GET /api/catalogs/items", guard.RequireModule(c, a.handleListItems))
 	mux.Handle("POST /api/catalogs/items", guard.RequireModule(c, a.handleCreateItem))

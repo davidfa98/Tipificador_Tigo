@@ -99,7 +99,8 @@ export function refreshSession(): Promise<Session | null> {
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res = await send(method, path, body);
-  const isAuthCall = path === '/api/auth/login' || path === '/api/auth/refresh';
+  // El ingreso (incluido el segundo paso de la verificación) no tiene sesión que renovar.
+  const isAuthCall = path === '/api/auth/login' || path === '/api/auth/refresh' || path.startsWith('/api/auth/mfa/');
   if (res.status === 401 && !isAuthCall) {
     const session = await refreshSession();
     if (!session) {
@@ -122,6 +123,7 @@ export const get = <T>(path: string) => api<T>('GET', path);
 export const post = <T>(path: string, body?: unknown) => api<T>('POST', path, body);
 export const patch = <T>(path: string, body?: unknown) => api<T>('PATCH', path, body);
 export const put = <T>(path: string, body?: unknown) => api<T>('PUT', path, body);
+export const del = <T>(path: string) => api<T>('DELETE', path);
 
 export function errorMessage(e: unknown): string {
   return e instanceof ApiError ? e.message : 'Ocurrió un error inesperado. Intenta de nuevo.';

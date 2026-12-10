@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Checkbox, Header, Icon, Message, Modal, Pagination, Popup, Segment, Table } from 'semantic-ui-react';
 import { errorMessage, get, put } from '../api/client';
 import type { Module, PermissionAuditPage, PermissionsView, Role } from '../api/types';
-import { MODULE_LABEL, ROLE_LABEL, formatDateTime } from '../lib/format';
+import { MODULE_LABEL, ROLE_LABEL, formatDateTime, roleLabel } from '../lib/format';
 
 type Matrix = PermissionsView['matrix'];
 
@@ -199,7 +199,7 @@ export default function RolesPermisos() {
                       {a.allowed_after ? 'Activado' : 'Desactivado'}
                     </span>
                   </Table.Cell>
-                  <Table.Cell data-label="Rol">{ROLE_LABEL[a.role] ?? a.role}</Table.Cell>
+                  <Table.Cell data-label="Rol">{roleLabel(a.role)}</Table.Cell>
                   <Table.Cell data-label="Módulo">{MODULE_LABEL[a.module] ?? a.module}</Table.Cell>
                   <Table.Cell data-label="Quién">{a.changed_by}</Table.Cell>
                   <Table.Cell data-label="Cuándo">{formatDateTime(a.created_at)}</Table.Cell>
