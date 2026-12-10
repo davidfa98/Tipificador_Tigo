@@ -191,10 +191,57 @@ $$`,
 	Pending: "hay usuarios cuyo usuario de ingreso no es una cédula; no pueden iniciar sesión hasta que se corrijan desde Usuarios",
 }
 
+// RoleLider cambia el valor del rol Coordinador por LIDER en la base, con sus
+// usuarios, sus permisos y el historial de esos permisos, en una sola
+// transacción: o queda todo con el nombre nuevo o no cambia nada. Los usuarios
+// conservan su id, su contraseña, sus sesiones y todo lo que han registrado;
+// los permisos, los valores que tenían (incluidos los que el Administrador
+// haya cambiado). Va antes de "permisos por rol" porque ese paso ya siembra la
+// matriz con LIDER.
+var RoleLider = Step{
+	Name: "rol Líder",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_role_chk' AND conrelid = to_regclass('users')
+       AND pg_get_constraintdef(oid) LIKE '%LIDER%') THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_chk;
+    UPDATE users SET role = 'LIDER' WHERE role = 'COORDINADOR';
+    ALTER TABLE users ADD CONSTRAINT users_role_chk CHECK (role IN (
+      'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+      'ASESOR_CALL', 'ASESOR_TIENDA'));
+  END IF;
+  IF to_regclass('role_permissions') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'role_permissions_role_chk' AND conrelid = to_regclass('role_permissions')
+       AND pg_get_constraintdef(oid) LIKE '%LIDER%') THEN
+    ALTER TABLE role_permissions DROP CONSTRAINT IF EXISTS role_permissions_role_chk;
+    UPDATE role_permissions SET role = 'LIDER' WHERE role = 'COORDINADOR';
+    ALTER TABLE role_permissions ADD CONSTRAINT role_permissions_role_chk CHECK (role IN (
+      'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'));
+  END IF;
+  IF to_regclass('permission_audit') IS NOT NULL THEN
+    UPDATE permission_audit SET role = 'LIDER' WHERE role = 'COORDINADOR';
+  END IF;
+END
+$$`,
+	Done: `SELECT EXISTS (
+		SELECT 1 FROM pg_constraint
+		 WHERE conname = 'users_role_chk' AND conrelid = to_regclass('users')
+		   AND pg_get_constraintdef(oid) LIKE '%LIDER%')
+	   AND (to_regclass('role_permissions') IS NULL OR EXISTS (
+		SELECT 1 FROM pg_constraint
+		 WHERE conname = 'role_permissions_role_chk' AND conrelid = to_regclass('role_permissions')
+		   AND pg_get_constraintdef(oid) LIKE '%LIDER%'))`,
+}
+
 // RolePermissions crea la matriz de permisos por rol (qué módulos usa cada
 // rol) y el historial de sus cambios, con la matriz inicial. El Administrador
 // no tiene filas: siempre conserva acceso total y la base ni siquiera admite
-// restringirlo. Administran usuarios el Administrador, el Coordinador y los dos
+// restringirlo. Administran usuarios el Administrador, el Líder y los dos
 // supervisores, cada uno dentro de su alcance.
 var RolePermissions = Step{
 	Name: "permisos por rol",
@@ -210,7 +257,7 @@ BEGIN
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT role_permissions_pkey PRIMARY KEY (role, module),
     CONSTRAINT role_permissions_role_chk CHECK (role IN (
-      'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA')),
+      'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA')),
     CONSTRAINT role_permissions_module_chk CHECK (module IN (
       'FORMULARIO', 'GESTION', 'BUSQUEDA', 'INFORMES', 'USUARIOS', 'CATALOGOS'))
   );
@@ -228,9 +275,9 @@ BEGIN
   ALTER TABLE role_permissions ENABLE ROW LEVEL SECURITY;
   ALTER TABLE permission_audit ENABLE ROW LEVEL SECURITY;
   INSERT INTO role_permissions (role, module, allowed) VALUES
-    ('COORDINADOR',       'FORMULARIO', FALSE), ('COORDINADOR',       'GESTION',   FALSE),
-    ('COORDINADOR',       'BUSQUEDA',   TRUE),  ('COORDINADOR',       'INFORMES',  TRUE),
-    ('COORDINADOR',       'USUARIOS',   TRUE),  ('COORDINADOR',       'CATALOGOS', TRUE),
+    ('LIDER',             'FORMULARIO', FALSE), ('LIDER',             'GESTION',   FALSE),
+    ('LIDER',             'BUSQUEDA',   TRUE),  ('LIDER',             'INFORMES',  TRUE),
+    ('LIDER',             'USUARIOS',   TRUE),  ('LIDER',             'CATALOGOS', TRUE),
     ('SUPERVISOR_CALL',   'FORMULARIO', FALSE), ('SUPERVISOR_CALL',   'GESTION',   FALSE),
     ('SUPERVISOR_CALL',   'BUSQUEDA',   TRUE),  ('SUPERVISOR_CALL',   'INFORMES',  TRUE),
     ('SUPERVISOR_CALL',   'USUARIOS',   TRUE),  ('SUPERVISOR_CALL',   'CATALOGOS', FALSE),
@@ -412,12 +459,108 @@ $$`,
 	Done: `SELECT to_regclass('solicitudes_abiertas_regional_idx') IS NOT NULL`,
 }
 
+// TwoStepVerification crea lo que necesita la verificación en dos pasos con
+// una app autenticadora (TOTP):
+//
+//   - En users: el secreto TOTP cifrado (enc:v1:..., con DATA_ENCRYPTION_KEY),
+//     cuándo se enroló, el último paso de 30 segundos usado (para que un
+//     código no sirva dos veces) y los códigos errados seguidos.
+//   - mfa_role_settings: si cada rol la exige. Al inicio, obligatoria para el
+//     Administrador y el Líder. La del Administrador no se puede apagar, ni
+//     siquiera desde SQL.
+//   - mfa_exclusions: usuarios a quienes no se les pide aunque su rol la exija.
+//   - mfa_backup_codes: códigos de respaldo de un solo uso, guardados como
+//     huella (HMAC), nunca en claro.
+//   - mfa_audit: quién hizo qué y cuándo.
+//
+// Solo la usa gateway-auth-service.
+var TwoStepVerification = Step{
+	Name: "verificación en dos pasos",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS mfa_secret          TEXT,
+    ADD COLUMN IF NOT EXISTS mfa_enrolled_at     TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS mfa_last_step       BIGINT,
+    ADD COLUMN IF NOT EXISTS mfa_failed_attempts INTEGER NOT NULL DEFAULT 0;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_mfa_secret_chk' AND conrelid = to_regclass('users')) THEN
+    ALTER TABLE users ADD CONSTRAINT users_mfa_secret_chk CHECK (
+      mfa_secret IS NULL OR mfa_secret ~ '^enc:v1:[A-Za-z0-9_-]{24,}$');
+  END IF;
+  CREATE TABLE IF NOT EXISTS mfa_role_settings (
+    role               TEXT        NOT NULL,
+    required           BOOLEAN     NOT NULL,
+    updated_by_user_id BIGINT      REFERENCES users (id),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_role_settings_pkey PRIMARY KEY (role),
+    CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
+      'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+      'ASESOR_CALL', 'ASESOR_TIENDA')),
+    CONSTRAINT mfa_role_settings_admin_chk CHECK (role <> 'ADMINISTRADOR' OR required)
+  );
+  CREATE TABLE IF NOT EXISTS mfa_exclusions (
+    user_id          BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    added_by_user_id BIGINT      NOT NULL REFERENCES users (id),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_exclusions_pkey PRIMARY KEY (user_id)
+  );
+  CREATE TABLE IF NOT EXISTS mfa_backup_codes (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id    BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    code_hash  TEXT        NOT NULL,
+    used_at    TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_backup_codes_user_hash_key UNIQUE (user_id, code_hash)
+  );
+  CREATE TABLE IF NOT EXISTS mfa_audit (
+    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_user_id  BIGINT      NOT NULL REFERENCES users (id),
+    target_user_id BIGINT      REFERENCES users (id),
+    role           TEXT,
+    accion         TEXT        NOT NULL,
+    detalle        TEXT,
+    ip             TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_audit_accion_chk CHECK (accion IN (
+      'ROL_ACTIVADO', 'ROL_DESACTIVADO', 'EXCLUSION_AGREGADA', 'EXCLUSION_QUITADA',
+      'REINICIO', 'ENROLAMIENTO', 'CODIGO_RESPALDO'))
+  );
+  CREATE INDEX IF NOT EXISTS mfa_audit_created_idx
+    ON mfa_audit (created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS mfa_audit_target_idx
+    ON mfa_audit (target_user_id, created_at DESC) WHERE target_user_id IS NOT NULL;
+  ALTER TABLE mfa_role_settings ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE mfa_exclusions    ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE mfa_backup_codes  ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE mfa_audit         ENABLE ROW LEVEL SECURITY;
+  INSERT INTO mfa_role_settings (role, required) VALUES
+    ('ADMINISTRADOR', TRUE), ('LIDER', TRUE), ('SUPERVISOR_CALL', FALSE),
+    ('SUPERVISOR_TIENDA', FALSE), ('ASESOR_CALL', FALSE), ('ASESOR_TIENDA', FALSE)
+  ON CONFLICT (role) DO NOTHING;
+END
+$$`,
+	Done: `SELECT to_regclass('mfa_role_settings') IS NOT NULL
+	          AND to_regclass('mfa_exclusions') IS NOT NULL
+	          AND to_regclass('mfa_backup_codes') IS NOT NULL
+	          AND to_regclass('mfa_audit_target_idx') IS NOT NULL
+	          AND EXISTS (
+	                SELECT 1 FROM pg_constraint
+	                 WHERE conname = 'users_mfa_secret_chk' AND conrelid = to_regclass('users'))`,
+}
+
 // Common son los ajustes que necesitan todos los servicios: los permisos por
 // rol se validan en cada uno, y la entidad, el cifrado y los índices por
 // alcance los usan los que leen o escriben solicitudes. Cada servicio los
 // aplica al arrancar; el candado común evita que se pisen.
+//
+// El cambio de nombre del rol Líder va primero: los permisos ya se siembran con
+// el nombre nuevo.
 func Common() []Step {
-	return []Step{RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes}
+	return []Step{RoleLider, RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes}
 }
 
 // Names devuelve los nombres de los pasos, para mensajes y registros.

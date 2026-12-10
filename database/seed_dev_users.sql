@@ -21,7 +21,7 @@ SELECT u.username, crypt('Prueba2026*', gen_salt('bf', 10)), u.full_name, u.role
        FALSE
 FROM (VALUES
   ('1000000001', 'Administrador General',    'ADMINISTRADOR',     NULL,       NULL),
-  ('1000000002', 'Coordinador Operativo',    'COORDINADOR',       NULL,       NULL),
+  ('1000000002', 'Líder Operativo',          'LIDER',             NULL,       NULL),
   ('1000000003', 'Supervisor Call Tigo',     'SUPERVISOR_CALL',   NULL,       'TIGO'),
   ('1000000004', 'Supervisor Tienda Bogota', 'SUPERVISOR_TIENDA', 'BOGOTA',   NULL),
   ('1000000005', 'Asesor Call Uno',          'ASESOR_CALL',       NULL,       'COLTEL'),

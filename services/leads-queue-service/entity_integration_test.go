@@ -386,7 +386,7 @@ func TestColaPorEntidad(t *testing.T) {
 		t.Fatalf("la cola de Tigo debía verse vacía: %v", ids)
 	}
 
-	// El Coordinador pasa al asesor de Tigo a Coltel: aplica de inmediato, con
+	// El Líder pasa al asesor de Tigo a Coltel: aplica de inmediato, con
 	// la misma sesión. Deja de ver Tigo y ve Coltel.
 	setEntity(t, a, ctx, deTigo, &coltel)
 	if ids, ops, out, _ := p.queueIDs(tokTigo); !slices.Equal(ids, []int64{c2.id}) || ops[tigo] || out["entidad"] != entB.label {

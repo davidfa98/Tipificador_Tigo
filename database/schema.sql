@@ -82,9 +82,18 @@ CREATE TABLE IF NOT EXISTS users (
   created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT users_username_chk CHECK (username ~ '^[0-9]{5,12}$'),
+  -- Verificación en dos pasos (sección 5.10): secreto TOTP cifrado por la
+  -- aplicación con DATA_ENCRYPTION_KEY, cuándo se enroló, último paso de 30
+  -- segundos usado (un código no sirve dos veces) y códigos errados seguidos.
+  mfa_secret           TEXT,
+  mfa_enrolled_at      TIMESTAMPTZ,
+  mfa_last_step        BIGINT,
+  mfa_failed_attempts  INTEGER     NOT NULL DEFAULT 0,
   CONSTRAINT users_role_chk CHECK (role IN (
-    'ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+    'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
     'ASESOR_CALL', 'ASESOR_TIENDA')),
+  CONSTRAINT users_mfa_secret_chk CHECK (
+    mfa_secret IS NULL OR mfa_secret ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
   CONSTRAINT users_tienda_chk CHECK (
     role NOT IN ('ASESOR_TIENDA', 'SUPERVISOR_TIENDA') OR tienda_id IS NOT NULL)
 );
@@ -247,6 +256,40 @@ CREATE INDEX IF NOT EXISTS gestion_historial_created_at_idx
 -- no hace falta correr este archivo a mano.
 -- -----------------------------------------------------------------------------
 
+-- 5.0 El rol Coordinador ahora se llama Líder: el valor COORDINADOR pasa a
+-- LIDER en los usuarios, en sus permisos y en el historial de permisos, en una
+-- sola transacción. Los usuarios conservan todo lo demás (contraseña, tienda,
+-- entidad, sesiones e historial) y los permisos, los valores que tenían. Va
+-- primero porque la sección 5.5 ya siembra los permisos con LIDER.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_role_chk' AND conrelid = to_regclass('users')
+       AND pg_get_constraintdef(oid) LIKE '%LIDER%') THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_chk;
+    UPDATE users SET role = 'LIDER' WHERE role = 'COORDINADOR';
+    ALTER TABLE users ADD CONSTRAINT users_role_chk CHECK (role IN (
+      'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+      'ASESOR_CALL', 'ASESOR_TIENDA'));
+  END IF;
+  IF to_regclass('role_permissions') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'role_permissions_role_chk' AND conrelid = to_regclass('role_permissions')
+       AND pg_get_constraintdef(oid) LIKE '%LIDER%') THEN
+    ALTER TABLE role_permissions DROP CONSTRAINT IF EXISTS role_permissions_role_chk;
+    UPDATE role_permissions SET role = 'LIDER' WHERE role = 'COORDINADOR';
+    ALTER TABLE role_permissions ADD CONSTRAINT role_permissions_role_chk CHECK (role IN (
+      'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'));
+  END IF;
+  IF to_regclass('permission_audit') IS NOT NULL THEN
+    UPDATE permission_audit SET role = 'LIDER' WHERE role = 'COORDINADOR';
+  END IF;
+END
+$$;
+
 -- 5.1 El historial acepta la acción DEVOLUCION (devolver una gestión a la cola).
 DO $$
 BEGIN
@@ -335,7 +378,7 @@ $$;
 -- Administrador desde Usuarios > Roles y permisos, y el historial de cada
 -- cambio (quién, cuándo y qué cambió). El Administrador no tiene filas: siempre
 -- conserva acceso total. Matriz inicial: administran usuarios el Administrador,
--- el Coordinador y los dos supervisores, cada uno dentro de su alcance.
+-- el Líder y los dos supervisores, cada uno dentro de su alcance.
 DO $$
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
@@ -348,7 +391,7 @@ BEGIN
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT role_permissions_pkey PRIMARY KEY (role, module),
     CONSTRAINT role_permissions_role_chk CHECK (role IN (
-      'COORDINADOR', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA')),
+      'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA')),
     CONSTRAINT role_permissions_module_chk CHECK (module IN (
       'FORMULARIO', 'GESTION', 'BUSQUEDA', 'INFORMES', 'USUARIOS', 'CATALOGOS'))
   );
@@ -366,9 +409,9 @@ BEGIN
   ALTER TABLE role_permissions ENABLE ROW LEVEL SECURITY;
   ALTER TABLE permission_audit ENABLE ROW LEVEL SECURITY;
   INSERT INTO role_permissions (role, module, allowed) VALUES
-    ('COORDINADOR',       'FORMULARIO', FALSE), ('COORDINADOR',       'GESTION',   FALSE),
-    ('COORDINADOR',       'BUSQUEDA',   TRUE),  ('COORDINADOR',       'INFORMES',  TRUE),
-    ('COORDINADOR',       'USUARIOS',   TRUE),  ('COORDINADOR',       'CATALOGOS', TRUE),
+    ('LIDER',             'FORMULARIO', FALSE), ('LIDER',             'GESTION',   FALSE),
+    ('LIDER',             'BUSQUEDA',   TRUE),  ('LIDER',             'INFORMES',  TRUE),
+    ('LIDER',             'USUARIOS',   TRUE),  ('LIDER',             'CATALOGOS', TRUE),
     ('SUPERVISOR_CALL',   'FORMULARIO', FALSE), ('SUPERVISOR_CALL',   'GESTION',   FALSE),
     ('SUPERVISOR_CALL',   'BUSQUEDA',   TRUE),  ('SUPERVISOR_CALL',   'INFORMES',  TRUE),
     ('SUPERVISOR_CALL',   'USUARIOS',   TRUE),  ('SUPERVISOR_CALL',   'CATALOGOS', FALSE),
@@ -493,6 +536,79 @@ BEGIN
 END
 $$;
 
+-- 5.10 Verificación en dos pasos con app autenticadora (TOTP, compatible con
+-- Google Authenticator y Microsoft Authenticator). Columnas del usuario, si
+-- cada rol la exige (al inicio, obligatoria para Administrador y Líder; la del
+-- Administrador no se puede apagar), la lista de exclusión por usuario, los
+-- códigos de respaldo (solo su huella) y el historial de quién hizo qué.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS mfa_secret          TEXT,
+    ADD COLUMN IF NOT EXISTS mfa_enrolled_at     TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS mfa_last_step       BIGINT,
+    ADD COLUMN IF NOT EXISTS mfa_failed_attempts INTEGER NOT NULL DEFAULT 0;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_mfa_secret_chk' AND conrelid = to_regclass('users')) THEN
+    ALTER TABLE users ADD CONSTRAINT users_mfa_secret_chk CHECK (
+      mfa_secret IS NULL OR mfa_secret ~ '^enc:v1:[A-Za-z0-9_-]{24,}$');
+  END IF;
+  CREATE TABLE IF NOT EXISTS mfa_role_settings (
+    role               TEXT        NOT NULL,
+    required           BOOLEAN     NOT NULL,
+    updated_by_user_id BIGINT      REFERENCES users (id),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_role_settings_pkey PRIMARY KEY (role),
+    CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
+      'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+      'ASESOR_CALL', 'ASESOR_TIENDA')),
+    CONSTRAINT mfa_role_settings_admin_chk CHECK (role <> 'ADMINISTRADOR' OR required)
+  );
+  CREATE TABLE IF NOT EXISTS mfa_exclusions (
+    user_id          BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    added_by_user_id BIGINT      NOT NULL REFERENCES users (id),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_exclusions_pkey PRIMARY KEY (user_id)
+  );
+  CREATE TABLE IF NOT EXISTS mfa_backup_codes (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id    BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    code_hash  TEXT        NOT NULL,
+    used_at    TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_backup_codes_user_hash_key UNIQUE (user_id, code_hash)
+  );
+  CREATE TABLE IF NOT EXISTS mfa_audit (
+    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_user_id  BIGINT      NOT NULL REFERENCES users (id),
+    target_user_id BIGINT      REFERENCES users (id),
+    role           TEXT,
+    accion         TEXT        NOT NULL,
+    detalle        TEXT,
+    ip             TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mfa_audit_accion_chk CHECK (accion IN (
+      'ROL_ACTIVADO', 'ROL_DESACTIVADO', 'EXCLUSION_AGREGADA', 'EXCLUSION_QUITADA',
+      'REINICIO', 'ENROLAMIENTO', 'CODIGO_RESPALDO'))
+  );
+  CREATE INDEX IF NOT EXISTS mfa_audit_created_idx
+    ON mfa_audit (created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS mfa_audit_target_idx
+    ON mfa_audit (target_user_id, created_at DESC) WHERE target_user_id IS NOT NULL;
+  ALTER TABLE mfa_role_settings ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE mfa_exclusions    ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE mfa_backup_codes  ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE mfa_audit         ENABLE ROW LEVEL SECURITY;
+  INSERT INTO mfa_role_settings (role, required) VALUES
+    ('ADMINISTRADOR', TRUE), ('LIDER', TRUE), ('SUPERVISOR_CALL', FALSE),
+    ('SUPERVISOR_TIENDA', FALSE), ('ASESOR_CALL', FALSE), ('ASESOR_TIENDA', FALSE)
+  ON CONFLICT (role) DO NOTHING;
+END
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 6. Seguridad por filas (RLS)
 -- Con RLS activo y sin políticas, un rol que no sea el dueño de las tablas no
@@ -505,5 +621,5 @@ ALTER TABLE users                   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_sessions           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE solicitudes_cancelacion ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gestion_historial       ENABLE ROW LEVEL SECURITY;
--- role_permissions y permission_audit activan RLS en la sección 5.5, y
--- schema_marks en la 5.8.
+-- role_permissions y permission_audit activan RLS en la sección 5.5,
+-- schema_marks en la 5.8 y las tablas de la verificación en dos pasos en la 5.10.

@@ -175,11 +175,17 @@ Nunca escribas las llaves ni las contraseñas en el archivo del repositorio.
 ## Paso 7. Primer ingreso y datos de prueba
 
 1. Abre la plataforma y entra con la cédula del Administrador y la contraseña
-   temporal. La plataforma te pide cambiarla.
+   temporal. Ten a mano el celular con Google Authenticator o Microsoft
+   Authenticator: la plataforma te pide escanear un QR, escribir el código que
+   aparece en la app y guardar tus 10 códigos de respaldo. Después te pide
+   cambiar la contraseña. La guía para el usuario está en
+   [GUIA_VERIFICACION_DOS_PASOS.md](GUIA_VERIFICACION_DOS_PASOS.md).
 2. En la app, pestaña **Overview**, cada servicio debe mostrar 2 copias
    funcionando.
-3. Crea al Coordinador. El Coordinador crea a los supervisores y cada supervisor
-   a sus asesores.
+3. Crea al Líder. El Líder crea a los supervisores y cada supervisor
+   a sus asesores. El Líder también enrola su celular en su primer ingreso.
+4. Si quieres exigir la verificación a otros roles, o dejar por fuera a una
+   persona, entra a **Usuarios > Verificación en dos pasos**.
 
 Para cargar los datos de prueba, ejecuta en DBeaver (con Alt + X) los mismos
 archivos que se usaban en Supabase, en este orden: primero
@@ -328,6 +334,8 @@ base o si hay que crear una nueva y copiar los datos.
 | `function gen_salt does not exist` al cargar usuarios de prueba | Ejecuta antes `CREATE EXTENSION IF NOT EXISTS pgcrypto;` |
 | La prueba de carga dice que el primer usuario no pudo ingresar | Falta ejecutar `usuarios.sql`, la contraseña no es la de la última vez que lo ejecutaste, o la dirección está mal. |
 | No aparece **Prueba de carga** en Actions | Todavía no se ha fusionado el pull request (paso 5). |
+| La plataforma dice que el código de verificación no es correcto | La hora del celular no está en automático. En el celular, activa fecha y hora automáticas y vuelve a intentar con el código que se ve en ese momento. |
+| Un usuario perdió o cambió el celular | Un Líder o el Administrador entra a **Usuarios > Verificación en dos pasos**, busca al usuario y pulsa **Reiniciar verificación**. En su siguiente ingreso escanea un QR nuevo. |
 
 Esta configuración se preparó con la documentación vigente de DigitalOcean y se
 probó en una réplica local, pero no se ha validado todavía contra una cuenta

@@ -38,7 +38,7 @@ type Matrix map[string]map[string]bool
 // defaults es la matriz inicial. Debe coincidir con la que siembra el paso
 // "permisos por rol" de shared/dbschema (una prueba lo verifica).
 var defaults = map[string][]string{
-	RoleCoordinador:      {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
+	RoleLider:            {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
 	RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 	RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 	RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},

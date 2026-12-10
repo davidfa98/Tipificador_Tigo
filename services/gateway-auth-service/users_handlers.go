@@ -116,7 +116,7 @@ func forbiddenScope(w http.ResponseWriter, msg string) {
 //   - La entidad solo aplica a los roles de Call Center.
 //   - Un Supervisor Call solo administra usuarios de su misma entidad: se
 //     asigna sola y pedir otra es un intento fuera de su alcance.
-//   - Para quien elige (Coordinador y Administrador) debe ser una operación del
+//   - Para quien elige (Líder y Administrador) debe ser una operación del
 //     catálogo activo. Sin entidad es Mixto, que solo se acepta si está
 //     activado.
 func (a *app) resolveEntidad(ctx context.Context, uf scope.UserFilter, role string, requested *int64) (assignment, error) {
@@ -417,7 +417,7 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 // alcance se valida aquí, en el servidor, aunque la petición venga manipulada:
 // crear un rol, una entidad o una regional fuera de lo permitido responde 403.
 //
-//   - Coordinador (y Administrador): elige la entidad de un usuario de Call
+//   - Líder (y Administrador): elige la entidad de un usuario de Call
 //     Center y la tienda, y con ella la regional, de uno de tienda.
 //   - Supervisor Call: solo Asesores Call Center, y de su misma entidad, que se
 //     asigna sola.

@@ -13,7 +13,7 @@ import (
 func TestCreationMatrix(t *testing.T) {
 	allowed := map[string][]string{
 		RoleAdministrador:    AllRoles,
-		RoleCoordinador:      {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
+		RoleLider:            {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
 		RoleSupervisorCall:   {RoleAsesorCall},
 		RoleSupervisorTienda: {RoleAsesorTienda},
 		RoleAsesorCall:       {},
@@ -28,8 +28,8 @@ func TestCreationMatrix(t *testing.T) {
 		}
 	}
 	// Nadie, salvo el Administrador, crea a alguien de su mismo nivel o superior.
-	for _, actor := range []string{RoleCoordinador, RoleSupervisorCall, RoleSupervisorTienda} {
-		for _, target := range []string{RoleAdministrador, RoleCoordinador} {
+	for _, actor := range []string{RoleLider, RoleSupervisorCall, RoleSupervisorTienda} {
+		for _, target := range []string{RoleAdministrador, RoleLider} {
 			if CanManageRole(actor, target) {
 				t.Errorf("%s no puede crear %s", actor, target)
 			}
@@ -38,12 +38,12 @@ func TestCreationMatrix(t *testing.T) {
 }
 
 // La matriz inicial, rol por rol. Administran usuarios el Administrador, el
-// Coordinador y los dos supervisores (cada supervisor, solo a los asesores de
+// Líder y los dos supervisores (cada supervisor, solo a los asesores de
 // su alcance: ver el paquete scope).
 func TestDefaultMatrixByRole(t *testing.T) {
 	want := map[string][]string{
 		RoleAdministrador:    AllModules,
-		RoleCoordinador:      {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
+		RoleLider:            {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
 		RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 		RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 		RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},
@@ -61,8 +61,8 @@ func TestDefaultMatrixByRole(t *testing.T) {
 			conUsuarios = append(conUsuarios, role)
 		}
 	}
-	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleCoordinador, RoleSupervisorCall, RoleSupervisorTienda}) {
-		t.Errorf("solo Administrador, Coordinador y los supervisores administran usuarios: %v", conUsuarios)
+	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleLider, RoleSupervisorCall, RoleSupervisorTienda}) {
+		t.Errorf("solo Administrador, Líder y los supervisores administran usuarios: %v", conUsuarios)
 	}
 }
 
@@ -268,5 +268,26 @@ func TestTokenRoundTrip(t *testing.T) {
 	bad, _, _ := Sign(secret, Claims{UserID: 7, Role: "ROOT"}, time.Minute)
 	if _, err := Parse(secret, bad); err == nil {
 		t.Error("debe rechazar un rol inexistente")
+	}
+}
+
+// Un token emitido por la versión anterior con el rol COORDINADOR se acepta
+// como Líder: así nadie pierde la sesión durante el despliegue del cambio de
+// nombre. El nombre anterior no se acepta como rol en ningún otro lado.
+func TestTokenConRolAnteriorEsLider(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	tok, _, err := Sign(secret, Claims{UserID: 9, Role: LegacyRoleCoordinador}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(secret, tok)
+	if err != nil || c.Role != RoleLider {
+		t.Fatalf("el token con COORDINADOR debía leerse como Líder: %v %+v", err, c)
+	}
+	if ValidRole(LegacyRoleCoordinador) || slices.Contains(AllRoles, LegacyRoleCoordinador) {
+		t.Error("COORDINADOR ya no es un rol válido")
+	}
+	if CanonicalRole(RoleAsesorCall) != RoleAsesorCall || CanonicalRole(LegacyRoleCoordinador) != RoleLider {
+		t.Error("CanonicalRole solo cambia el nombre anterior del Líder")
 	}
 }

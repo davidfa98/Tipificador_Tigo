@@ -42,11 +42,11 @@ func call(h http.Handler, method, path, body, token string) int {
 	return rec.Code
 }
 
-// Solo el Coordinador y el Administrador administran catálogos. Cualquier
+// Solo el Líder y el Administrador administran catálogos. Cualquier
 // otro rol recibe 403 aunque llame a la API directamente.
-func TestAdministrarCatalogosSoloCoordinadorYAdministrador(t *testing.T) {
+func TestAdministrarCatalogosSoloLiderYAdministrador(t *testing.T) {
 	h, token := newTestApp(t)
-	permitidos := []string{auth.RoleCoordinador, auth.RoleAdministrador}
+	permitidos := []string{auth.RoleLider, auth.RoleAdministrador}
 
 	// Cada solicitud es inválida a propósito: quien pasa el control de rol
 	// recibe 400 y quien no lo pasa recibe 403, sin tocar la base de datos.

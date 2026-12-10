@@ -170,7 +170,7 @@ func (l limits) key() string {
 //     ella y pedir otra responde 403.
 //   - Supervisor Tienda: solo su regional (o solo su tienda, con
 //     REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA).
-//   - Coordinador y Administrador: todo, con el filtro opcional ?entidad=<id>.
+//   - Líder y Administrador: todo, con el filtro opcional ?entidad=<id>.
 //
 // Todas las consultas están acotadas por rango de fechas o por estados
 // abiertos (conjuntos pequeños) y el resultado se guarda en caché, una copia

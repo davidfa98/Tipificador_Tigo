@@ -9,6 +9,7 @@ No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herr
 - [Celular y escritorio](#celular-y-escritorio)
 - [Arquitectura](#arquitectura)
 - [Roles y permisos](#roles-y-permisos)
+- [Verificación en dos pasos](#verificación-en-dos-pasos)
 - [Reglas de negocio](#reglas-de-negocio)
 - [Ejecutar en local](#ejecutar-en-local)
 - [Pruebas](#pruebas)
@@ -96,7 +97,7 @@ Matriz inicial:
 | Rol | Formulario | Gestión | Búsqueda | Informes | Usuarios | Catálogos |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
 | Administrador | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí |
-| Coordinador | | | Sí | Sí | Sí | Sí |
+| Líder | | | Sí | Sí | Sí | Sí |
 | Supervisor Call | | | Sí | Sí | Sí | |
 | Supervisor Tienda | | Fijo: no | Sí | Sí | Sí | |
 | Asesor Call Center | | Sí | Sí | | Fijo: no | |
@@ -110,8 +111,8 @@ Las casillas marcadas como fijas no se pueden cambiar, ni desde la pantalla ni l
 
 Además:
 
-- **Quién crea usuarios.** Regla inicial: Supervisor Call, Supervisor Tienda, Coordinador y Administrador. El Administrador puede quitarle el módulo Usuarios a un rol desmarcando la casilla.
-- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos; el Coordinador, supervisores y asesores; el Supervisor Call, solo Asesor Call Center de su entidad; el Supervisor Tienda, solo Asesor Tienda de su regional. El backend rechaza cualquier otro caso con `403`. El detalle está en [Alcance por entidad y por regional](#alcance-por-entidad-y-por-regional).
+- **Quién crea usuarios.** Regla inicial: Supervisor Call, Supervisor Tienda, Líder y Administrador. El Administrador puede quitarle el módulo Usuarios a un rol desmarcando la casilla.
+- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos; el Líder, supervisores y asesores; el Supervisor Call, solo Asesor Call Center de su entidad; el Supervisor Tienda, solo Asesor Tienda de su regional. El backend rechaza cualquier otro caso con `403`. El detalle está en [Alcance por entidad y por regional](#alcance-por-entidad-y-por-regional).
 - **El Administrador usa todos los módulos.** Como no pertenece a una tienda, en el Formulario elige la regional y la tienda. Lo que gestione o registre aparece a su nombre en los informes.
 - Un cambio de permisos aplica en el backend en segundos (`PERMISSIONS_CACHE_SECONDS`, 5 por defecto), sin que nadie tenga que salir y volver a entrar. El menú de quien ya está dentro se ajusta solo: de inmediato si intenta usar un módulo que ya no tiene, o en la siguiente renovación de su sesión (máximo 10 minutos).
 - La matriz inicial y las casillas fijas están en `services/shared/auth`.
@@ -126,7 +127,7 @@ Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve y a 
 | Rol | Qué solicitudes ve | A quién crea y administra |
 | --- | --- | --- |
 | Administrador | Todas | Todos los roles |
-| Coordinador | Todas | Supervisores y asesores; elige la entidad o la regional de cada uno |
+| Líder | Todas | Supervisores y asesores; elige la entidad o la regional de cada uno |
 | Supervisor Call | Solo las de su entidad (Búsqueda e Informes) | Solo Asesores Call Center de su entidad |
 | Asesor Call Center | Solo las de su entidad (cola, toma manual y automática, retoma y Búsqueda) | Nadie |
 | Supervisor Tienda | Solo las de su regional (Búsqueda e Informes) | Solo Asesores Tienda de su regional |
@@ -138,13 +139,37 @@ Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve y a 
 
 **Cambio inmediato.** El alcance se lee de la base en cada petición. Si a un asesor le cambian la entidad, aplica en su siguiente consulta, sin volver a entrar: deja de ver las solicitudes de la entidad anterior, incluidas las que tenía por retomar, que puede asumir otro asesor de esa entidad buscándolas en **Búsqueda**. La gestión que tenga en curso en ese momento sí la puede terminar.
 
-**Informes.** El Supervisor Call ve el informe de su entidad y no puede cambiar el filtro. El Supervisor Tienda ve el de su regional. Coordinador y Administrador ven todo, con filtro por entidad y la tarjeta "Cola por entidad".
+**Informes.** El Supervisor Call ve el informe de su entidad y no puede cambiar el filtro. El Supervisor Tienda ve el de su regional. Líder y Administrador ven todo, con filtro por entidad y la tarjeta "Cola por entidad".
 
 #### Entidad Mixto (desactivada)
 
 Mixto era la entidad "todas las operaciones": un usuario de Call Center sin entidad (`users.entidad_id` en `NULL`). Está **desactivada**: no aparece en las listas ni se puede asignar. La lógica se conserva en el código y en la base, y se vuelve a activar con `ENTIDAD_MIXTO_ENABLED=true` en `gateway-auth-service`, `leads-queue-service` y `search-reporting-service` (el mismo valor en los tres).
 
 Mientras esté desactivada, un Asesor Call Center o un Supervisor Call que siga sin entidad no ve solicitudes ni informes, y el supervisor no administra usuarios: la pantalla le avisa que le falta la entidad. Nada se reasigna solo. `database/usuarios_en_mixto.sql` lista esos usuarios, con lo que ha gestionado cada uno por entidad, y trae las plantillas para pasarlos a Tigo o a Coltel. También se puede hacer en **Usuarios**, con el filtro "Sin entidad".
+
+## Verificación en dos pasos
+
+Además de la cédula y la contraseña, la plataforma puede pedir un código de 6 dígitos de una app autenticadora en el celular: **Google Authenticator** o **Microsoft Authenticator** (TOTP estándar, RFC 6238). No usa SMS, correo ni servicios externos, y no tiene costo. La guía de una página para el usuario está en [docs/GUIA_VERIFICACION_DOS_PASOS.md](docs/GUIA_VERIFICACION_DOS_PASOS.md).
+
+**Ingreso.** Cédula y contraseña, y luego el código que muestra la app. La primera vez la pantalla muestra un QR para enrolar el celular (y la clave para escribirla a mano si la cámara no lo lee), pide un código para confirmar y entrega **10 códigos de respaldo** de un solo uso, que el usuario debe guardar antes de entrar. Si no tiene el celular a mano, entra con uno de esos códigos.
+
+- Se acepta el código del momento y el de 30 segundos antes o después, por si la hora del celular está un poco corrida. Cada código sirve una sola vez.
+- Los códigos errados se cuentan como la contraseña: con `LOGIN_MAX_ATTEMPTS` (5) errados la cuenta se bloquea `LOGIN_LOCK_MINUTES` (15) minutos, y también suman al bloqueo por dirección IP.
+- Después de la contraseña hay `MFA_CHALLENGE_MINUTES` (5) minutos para escribir el código; luego hay que empezar de nuevo.
+- El secreto de cada usuario se guarda cifrado con `DATA_ENCRYPTION_KEY` (AES-256-GCM) y los códigos de respaldo solo como huella HMAC; ninguno queda legible en la base.
+
+**Configuración.** En **Usuarios > Verificación en dos pasos**, que solo ven el Administrador y el Líder (cualquier otro rol recibe `403` del backend aunque llame a la API):
+
+| Rol | Estado inicial |
+| --- | --- |
+| Administrador | Obligatoria. No se puede apagar |
+| Líder | Obligatoria |
+| Supervisor Call, Supervisor Tienda, Asesor Call Center, Asesor Tienda | Apagada |
+
+- **Interruptor por rol.** Encenderlo hace que todos los usuarios de ese rol enrolen su celular en su siguiente ingreso. Apagarlo no borra lo que ya enrolaron: si se vuelve a encender, siguen usando la misma app.
+- **Lista de exclusión.** A quien esté en ella no se le pide el código aunque su rol lo exija. El Administrador no puede quedar en la lista.
+- **Reiniciar verificación** (celular perdido o cambiado). Borra el secreto y los códigos de respaldo del usuario, le quita el bloqueo por intentos y cierra sus sesiones. En su siguiente ingreso enrola el celular de nuevo. Un Líder no puede reiniciar la de un Administrador.
+- **Historial.** Al final de la misma pantalla queda quién, cuándo y qué: cambios de los interruptores, altas y bajas en la lista de exclusión, reinicios, enrolamientos y uso de códigos de respaldo (tabla `mfa_audit`).
 
 ## Reglas de negocio
 
@@ -188,7 +213,7 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 | Cédula (usuario de ingreso) | Rol |
 | --- | --- |
 | `1000000001` | Administrador |
-| `1000000002` | Coordinador |
+| `1000000002` | Líder |
 | `1000000003` | Supervisor Call, entidad Tigo |
 | `1000000009` | Supervisor Call, entidad Coltel |
 | `1000000004` | Supervisor Tienda (Bogota, regional Bogota) |
@@ -198,6 +223,8 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 | `1000000008` | Asesor Tienda (Medellin, regional Norte) |
 
 Son cédulas inventadas, solo para desarrollo.
+
+El Administrador y el Líder tienen la [verificación en dos pasos](#verificación-en-dos-pasos) obligatoria: en su primer ingreso piden escanear un QR con Google Authenticator o Microsoft Authenticator. Los demás usuarios de prueba entran solo con la contraseña.
 
 Para empezar de cero: `docker compose down -v`.
 
@@ -265,7 +292,7 @@ Toda la plataforma corre en DigitalOcean. **La guía paso a paso, pensada para s
    | Variable | Dónde | Valor |
    | --- | --- | --- |
    | `JWT_SECRET` | Nivel de app | Genera una con `openssl rand -base64 48` |
-   | `DATA_ENCRYPTION_KEY` | Nivel de app | Llave de cifrado de cédula y teléfonos. Genera una con `openssl rand -base64 32` y **guarda una copia en un lugar seguro** |
+   | `DATA_ENCRYPTION_KEY` | Nivel de app | Llave de cifrado de cédula, teléfonos y verificación en dos pasos. Genera una con `openssl rand -base64 32` y **guarda una copia en un lugar seguro** |
    | `BOOTSTRAP_ADMIN_USERNAME` | `gateway-auth-service` | Cédula del primer Administrador, solo números |
    | `BOOTSTRAP_ADMIN_PASSWORD` | `gateway-auth-service` | Contraseña temporal del primer Administrador (8 o más caracteres, con letras y números) |
 
@@ -275,7 +302,7 @@ El despliegue falla a propósito mientras esas variables tengan el texto `REEMPL
 
 **Guardar el App Spec reemplaza toda la configuración.** En una app que ya existe, copia primero el bloque `domains:` y las variables cifradas (`EV[...]`) de la configuración anterior; lo que no esté en el archivo nuevo se pierde.
 
-**Llave de cifrado.** Si `DATA_ENCRYPTION_KEY` se pierde, la cédula y los teléfonos ya guardados no se pueden recuperar, tampoco los de un respaldo. No la cambies después de salir en vivo: la plataforma no tiene rotación de llave.
+**Llave de cifrado.** Si `DATA_ENCRYPTION_KEY` se pierde, la cédula y los teléfonos ya guardados no se pueden recuperar, tampoco los de un respaldo, y todos los usuarios con verificación en dos pasos tendrían que enrolar el celular de nuevo. No la cambies después de salir en vivo: la plataforma no tiene rotación de llave.
 
 **Verificación anti-bot (opcional).** En el panel de Cloudflare, sección **Turnstile**, crea un widget para el dominio de la app. Agrega en `gateway-auth-service` las variables `TURNSTILE_SITE_KEY` (pública) y `TURNSTILE_SECRET_KEY` (cifrada). Con las dos definidas, el ingreso exige la verificación; sin ellas, no la pide. Deben ir las dos o ninguna.
 
@@ -287,8 +314,8 @@ El despliegue falla a propósito mientras esas variables tengan el texto `REEMPL
 
 ### Primer ingreso
 
-1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. La plataforma te obliga a cambiarla. Esa variable debe ser una cédula (solo números): con otro valor el servicio no arranca mientras no exista un Administrador.
-2. Crea al Coordinador. El Coordinador crea a los supervisores y cada supervisor crea a sus asesores.
+1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. Ten a mano el celular con Google Authenticator o Microsoft Authenticator: la plataforma te pide escanear el QR, confirmar un código y guardar tus 10 códigos de respaldo, y después te obliga a cambiar la contraseña. Esa variable debe ser una cédula (solo números): con otro valor el servicio no arranca mientras no exista un Administrador.
+2. Crea al Líder. El Líder crea a los supervisores y cada supervisor crea a sus asesores. El Líder también enrola su celular en su primer ingreso.
 3. Cuando el Administrador ya exista puedes borrar `BOOTSTRAP_ADMIN_PASSWORD` en DigitalOcean; solo se usa si no hay ningún Administrador.
 
 ### Actualizar la versión
@@ -303,9 +330,18 @@ Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base
 4. No hay variables nuevas obligatorias. `ENTIDAD_MIXTO_ENABLED` vale `false` si no existe. `REPORT_SCOPE_SUPERVISOR_TIENDA` ahora acepta `REGIONAL` (por defecto) o `TIENDA`; el valor anterior `ALL` se trata como `REGIONAL`.
 5. Fusiona. Al arrancar, los servicios crean el índice `solicitudes_abiertas_regional_idx` y le dan el módulo Usuarios al Supervisor Tienda una sola vez, salvo que el Administrador ya hubiera cambiado esa casilla.
 
+**Si la base viene de una versión anterior a la verificación en dos pasos** (rol Coordinador):
+
+1. No hay SQL manual. Al arrancar, los servicios cambian en una sola transacción el rol `COORDINADOR` por `LIDER` en los usuarios, en sus permisos (incluidos los que el Administrador haya cambiado) y en el historial de permisos, y crean las tablas de la verificación en dos pasos. Los usuarios, sus contraseñas y sus permisos quedan iguales.
+2. `gateway-auth-service` ahora usa `DATA_ENCRYPTION_KEY`. En DigitalOcean ya está a nivel de app, así que no hay que agregarla; en otro entorno, dásela al gateway con el mismo valor que la cola y la búsqueda.
+3. Variables nuevas opcionales en `gateway-auth-service`: `MFA_ISSUER` (por defecto "Tipificador Tigo") y `MFA_CHALLENGE_MINUTES` (por defecto 5).
+4. Avisa antes al Administrador y a los Líderes: en su siguiente ingreso la plataforma les pide enrolar el celular. Comparte con ellos la [guía de una página](docs/GUIA_VERIFICACION_DOS_PASOS.md).
+5. Mientras App Platform cambia las copias viejas por las nuevas (un par de minutos), un Líder que esté dentro puede tener que volver a entrar. Hazlo en un horario tranquilo. Al terminar, las sesiones que sigan abiertas funcionan: un token con el rol anterior se acepta como Líder.
+6. Para volver a la versión anterior: despliega la versión anterior y, apenas termine, ejecuta `database/revertir_rol_lider.sql`, que devuelve el rol a `COORDINADOR`. No borra nada: las tablas de la verificación quedan y la versión anterior las ignora.
+
 ## Operación diaria
 
-**Ajustar catálogos.** Solo el Coordinador y el Administrador lo hacen desde el módulo **Catálogos**; el cambio aplica de inmediato. También se puede por SQL:
+**Ajustar catálogos.** Solo el Líder y el Administrador lo hacen desde el módulo **Catálogos**; el cambio aplica de inmediato. También se puede por SQL:
 
 ```sql
 -- Nuevo resultado que cierra la gestión
@@ -319,9 +355,13 @@ UPDATE catalog_items SET is_active = FALSE
 
 Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cliente entregue la lista final. Los cambios hechos por SQL tardan hasta 30 segundos en verse por la caché de catálogos.
 
+**Celular perdido o cambiado.** El Líder o el Administrador entra a **Usuarios > Verificación en dos pasos**, busca al usuario y pulsa **Reiniciar verificación**. En su siguiente ingreso el usuario escanea un QR nuevo. Si solo olvidó el celular ese día, puede entrar con uno de sus códigos de respaldo.
+
+**Exigir la verificación a otro rol.** En la misma pantalla, enciende el interruptor del rol. Para dejar por fuera a una persona puntual, búscala y pulsa **Excluir**.
+
 **Cambiar permisos de un rol.** El Administrador entra a **Usuarios > Roles y permisos**, marca o desmarca las casillas y guarda. La pantalla muestra los cambios antes de confirmarlos y el historial queda al final de la misma página.
 
-**Apoyar una cola represada.** En **Informes**, la tarjeta "Cola por entidad" muestra cuánto hay pendiente en cada operación. Para mover asesores, el Coordinador entra a **Usuarios**, edita al asesor y le cambia la entidad. Aplica de inmediato.
+**Apoyar una cola represada.** En **Informes**, la tarjeta "Cola por entidad" muestra cuánto hay pendiente en cada operación. Para mover asesores, el Líder entra a **Usuarios**, edita al asesor y le cambia la entidad. Aplica de inmediato.
 
 **Informes del Supervisor Tienda.** Ve las tiendas de su regional. Para limitarlo solo a su tienda, pon `REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA` en `search-reporting-service`.
 
@@ -351,6 +391,7 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 ## Seguridad
 
 - Contraseñas con bcrypt (costo 12). Las contraseñas temporales se muestran una sola vez y nunca se guardan en claro.
+- **Verificación en dos pasos** con app autenticadora (TOTP), obligatoria para Administrador y Líder y configurable para los demás roles. Ver [Verificación en dos pasos](#verificación-en-dos-pasos).
 - Token de acceso de 10 minutos que vive solo en la memoria del navegador. La sesión se renueva con una cookie `HttpOnly`, `Secure` y `SameSite=Strict` que JavaScript no puede leer.
 - Cierre de sesión a los 30 minutos de inactividad y tope de 8 horas por sesión. Desactivar un usuario o restablecer su contraseña cierra sus sesiones.
 - **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de intentos por minuto por dirección IP (20 por defecto, 120 por copia en producción); bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.

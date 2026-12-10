@@ -45,7 +45,7 @@ func TestSolicitudesPorRolYEntidad(t *testing.T) {
 		want []solicitud
 	}{
 		{"Administrador: todo", usuario(auth.RoleAdministrador, nil, nil, nil, false), todas},
-		{"Coordinador: todo", usuario(auth.RoleCoordinador, nil, nil, nil, false), todas},
+		{"Líder: todo", usuario(auth.RoleLider, nil, nil, nil, false), todas},
 		{"Asesor Call Tigo: solo Tigo", usuario(auth.RoleAsesorCall, ptr(tigo), nil, nil, false), []solicitud{tigoBogota, tigoSur}},
 		{"Asesor Call Coltel: solo Coltel", usuario(auth.RoleAsesorCall, ptr(coltel), nil, nil, false), []solicitud{coltelBogota, coltelSur}},
 		{"Supervisor Call Tigo: solo Tigo", usuario(auth.RoleSupervisorCall, ptr(tigo), nil, nil, false), []solicitud{tigoBogota, tigoSur}},
@@ -143,9 +143,9 @@ func TestUsuariosPorRolYAlcance(t *testing.T) {
 		asesorSinEnt   = persona{"Asesor Call sin entidad", auth.RoleAsesorCall, nil, nil, nil}
 		asesorBogota   = persona{"Asesor Tienda Bogotá", auth.RoleAsesorTienda, nil, ptr(bogota), ptr(tiendaBog)}
 		asesorSur      = persona{"Asesor Tienda Sur", auth.RoleAsesorTienda, nil, ptr(sur), ptr(tiendaS)}
-		coordinador    = persona{"Coordinador", auth.RoleCoordinador, nil, nil, nil}
+		lider          = persona{"Lider", auth.RoleLider, nil, nil, nil}
 		administrador  = persona{"Administrador", auth.RoleAdministrador, nil, nil, nil}
-		todos          = []persona{supCallTigo, supTiendaBog, asesorTigo, asesorColtel, asesorSinEnt, asesorBogota, asesorSur, coordinador, administrador}
+		todos          = []persona{supCallTigo, supTiendaBog, asesorTigo, asesorColtel, asesorSinEnt, asesorBogota, asesorSur, lider, administrador}
 		supervisados   = []persona{supCallTigo, supTiendaBog, asesorTigo, asesorColtel, asesorSinEnt, asesorBogota, asesorSur}
 		asesoresDeCall = []persona{asesorTigo, asesorColtel, asesorSinEnt}
 	)
@@ -155,7 +155,7 @@ func TestUsuariosPorRolYAlcance(t *testing.T) {
 		want []persona
 	}{
 		{"Administrador: a todos", usuario(auth.RoleAdministrador, nil, nil, nil, false), todos},
-		{"Coordinador: supervisores y asesores", usuario(auth.RoleCoordinador, nil, nil, nil, false), supervisados},
+		{"Líder: supervisores y asesores", usuario(auth.RoleLider, nil, nil, nil, false), supervisados},
 		{"Supervisor Call Tigo: asesores call de Tigo", usuario(auth.RoleSupervisorCall, ptr(tigo), nil, nil, false), []persona{asesorTigo}},
 		{"Supervisor Call Coltel: asesores call de Coltel", usuario(auth.RoleSupervisorCall, ptr(coltel), nil, nil, false), []persona{asesorColtel}},
 		{"Supervisor Call sin entidad, Mixto desactivado: a nadie", usuario(auth.RoleSupervisorCall, nil, nil, nil, false), nil},
@@ -205,7 +205,7 @@ func TestEntityLabel(t *testing.T) {
 		{Scope{Role: auth.RoleAsesorCall}, "Sin entidad"},
 		{Scope{Role: auth.RoleAsesorCall, Mixto: true}, "Mixto"},
 		{Scope{Role: auth.RoleAdministrador}, AllEntitiesLabel},
-		{Scope{Role: auth.RoleCoordinador}, AllEntitiesLabel},
+		{Scope{Role: auth.RoleLider}, AllEntitiesLabel},
 		{Scope{Role: auth.RoleAsesorTienda, EntidadID: ptr(tigo), Entidad: str("Tigo")}, AllEntitiesLabel},
 	}
 	for _, tc := range cases {

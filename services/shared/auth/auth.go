@@ -20,16 +20,30 @@ import (
 // Roles del sistema.
 const (
 	RoleAdministrador    = "ADMINISTRADOR"
-	RoleCoordinador      = "COORDINADOR"
+	RoleLider            = "LIDER"
 	RoleSupervisorCall   = "SUPERVISOR_CALL"
 	RoleSupervisorTienda = "SUPERVISOR_TIENDA"
 	RoleAsesorCall       = "ASESOR_CALL"
 	RoleAsesorTienda     = "ASESOR_TIENDA"
 )
 
+// LegacyRoleCoordinador es el nombre anterior del rol Líder. La base ya no lo
+// guarda (el paso "rol Líder" de shared/dbschema lo cambia al arrancar), pero
+// un token emitido por la versión anterior durante el despliegue puede traerlo
+// todavía: se acepta como Líder hasta que venza, a los pocos minutos.
+const LegacyRoleCoordinador = "COORDINADOR"
+
+// CanonicalRole devuelve el nombre vigente del rol: COORDINADOR pasa a LIDER.
+func CanonicalRole(role string) string {
+	if role == LegacyRoleCoordinador {
+		return RoleLider
+	}
+	return role
+}
+
 // AllRoles lista todos los roles válidos.
 var AllRoles = []string{
-	RoleAdministrador, RoleCoordinador, RoleSupervisorCall,
+	RoleAdministrador, RoleLider, RoleSupervisorCall,
 	RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda,
 }
 
@@ -40,10 +54,10 @@ var AllRoles = []string{
 // su entidad o a su regional (paquete scope).
 var creatable = map[string][]string{
 	RoleAdministrador: AllRoles,
-	// El Coordinador crea a los supervisores, eligiendo su entidad o su
+	// El Líder crea a los supervisores, eligiendo su entidad o su
 	// regional. También administra asesores, porque es quien puede pasarlos de
 	// una entidad o de una regional a otra: un supervisor no sale de la suya.
-	RoleCoordinador: {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
+	RoleLider: {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
 	// Solo asesores de Call Center de su misma entidad.
 	RoleSupervisorCall: {RoleAsesorCall},
 	// Solo asesores de tienda de su misma regional.
@@ -115,6 +129,7 @@ func Parse(secret []byte, token string) (*Claims, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.Role = CanonicalRole(c.Role)
 	if c.UserID <= 0 || !ValidRole(c.Role) {
 		return nil, errors.New("token sin identidad válida")
 	}

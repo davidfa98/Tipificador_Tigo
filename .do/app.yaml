@@ -57,9 +57,10 @@ envs:
     scope: RUN_TIME
     type: SECRET
     value: "REEMPLAZAR_EN_DIGITALOCEAN"
-  # Llave de cifrado de la cédula y los teléfonos (openssl rand -base64 32).
-  # Guarda una copia segura: si se pierde, los datos cifrados y los respaldos
-  # no se pueden leer.
+  # Llave de cifrado de la cédula, los teléfonos y el secreto de la
+  # verificación en dos pasos (openssl rand -base64 32). La usan el gateway,
+  # la cola y la búsqueda. Guarda una copia segura: si se pierde, los datos
+  # cifrados y los respaldos no se pueden leer.
   - key: DATA_ENCRYPTION_KEY
     scope: RUN_TIME
     type: SECRET
@@ -176,6 +177,15 @@ services:
       # agrega las dos variables en el panel para activarla, o ninguna.
       #   TURNSTILE_SITE_KEY    (llave pública)
       #   TURNSTILE_SECRET_KEY  (secreta, marcada como Encrypt)
+      # Verificación en dos pasos. Nombre que muestra la app autenticadora del
+      # celular y minutos para escribir el código después de la contraseña.
+      # Qué roles la exigen se configura en Usuarios > Verificación en dos pasos.
+      - key: MFA_ISSUER
+        scope: RUN_TIME
+        value: "Tipificador Tigo"
+      - key: MFA_CHALLENGE_MINUTES
+        scope: RUN_TIME
+        value: "5"
       # Cédula del primer Administrador, solo números. Solo se usa si todavía no
       # existe ningún Administrador (por ejemplo, con una base recién creada).
       - key: BOOTSTRAP_ADMIN_USERNAME

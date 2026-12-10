@@ -20,6 +20,7 @@ import (
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 )
 
@@ -52,7 +53,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 		t.Fatal(err)
 	}
 	// La base de pruebas puede venir de una versión anterior del esquema.
-	if pending := dbschema.Apply(ctx, pool, dbschema.Common(), time.Hour); len(pending) > 0 {
+	if pending := dbschema.Apply(ctx, pool, append(dbschema.Common(), dbschema.TwoStepVerification), time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
 	// Sin copia en memoria: cada petición lee la matriz de permisos de la base.
@@ -62,8 +63,13 @@ func testApp(t *testing.T) (*app, context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cipher, err := pii.New("c29sby1kZXNhcnJvbGxvLWxvY2FsLTAwMDAwMDAwMDA=")
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &app{
-		pool: pool, guard: guard, perms: perms, turnstile: ts,
+		pool: pool, guard: guard, perms: perms, turnstile: ts, cipher: cipher,
+		mfa:     mfaConfig{issuer: "Tipificador Tigo", challengeTTL: 5 * time.Minute},
 		limiter: ratelimit.New(1000, time.Minute), failures: ratelimit.New(1000, 15*time.Minute),
 		passwords: newPasswordGate(4, 30*time.Second),
 		cfg: settings{
@@ -348,7 +354,7 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 		{"sin coincidencias", q("q", f.tag+" inexistente"), 0},
 		{"comodín escrito como texto", q("q", f.tag+" %"), 0},
 		{"rol", q("q", f.tag, "role", auth.RoleAsesorTienda), 5},
-		{"rol sin usuarios con la marca", q("q", f.tag, "role", auth.RoleCoordinador), 0},
+		{"rol sin usuarios con la marca", q("q", f.tag, "role", auth.RoleLider), 0},
 		{"rol que no existe", q("q", f.tag, "role", "DUEÑO"), 0},
 		{"inactivos", q("q", f.tag, "estado", "inactivos"), 4},
 		{"activos", q("q", f.tag, "estado", "activos"), 46},
