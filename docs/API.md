@@ -36,7 +36,7 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 | 422 | `validation_error`, `invalid_matrix`, `locked_permission` | Errores por campo en `fields`, o una matriz de permisos inválida o con una casilla fija |
 | 423 | `account_locked` | Cuenta bloqueada por intentos fallidos |
 | 429 | `too_many_requests`, `too_many_failures` | Demasiados intentos de ingreso, o demasiados envíos o búsquedas por minuto. Trae la cabecera `Retry-After` |
-| 503 | `bot_check_unavailable` | No se pudo consultar la verificación anti-bot; el ingreso se rechaza |
+| 503 | `bot_check_unavailable`, `login_busy` | No se pudo consultar la verificación anti-bot, o hay demasiadas personas ingresando en ese instante. `login_busy` trae `Retry-After: 5`, no cuenta como intento fallido y basta con reintentar |
 
 ## gateway-auth-service
 
@@ -126,4 +126,9 @@ Este servicio no expone ninguna operación de escritura.
 
 ## Salud
 
-Cada servicio responde `GET /healthz` con `{"service": "...", "status": "ok"}` y comprueba la conexión a la base de datos.
+Cada servicio responde dos comprobaciones, pensadas para la plataforma de despliegue:
+
+| Ruta | Qué comprueba | Para qué se usa |
+| --- | --- | --- |
+| `GET /healthz` | Que el servicio responde y llega a la base de datos. Devuelve `{"service": "...", "status": "ok"}`, o `503` si la base no contesta. | Disponibilidad: mientras falle, esa copia no recibe tráfico. |
+| `GET /livez` | Solo que el proceso responde. Devuelve `{"status": "ok"}` sin consultar la base. | Vida: si deja de responder, la plataforma reinicia la copia. Una caída de la base no reinicia los servicios. |

@@ -1,6 +1,6 @@
 # Plataforma Operativa de Gestión de Cancelaciones
 
-Herramienta interna para registrar solicitudes de cancelación en tienda y gestionarlas desde el Call Center en orden de llegada. Está construida con microservicios en Go, una interfaz en React con Semantic UI y PostgreSQL (Supabase).
+Herramienta interna para registrar solicitudes de cancelación en tienda y gestionarlas desde el Call Center en orden de llegada. Está construida con microservicios en Go, una interfaz en React con Semantic UI y PostgreSQL. En producción corre completa en DigitalOcean: los servicios en App Platform, con dos copias de cada uno, y la base en PostgreSQL gestionado.
 
 No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herramienta de trabajo rápida para asesores y supervisores.
 
@@ -12,13 +12,13 @@ No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herr
 - [Reglas de negocio](#reglas-de-negocio)
 - [Ejecutar en local](#ejecutar-en-local)
 - [Pruebas](#pruebas)
-- [Despliegue en Supabase y DigitalOcean](#despliegue-en-supabase-y-digitalocean)
+- [Despliegue en DigitalOcean](#despliegue-en-digitalocean)
 - [Operación diaria](#operación-diaria)
 - [Capacidad y escalamiento](#capacidad-y-escalamiento)
 - [Seguridad](#seguridad)
 - [Pendientes y límites conocidos](#pendientes-y-límites-conocidos)
 
-La referencia de la API está en [docs/API.md](docs/API.md).
+La referencia de la API está en [docs/API.md](docs/API.md) y la guía de despliegue paso a paso en [docs/DIGITALOCEAN.md](docs/DIGITALOCEAN.md).
 
 ## Celular y escritorio
 
@@ -51,7 +51,7 @@ Hay más capturas en [docs/capturas](docs/capturas).
    catálogos y reglas de     formulario, cola FIFO,   búsqueda (solo lectura)
    gobernanza de datos       gestión y liberación     e informes con caché
               └────────────────────────┼─────────────────────────┘
-                              PostgreSQL (Supabase, pooler)
+                  PostgreSQL gestionado (pool de conexiones en modo transacción)
 ```
 
 | Componente | Puerto | Responsabilidad |
@@ -72,14 +72,19 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 ├── docker-compose.yml        Ejecución local completa
 ├── .env.example              Variables de entorno (sin secretos)
 ├── .do/app.yaml              Especificación de DigitalOcean App Platform
-├── .github/workflows/ci.yml  Pruebas automáticas
+├── .github/workflows/
+│   ├── ci.yml                Pruebas automáticas
+│   └── prueba-de-carga.yml   Prueba de carga contra el despliegue, lanzada a mano
 ├── database/
 │   ├── schema.sql            Tablas, restricciones e índices
 │   ├── seed_catalogs.sql     Catálogos iniciales
 │   └── seed_dev_users.sql    Usuarios de prueba (solo local)
 ├── services/                 Microservicios en Go
+│   └── loadtest/             Herramienta de prueba de carga
 ├── frontend-ui/              React + Semantic UI
-└── docs/API.md               Contratos REST
+└── docs/
+    ├── API.md                Contratos REST
+    └── DIGITALOCEAN.md       Guía de despliegue paso a paso
 ```
 
 ## Roles y permisos
@@ -219,54 +224,57 @@ cd frontend-ui && npm run build
 
 Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprueban que nadie recibe una solicitud repetida, que se respeta el orden FIFO y que una solicitud abandonada vuelve a su lugar. También hay pruebas por rol de la matriz de permisos (incluidas las casillas fijas y el historial), de la cola por entidad, de los datos ocultos, del cifrado de lo que ya existía, del bloqueo de intentos de ingreso y de los límites de envío. GitHub Actions ejecuta todo en cada pull request y además levanta la plataforma completa con Docker Compose.
 
-## Despliegue en Supabase y DigitalOcean
+En producción los servicios llegan a la base por un pool de conexiones en modo transacción (PgBouncer), que no admite funciones de sesión. Por eso GitHub Actions repite las pruebas de integración de los cuatro servicios a través de un PgBouncer real.
 
-### 1. Base de datos en Supabase
+**Prueba de carga.** `services/loadtest` simula asesores de tienda, asesores de call y supervisores conectados a la vez, y mide tiempos y fallos. Se corre desde un computador o, sin instalar nada, desde la pestaña Actions de GitHub. Nunca con la plataforma en operación. Ver [services/loadtest/README.md](services/loadtest/README.md).
 
-1. Crea un proyecto en Supabase. Elige una región cercana a la de DigitalOcean (por ejemplo, este de Estados Unidos si la app queda en `nyc`).
-2. En **SQL Editor** ejecuta, en este orden, el contenido de `database/schema.sql` y luego `database/seed_catalogs.sql`. **No ejecutes `seed_dev_users.sql`**: son usuarios de prueba con contraseña conocida.
-3. En **Connect**, copia la cadena de **Transaction pooler** (puerto `6543`) y agrégale `?sslmode=require` al final. Esa es tu `DATABASE_URL`.
+## Despliegue en DigitalOcean
 
-El esquema activa RLS en todas las tablas sin políticas. Así la API pública de datos de Supabase no puede leer ni escribir nada; solo los microservicios, que se conectan como dueños de las tablas.
+Toda la plataforma corre en DigitalOcean. **La guía paso a paso, pensada para seguirla desde el panel sin usar la terminal, está en [docs/DIGITALOCEAN.md](docs/DIGITALOCEAN.md).** Este es el resumen.
 
-### 2. Aplicación en DigitalOcean App Platform
+| Pieza | Copias | Tamaño | Costo al mes |
+| --- | --- | --- | --- |
+| Cada uno de los 4 servicios | 2 | 1 procesador compartido, 1 GB (`apps-s-1vcpu-1gb`) | 24 USD por servicio |
+| Interfaz | Sitio estático | | Sin costo |
+| PostgreSQL gestionado, versión 16 | 1 nodo | 2 procesadores, 4 GB | 61 USD |
+| **Total aproximado** | | | **157 USD** |
 
-1. Fusiona el código en `main`.
-2. Crea la app a partir de `.do/app.yaml`:
-   - Con la terminal: `doctl apps create --spec .do/app.yaml`
-   - O desde el panel: **Create App**, conecta el repositorio y luego pega el archivo en **Settings > App Spec > Edit**.
-3. En **Settings**, edita estas variables y márcalas como cifradas (**Encrypt**):
+1. **Base de datos.** Se crea en el panel (**Databases**) con el nombre `tipificador-db`, en el mismo centro de datos de la app (NYC1), junto con un pool de conexiones llamado `poolapp` en modo transacción.
+2. **Esquema.** Con un cliente SQL (por ejemplo DBeaver) conectado directo a la base, se ejecutan `database/schema.sql` y `database/seed_catalogs.sql`. **No ejecutes `seed_dev_users.sql`**: son usuarios de prueba con contraseña conocida.
+3. **Aplicación.** `.do/app.yaml` describe los servicios, sus copias, las comprobaciones de salud, los avisos y la conexión a la base. Se pega en **Settings > App Spec > Edit** (o `doctl apps create --spec .do/app.yaml` para una app nueva) y se llenan estos valores en el panel, nunca en el repositorio:
 
    | Variable | Dónde | Valor |
    | --- | --- | --- |
-   | `DATABASE_URL` | Nivel de app | La cadena del pooler de Supabase |
    | `JWT_SECRET` | Nivel de app | Genera una con `openssl rand -base64 48` |
    | `DATA_ENCRYPTION_KEY` | Nivel de app | Llave de cifrado de cédula y teléfonos. Genera una con `openssl rand -base64 32` y **guarda una copia en un lugar seguro** |
+   | `BOOTSTRAP_ADMIN_USERNAME` | `gateway-auth-service` | Cédula del primer Administrador, solo números |
    | `BOOTSTRAP_ADMIN_PASSWORD` | `gateway-auth-service` | Contraseña temporal del primer Administrador (8 o más caracteres, con letras y números) |
 
-4. Guarda. La app se vuelve a desplegar sola.
+   `DATABASE_URL` no se escribe a mano: el valor `${db.poolapp.DATABASE_URL}` le pide a App Platform la cadena de conexión del pool, y al conectar la base así la app queda sola entre las fuentes de confianza de la base.
 
-El primer despliegue falla a propósito mientras esas variables tengan el texto `REEMPLAZAR_EN_DIGITALOCEAN`: los servicios no arrancan con una llave corta ni con una base inválida. Nunca escribas los valores reales en el archivo del repositorio.
+El despliegue falla a propósito mientras esas variables tengan el texto `REEMPLAZAR_EN_DIGITALOCEAN`: los servicios no arrancan con una llave corta ni con una base inválida, y App Platform deja corriendo la versión anterior.
 
-**Llave de cifrado.** Si `DATA_ENCRYPTION_KEY` se pierde, la cédula y los teléfonos ya guardados no se pueden recuperar. No la cambies después de salir en vivo: la plataforma no tiene rotación de llave.
+**Guardar el App Spec reemplaza toda la configuración.** En una app que ya existe, copia primero el bloque `domains:` y las variables cifradas (`EV[...]`) de la configuración anterior; lo que no esté en el archivo nuevo se pierde.
+
+**Llave de cifrado.** Si `DATA_ENCRYPTION_KEY` se pierde, la cédula y los teléfonos ya guardados no se pueden recuperar, tampoco los de un respaldo. No la cambies después de salir en vivo: la plataforma no tiene rotación de llave.
 
 **Verificación anti-bot (opcional).** En el panel de Cloudflare, sección **Turnstile**, crea un widget para el dominio de la app. Agrega en `gateway-auth-service` las variables `TURNSTILE_SITE_KEY` (pública) y `TURNSTILE_SECRET_KEY` (cifrada). Con las dos definidas, el ingreso exige la verificación; sin ellas, no la pide. Deben ir las dos o ninguna.
 
-**HTTPS.** App Platform entrega el certificado y redirige `http` a `https` en el borde. Con `COOKIE_SECURE=true` el gateway agrega la cabecera HSTS y la cookie de sesión solo viaja por HTTPS. Con `DB_REQUIRE_TLS=true` los servicios no arrancan si `DATABASE_URL` no obliga a cifrar la conexión con la base (`sslmode=require`).
+**HTTPS.** App Platform entrega el certificado y redirige `http` a `https` en el borde. Con `COOKIE_SECURE=true` el gateway agrega la cabecera HSTS y la cookie de sesión solo viaja por HTTPS. Con `DB_REQUIRE_TLS=true` la conexión con la base siempre va cifrada: si `DATABASE_URL` no lo pide, los servicios lo fuerzan y dejan un aviso en el registro.
 
-#### Actualizar una instalación que ya está en producción
+**Salud de cada copia.** Cada servicio responde dos comprobaciones. `/healthz` consulta la base: mientras falle, App Platform no le envía tráfico a esa copia. `/livez` no toca la base: si deja de responder, App Platform reinicia la copia. Así una caída de la base no reinicia los servicios, que se reconectan solos cuando vuelve.
 
-El archivo `.do/app.yaml` solo se usa al crear la app, así que las variables nuevas hay que agregarlas a mano en el panel **antes de fusionar** una versión que las necesite:
+**Respaldos.** DigitalOcean guarda un respaldo diario y permite volver a cualquier momento de los últimos 7 días. La guía explica además cómo sacar una copia semanal fuera de DigitalOcean.
 
-1. Agrega `DATA_ENCRYPTION_KEY` a nivel de app (cifrada). Sin ella `leads-queue-service` y `search-reporting-service` no arrancan y el despliegue falla; App Platform deja corriendo la versión anterior.
-2. Agrega `DB_REQUIRE_TLS=true` a nivel de app y `CLIENT_IP_HEADER=do-connecting-ip` en `gateway-auth-service`.
-3. Fusiona. Los servicios ajustan la base solos al arrancar (tablas de permisos, entidad por usuario y columnas de cifrado); no hay que ejecutar SQL a mano. Las solicitudes que ya existían se cifran en segundo plano, por lotes, sin detener la operación.
-
-### 3. Primer ingreso
+### Primer ingreso
 
 1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. La plataforma te obliga a cambiarla. Esa variable debe ser una cédula (solo números): con otro valor el servicio no arranca mientras no exista un Administrador.
 2. Crea al Coordinador. El Coordinador crea a los supervisores y cada supervisor crea a sus asesores.
 3. Cuando el Administrador ya exista puedes borrar `BOOTSTRAP_ADMIN_PASSWORD` en DigitalOcean; solo se usa si no hay ningún Administrador.
+
+### Actualizar la versión
+
+Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base al arrancar (tablas de permisos, entidad por usuario y columnas de cifrado); no hay que ejecutar SQL a mano. `.do/app.yaml` solo se usa cuando se pega en el panel: si una versión trae variables nuevas, agrégalas en **Settings** antes de fusionarla.
 
 ## Operación diaria
 
@@ -294,30 +302,34 @@ Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cl
 
 **Tiempos de sesión y de abandono.** `SESSION_IDLE_MINUTES`, `SESSION_MAX_MINUTES`, `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES` y `LEAD_ABANDON_MINUTES`. Todas las variables están explicadas en `.env.example`.
 
-**Límites contra bots.** `LOGIN_RATE_PER_MINUTE`, `LOGIN_IP_MAX_FAILURES` y `LOGIN_IP_BLOCK_MINUTES` para el ingreso; `FORM_RATE_PER_MINUTE` y `FORM_LOOKUP_RATE_PER_MINUTE` para el formulario; `SEARCH_RATE_PER_MINUTE` y `SEARCH_DETAIL_RATE_PER_MINUTE` para la búsqueda. Los valores por defecto están pensados para una persona trabajando rápido; súbelos solo si alguien legítimo llega al tope. Los límites del ingreso cuentan por dirección IP: si toda una sede sale a internet por la misma dirección, los intentos de todos suman. Con muchas personas entrando a la vez (un cambio de turno), sube `LOGIN_RATE_PER_MINUTE` y `LOGIN_IP_MAX_FAILURES`.
+**Límites contra bots.** `LOGIN_RATE_PER_MINUTE`, `LOGIN_IP_MAX_FAILURES` y `LOGIN_IP_BLOCK_MINUTES` para el ingreso; `FORM_RATE_PER_MINUTE` y `FORM_LOOKUP_RATE_PER_MINUTE` para el formulario; `SEARCH_RATE_PER_MINUTE` y `SEARCH_DETAIL_RATE_PER_MINUTE` para la búsqueda. Los valores por defecto están pensados para una persona trabajando rápido; súbelos solo si alguien legítimo llega al tope. Los límites del ingreso cuentan por dirección IP: si toda una sede sale a internet por la misma dirección, los intentos de todos suman. Con muchas personas entrando a la vez (un cambio de turno), sube `LOGIN_RATE_PER_MINUTE` y `LOGIN_IP_MAX_FAILURES`; en `.do/app.yaml` el primero ya va en 120.
+
+**Turno de ingreso.** Comprobar una contraseña ocupa el procesador cerca de un cuarto de segundo. Para que un pico de ingresos no frene al resto de la plataforma, cada copia de `gateway-auth-service` comprueba pocas contraseñas a la vez (`LOGIN_CONCURRENCY`, 1 por defecto) y las demás esperan su turno hasta 12 segundos. Quien no alcanza recibe el aviso "Hay muchas personas ingresando en este momento" y puede reintentar en unos segundos; no cuenta como intento fallido. Súbelo solo si el servicio pasa a tener más procesadores.
 
 ## Capacidad y escalamiento
 
-La meta es atender más de 20 solicitudes por segundo y cerca de 8000 solicitudes al día.
+La meta es atender 200 usuarios conectados y 10 solicitudes por segundo, con cerca de 8000 solicitudes al día, sin que la plataforma se caiga.
 
-- **Backend.** Cada servicio en Go usa pocos megabytes de memoria y no guarda estado, así que escala agregando instancias. El tamaño más económico de App Platform solo permite una instancia por servicio; para tener varias hay que subir de tamaño.
-- **Base de datos.** Las consultas frecuentes usan índices y las lecturas repetidas se sirven desde cachés cortas (cola 3 s, resumen por agente 15 s, catálogos e informes 30 s). Los informes no recorren el histórico completo: cuentan estados abiertos y rangos de fechas.
-- **Conexiones.** Cada servicio abre como máximo `DB_MAX_CONNS` conexiones (5 por defecto) contra el pooler en modo transacción. Súbelo junto con el plan de Supabase.
-- **Supabase Free sirve para pruebas, no para producción.** Tiene 500 MB y pausa el proyecto tras una semana sin uso. Con 8000 solicitudes diarias se estima un consumo cercano a 12 MB por día (solicitud, historial e índices), así que se llenaría en unas semanas. Es una estimación; mide el tamaño real en el panel de Supabase.
+- **Backend.** Cada servicio en Go usa pocos megabytes de memoria y no guarda estado, así que escala agregando copias. En producción hay dos de cada uno: si una falla o se reinicia en un despliegue, la otra sigue atendiendo.
+- **Base de datos.** Las consultas frecuentes usan índices y las lecturas repetidas se sirven desde cachés cortas (cola 3 s, resumen por agente 15 s, catálogos 30 s e informes 60 s en producción, con `REPORT_CACHE_SECONDS`). Los informes no recorren el histórico completo: cuentan estados abiertos y rangos de fechas.
+- **Conexiones.** Cada copia abre como máximo `DB_MAX_CONNS` conexiones contra el pool en modo transacción (5 en ingreso, 4 en catálogos, 10 en cola y 6 en búsqueda). El pool reparte 50 de las 97 conexiones que da la base de 4 GB.
+- **Disco.** Medido con 400 000 solicitudes de prueba: cada solicitud ocupa cerca de 2 KB con su historial y sus índices. Con 8000 diarias son unos 17 MB por día, cerca de 6 GB al año.
 
-Orden sugerido para escalar: pasar Supabase a un plan pago antes de salir en vivo, subir `DB_MAX_CONNS`, y luego aumentar tamaño e instancias de `gateway-auth-service` y `leads-queue-service`, que son los que más tráfico reciben.
+**Medición.** En una réplica local de esta arquitectura, 200 usuarios y 10 registros por segundo durante 3 minutos dieron 0 fallos y respuestas por debajo de 25 ms en el 99 % de las peticiones; con el cuádruple de carga (800 usuarios y 40 registros por segundo) tampoco hubo fallos. La base reiniciada en plena prueba causó unos 15 segundos de errores y la plataforma se recuperó sola. Los detalles y la forma de repetir la prueba contra el despliegue real están en [services/loadtest/README.md](services/loadtest/README.md).
+
+Para crecer: más copias del servicio que lo necesite (`instance_count` en el App Spec, 12 USD por copia), empezando por `leads-queue-service` y `gateway-auth-service`, por el que pasan todas las peticiones. El escalado automático queda preparado y comentado en `.do/app.yaml`; exige copias de procesador dedicado. La base Standard llega hasta 4 GB; el paso siguiente, igual que el nodo en espera, exige la edición Advanced. Ver [docs/DIGITALOCEAN.md](docs/DIGITALOCEAN.md#cómo-crecer-cuando-haga-falta).
 
 ## Seguridad
 
 - Contraseñas con bcrypt (costo 12). Las contraseñas temporales se muestran una sola vez y nunca se guardan en claro.
 - Token de acceso de 10 minutos que vive solo en la memoria del navegador. La sesión se renueva con una cookie `HttpOnly`, `Secure` y `SameSite=Strict` que JavaScript no puede leer.
 - Cierre de sesión a los 30 minutos de inactividad y tope de 8 horas por sesión. Desactivar un usuario o restablecer su contraseña cierra sus sesiones.
-- **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de 20 intentos por minuto por dirección IP; bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
+- **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de intentos por minuto por dirección IP (20 por defecto, 120 por copia en producción); bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
 - **Límite de envíos:** cada usuario puede registrar hasta 10 solicitudes por minuto en el formulario y hacer hasta 30 búsquedas por minuto. Al pasarse recibe `429` y un aviso para esperar.
 - **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
 - **Datos ocultos según el caso:** la cédula y los teléfonos salen del servidor ya ocultos (solo los últimos 3 dígitos) en Búsqueda, en la cola y en los listados, para todos los roles. Solo el asesor que tiene tomada una solicitud recibe sus datos completos.
 - **Cifrado en la base de datos:** la cédula y los teléfonos (contacto 1, contacto 2 y número del QR) se guardan cifrados con AES-256-GCM. Para buscar y evitar duplicados se guarda aparte una huella HMAC que no permite reconstruir el dato. Quien obtenga una copia de la base sin la llave `DATA_ENCRYPTION_KEY` no puede leerlos. El nombre del cliente no se cifra, para poder buscar por nombre.
-- **Todo el tráfico por HTTPS:** certificado y redirección en el borde de App Platform, cabecera HSTS, cookie `Secure` y conexión cifrada con la base de datos (`sslmode=require`, obligatoria con `DB_REQUIRE_TLS=true`).
+- **Todo el tráfico por HTTPS:** certificado y redirección en el borde de App Platform, cabecera HSTS, cookie `Secure` y conexión cifrada con la base de datos (forzada con `DB_REQUIRE_TLS=true`). La base solo acepta conexiones de la app y de las direcciones autorizadas (fuentes de confianza).
 - Cambio de contraseña obligatorio en el primer ingreso; hasta hacerlo, el backend no permite usar ningún módulo.
 - Todas las consultas SQL usan parámetros. El cuerpo de las solicitudes se limita a 1 MB y se rechazan campos desconocidos.
 - Ningún secreto está en el repositorio. `.env` está excluido por `.gitignore`.
@@ -329,6 +341,9 @@ Orden sugerido para escalar: pasar Supabase a un plan pago antes de salir en viv
 - **Verificación anti-bot:** la integración con Cloudflare Turnstile está probada con un servidor simulado, no contra Cloudflare real. Hay que crear las llaves y probar el ingreso una vez en el dominio definitivo.
 - **Llave de cifrado:** no hay rotación de llave. El nombre del cliente y las observaciones no se cifran.
 - **Red interna:** entre el gateway y los demás servicios el tráfico va por la red privada de App Platform, sin TLS propio. El tráfico del navegador y el de la base de datos sí van cifrados.
-- **Despliegue:** `.do/app.yaml` se preparó según la documentación de App Platform, pero no se ha desplegado todavía en una cuenta real. Puede requerir ajustes menores en el primer despliegue.
+- **Despliegue:** `.do/app.yaml` se preparó según la documentación de App Platform y se probó en una réplica local, pero esta versión (varias copias, base gestionada y pool de conexiones) no se ha validado todavía contra una cuenta real. Puede requerir ajustes menores al guardarla en el panel.
+- **Base sin nodo en espera:** si el nodo de la base falla, la plataforma queda sin base hasta que DigitalOcean lo reemplaza. El nodo en espera exige la edición Advanced (desde 260 USD al mes).
+- **Usuario de la base:** los servicios se conectan con el usuario administrador de la base (`doadmin`), que es el dueño de las tablas. Un usuario propio con menos privilegios queda como mejora.
+- **Límites en memoria:** los límites de intentos y el turno de ingreso se cuentan en cada copia. Con dos copias, el tope efectivo por dirección IP es el doble.
 - **Retención de datos:** no hay archivado automático de solicitudes antiguas. Conviene definir una política antes de que la base crezca.
 - **Informes:** no hay exportación a Excel, por decisión del proyecto, para no cargar la base de datos.

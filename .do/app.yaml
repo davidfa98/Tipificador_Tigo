@@ -1,4 +1,5 @@
-# Especificación de DigitalOcean App Platform.
+# Especificación de DigitalOcean App Platform (infraestructura de pago).
+# La guía paso a paso está en docs/DIGITALOCEAN.md.
 #
 # Arquitectura en producción:
 #   Internet -> ingress de App Platform
@@ -6,36 +7,68 @@
 #                 /     -> frontend-ui (sitio estático, sin costo)
 #   gateway-auth-service -> catalog-form / leads-queue / search-reporting
 #                           por la red interna de la app (no son públicos)
-#   Los 4 servicios -> Supabase Postgres por el pooler (puerto 6543)
+#   Los 4 servicios -> PostgreSQL gestionado de DigitalOcean, por su pool de
+#                      conexiones (PgBouncer en modo transacción)
 #
-# Los valores REEMPLAZAR_EN_DIGITALOCEAN son secretos: NO los escribas en este
-# archivo. Cárgalos en el panel (Settings > App-Level Environment Variables,
-# marcando "Encrypt") o con doctl al crear la app. Ver README, sección Despliegue.
+# Todo servicio corre en dos copias: si una falla o se reinicia en un
+# despliegue, la otra sigue atendiendo. Costo aproximado al mes:
+#   8 contenedores apps-s-1vcpu-1gb x 12 USD ............  96 USD
+#   Base de datos de 4 GB (se crea aparte en el panel) ..  61 USD
+# Para agregar copias a un servicio, sube su instance_count (12 USD por copia).
+#
+# Los valores REEMPLAZAR_EN_DIGITALOCEAN son secretos: NO los escribas en el
+# repositorio. Escríbelos en el panel (Settings > App Spec > Edit, o
+# Settings > App-Level Environment Variables marcando "Encrypt").
 name: tipificador-tigo
+# La base de datos debe quedar en el mismo centro de datos que la app. Las apps
+# de la región nyc corren en NYC1: crea ahí la base.
 region: nyc
 
+# Dominio propio. Al guardar este archivo en una app que ya tiene dominios,
+# App Platform quita los que no aparezcan aquí: copia aquí los tuyos antes de
+# guardar. Ejemplo:
+# domains:
+#   - domain: gestion.midominio.com
+#     type: PRIMARY
+
+# Base de datos gestionada, creada antes en el panel (Databases). Al conectarla
+# aquí, App Platform la agrega sola a las "trusted sources" de la base y pone a
+# disposición la cadena de conexión, sin copiar contraseñas a mano.
+#   cluster_name  nombre exacto de la base en el panel
+#   db_name       base dentro del servidor
+#   db_user       usuario dueño de las tablas (el mismo con el que se ejecuta
+#                 database/schema.sql)
+databases:
+  - name: db
+    engine: PG
+    production: true
+    cluster_name: tipificador-db
+    db_name: defaultdb
+    db_user: doadmin
+
 envs:
+  # Cadena de conexión del pool de conexiones "poolapp" de la base "db". La
+  # escribe App Platform; aquí no va ninguna contraseña. Si el pool tiene otro
+  # nombre, cámbialo en esta línea: ${db.<nombre-del-pool>.DATABASE_URL}
   - key: DATABASE_URL
     scope: RUN_TIME
-    type: SECRET
-    value: "REEMPLAZAR_EN_DIGITALOCEAN"
+    value: ${db.poolapp.DATABASE_URL}
   - key: JWT_SECRET
     scope: RUN_TIME
     type: SECRET
     value: "REEMPLAZAR_EN_DIGITALOCEAN"
   # Llave de cifrado de la cédula y los teléfonos (openssl rand -base64 32).
-  # Guarda una copia segura: si se pierde, los datos cifrados no se recuperan.
+  # Guarda una copia segura: si se pierde, los datos cifrados y los respaldos
+  # no se pueden leer.
   - key: DATA_ENCRYPTION_KEY
     scope: RUN_TIME
     type: SECRET
     value: "REEMPLAZAR_EN_DIGITALOCEAN"
-  # Los servicios no arrancan si la conexión a la base no va cifrada.
+  # La conexión a la base siempre va cifrada, aunque la cadena no lo pida.
   - key: DB_REQUIRE_TLS
     scope: RUN_TIME
     value: "true"
-  - key: DB_MAX_CONNS
-    scope: RUN_TIME
-    value: "5"
+  # Modo compatible con el pool de conexiones en modo transacción.
   - key: DB_EXEC_MODE
     scope: RUN_TIME
     value: exec
@@ -43,7 +76,16 @@ envs:
     scope: RUN_TIME
     value: America/Bogota
 
+# Avisos por correo al dueño de la cuenta.
+alerts:
+  - rule: DEPLOYMENT_FAILED
+  - rule: DOMAIN_FAILED
+
 services:
+  # ---------------------------------------------------------------------------
+  # Ingreso y usuarios. Además es la puerta de entrada: todas las peticiones de
+  # la plataforma pasan por aquí antes de ir a los demás servicios.
+  # ---------------------------------------------------------------------------
   - name: gateway-auth-service
     github:
       repo: davidfa98/Tipificador_Tigo
@@ -52,15 +94,45 @@ services:
     source_dir: services
     dockerfile_path: services/gateway-auth-service/Dockerfile
     http_port: 8081
-    instance_size_slug: apps-s-1vcpu-0.5gb
-    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-1gb
+    instance_count: 2
+    # Disponibilidad: mientras falle, esta copia no recibe tráfico.
     health_check:
       http_path: /healthz
       initial_delay_seconds: 10
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 3
+    # Vida: si la copia deja de responder, se reinicia. No consulta la base,
+    # así una caída de la base no reinicia los servicios.
+    liveness_health_check:
+      http_path: /livez
+      initial_delay_seconds: 15
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 6
+    alerts:
+      - rule: CPU_UTILIZATION
+        operator: GREATER_THAN
+        value: 75
+        window: FIVE_MINUTES
+      - rule: MEM_UTILIZATION
+        operator: GREATER_THAN
+        value: 80
+        window: FIVE_MINUTES
+      - rule: RESTART_COUNT
+        operator: GREATER_THAN
+        value: 3
+        window: FIVE_MINUTES
     envs:
       - key: PORT
         scope: RUN_TIME
         value: "8081"
+      - key: DB_MAX_CONNS
+        scope: RUN_TIME
+        value: "5"
       - key: COOKIE_SECURE
         scope: RUN_TIME
         value: "true"
@@ -76,6 +148,18 @@ services:
       - key: LOGIN_LOCK_MINUTES
         scope: RUN_TIME
         value: "15"
+      # Ingresos por minuto desde una misma dirección IP, por copia del
+      # servicio. Un call center o una tienda salen a internet por una sola
+      # dirección: al empezar el turno todos ingresan casi a la vez.
+      - key: LOGIN_RATE_PER_MINUTE
+        scope: RUN_TIME
+        value: "120"
+      # Contraseñas que se verifican a la vez en cada copia. Las demás esperan
+      # su turno, para que un pico de ingresos no frene al resto de la
+      # plataforma. Súbelo solo si el servicio pasa a tener más procesadores.
+      - key: LOGIN_CONCURRENCY
+        scope: RUN_TIME
+        value: "1"
       # Cabecera con la IP real del cliente en App Platform. De ella dependen
       # los límites de intentos por dirección IP.
       - key: CLIENT_IP_HEADER
@@ -86,7 +170,7 @@ services:
       #   TURNSTILE_SITE_KEY    (llave pública)
       #   TURNSTILE_SECRET_KEY  (secreta, marcada como Encrypt)
       # Cédula del primer Administrador, solo números. Solo se usa si todavía no
-      # existe ningún Administrador.
+      # existe ningún Administrador (por ejemplo, con una base recién creada).
       - key: BOOTSTRAP_ADMIN_USERNAME
         scope: RUN_TIME
         value: "REEMPLAZAR_POR_LA_CEDULA_DEL_ADMINISTRADOR"
@@ -104,6 +188,9 @@ services:
         scope: RUN_TIME
         value: http://search-reporting-service:8084
 
+  # ---------------------------------------------------------------------------
+  # Formulario y catálogos.
+  # ---------------------------------------------------------------------------
   - name: catalog-form-service
     github:
       repo: davidfa98/Tipificador_Tigo
@@ -113,17 +200,45 @@ services:
     dockerfile_path: services/catalog-form-service/Dockerfile
     internal_ports:
       - 8082
-    instance_size_slug: apps-s-1vcpu-0.5gb
-    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-1gb
+    instance_count: 2
     health_check:
       http_path: /healthz
       port: 8082
       initial_delay_seconds: 10
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 3
+    liveness_health_check:
+      http_path: /livez
+      port: 8082
+      initial_delay_seconds: 15
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 6
+    alerts:
+      - rule: CPU_UTILIZATION
+        operator: GREATER_THAN
+        value: 75
+        window: FIVE_MINUTES
+      - rule: RESTART_COUNT
+        operator: GREATER_THAN
+        value: 3
+        window: FIVE_MINUTES
     envs:
       - key: PORT
         scope: RUN_TIME
         value: "8082"
+      - key: DB_MAX_CONNS
+        scope: RUN_TIME
+        value: "4"
 
+  # ---------------------------------------------------------------------------
+  # Cola y gestión: el servicio de mayor tráfico y el primero al que conviene
+  # agregarle copias si la operación crece.
+  # ---------------------------------------------------------------------------
   - name: leads-queue-service
     github:
       repo: davidfa98/Tipificador_Tigo
@@ -133,20 +248,59 @@ services:
     dockerfile_path: services/leads-queue-service/Dockerfile
     internal_ports:
       - 8083
-    instance_size_slug: apps-s-1vcpu-0.5gb
-    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-1gb
+    instance_count: 2
+    # Escalado automático (opcional): agrega copias solas en las horas pico y
+    # las quita después. Exige procesador dedicado, que cuesta más por copia.
+    # Para activarlo, borra la línea instance_count de arriba, cambia el tamaño
+    # y quita los "#" de este bloque:
+    #   instance_size_slug: apps-d-1vcpu-0.5gb    (29 USD por copia)
+    # autoscaling:
+    #   min_instance_count: 2
+    #   max_instance_count: 6
+    #   metrics:
+    #     cpu:
+    #       percent: 70
     health_check:
       http_path: /healthz
       port: 8083
       initial_delay_seconds: 10
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 3
+    liveness_health_check:
+      http_path: /livez
+      port: 8083
+      initial_delay_seconds: 15
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 6
+    alerts:
+      - rule: CPU_UTILIZATION
+        operator: GREATER_THAN
+        value: 75
+        window: FIVE_MINUTES
+      - rule: RESTART_COUNT
+        operator: GREATER_THAN
+        value: 3
+        window: FIVE_MINUTES
     envs:
       - key: PORT
         scope: RUN_TIME
         value: "8083"
+      - key: DB_MAX_CONNS
+        scope: RUN_TIME
+        value: "10"
       - key: LEAD_ABANDON_MINUTES
         scope: RUN_TIME
         value: "30"
 
+  # ---------------------------------------------------------------------------
+  # Búsqueda e informes. Los informes se recalculan como máximo una vez por
+  # minuto; entre tanto se entrega la copia guardada, para no cargar la base.
+  # ---------------------------------------------------------------------------
   - name: search-reporting-service
     github:
       repo: davidfa98/Tipificador_Tigo
@@ -156,16 +310,43 @@ services:
     dockerfile_path: services/search-reporting-service/Dockerfile
     internal_ports:
       - 8084
-    instance_size_slug: apps-s-1vcpu-0.5gb
-    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-1gb
+    instance_count: 2
     health_check:
       http_path: /healthz
       port: 8084
       initial_delay_seconds: 10
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 3
+    liveness_health_check:
+      http_path: /livez
+      port: 8084
+      initial_delay_seconds: 15
+      period_seconds: 10
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 6
+    alerts:
+      - rule: CPU_UTILIZATION
+        operator: GREATER_THAN
+        value: 75
+        window: FIVE_MINUTES
+      - rule: RESTART_COUNT
+        operator: GREATER_THAN
+        value: 3
+        window: FIVE_MINUTES
     envs:
       - key: PORT
         scope: RUN_TIME
         value: "8084"
+      - key: DB_MAX_CONNS
+        scope: RUN_TIME
+        value: "6"
+      - key: REPORT_CACHE_SECONDS
+        scope: RUN_TIME
+        value: "60"
       - key: REPORT_SCOPE_SUPERVISOR_TIENDA
         scope: RUN_TIME
         value: ALL
