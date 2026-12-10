@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 // agentSummary es lo que se muestra de cada asesor. No lleva el usuario del
@@ -14,8 +16,7 @@ import (
 type agentSummary struct {
 	AgentID  int64  `json:"agent_id"`
 	FullName string `json:"full_name"`
-	// EntidadID y Entidad: la entidad que atiende el asesor. Sin EntidadID es
-	// Mixto.
+	// EntidadID y Entidad: la entidad que atiende el asesor.
 	EntidadID    *int64 `json:"entidad_id"`
 	Entidad      string `json:"entidad"`
 	Cerradas     int64  `json:"cerradas_hoy"`
@@ -25,37 +26,76 @@ type agentSummary struct {
 }
 
 // handleAgentsSummary entrega el resumen rápido de lo gestionado hoy por cada
-// asesor activo. Se sirve desde caché para no cargar la base de datos.
+// asesor activo, dentro del alcance de quien lo consulta: un asesor o un
+// supervisor de Call Center ve a los asesores de su entidad y solo cuenta las
+// gestiones sobre solicitudes de esa entidad; un rol de tienda solo cuenta las
+// de su regional. Se sirve desde caché, una copia por alcance, para no cargar
+// la base de datos.
 func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
-	if cached, ok := a.summaryCache.Get("hoy"); ok {
+	sc, err := a.scopeOf(r)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	f := sc.Solicitudes()
+	if f.None {
+		httpx.JSON(w, http.StatusOK, map[string]any{"agentes": []agentSummary{}, "aviso": sc.Unassigned()})
+		return
+	}
+	cacheKey := "hoy:" + f.Key()
+	if cached, ok := a.summaryCache.Get(cacheKey); ok {
 		httpx.JSON(w, http.StatusOK, map[string]any{"agentes": cached})
 		return
 	}
+	// $1 inicio del día, $2 nombre para el asesor sin entidad; desde $3, el
+	// alcance. Sin límite se lee solo el historial; con límite se cruza con la
+	// solicitud para contar únicamente las del alcance.
+	const first = 3
+	whereH, args := f.Where("sh", first)
+	whereS, _ := f.Where("s", first)
+	histFrom := "gestion_historial h"
+	if !f.All() {
+		histFrom = "gestion_historial h JOIN solicitudes_cancelacion sh ON sh.id = h.solicitud_id" + whereH
+	}
+	// Quiénes salen: con entidad, los asesores que la atienden (los Mixto
+	// también, si Mixto está activado) y quien tenga gestiones en ella; sin
+	// entidad, todos los asesores activos.
+	attends := "TRUE"
+	if f.OperacionID != nil {
+		attends = fmt.Sprintf("u.entidad_id = $%d::bigint", first+len(args))
+		if a.mixto {
+			attends = "(" + attends + " OR u.entidad_id IS NULL)"
+		}
+		args = append(args, *f.OperacionID)
+	}
 	rows, err := a.pool.Query(r.Context(), `
-		SELECT u.id, u.full_name, u.entidad_id, COALESCE(e.label, 'Mixto'),
+		SELECT u.id, u.full_name,
+		       CASE WHEN u.role = 'ASESOR_CALL' THEN u.entidad_id END,
+		       CASE WHEN u.role = 'ASESOR_CALL' THEN COALESCE(e.label, $2::text) ELSE '`+scope.AllEntitiesLabel+`' END,
 		       COALESCE(h.cierres, 0), COALESCE(h.seguimientos, 0),
 		       COALESCE(s.en_gestion, 0), COALESCE(s.retomar, 0)
 		  FROM users u
 		  LEFT JOIN catalog_items e ON e.id = u.entidad_id
 		  LEFT JOIN (
-		        SELECT agent_id,
-		               count(*) FILTER (WHERE accion = 'CIERRE') AS cierres,
-		               count(*) FILTER (WHERE accion = 'SEGUIMIENTO') AS seguimientos
-		          FROM gestion_historial
-		         WHERE created_at >= $1::timestamptz AND accion IN ('CIERRE', 'SEGUIMIENTO')
-		         GROUP BY agent_id) h ON h.agent_id = u.id
+		        SELECT h.agent_id,
+		               count(*) FILTER (WHERE h.accion = 'CIERRE') AS cierres,
+		               count(*) FILTER (WHERE h.accion = 'SEGUIMIENTO') AS seguimientos
+		          FROM `+histFrom+`
+		         WHERE h.created_at >= $1::timestamptz AND h.accion IN ('CIERRE', 'SEGUIMIENTO')
+		         GROUP BY h.agent_id) h ON h.agent_id = u.id
 		  LEFT JOIN (
-		        SELECT assigned_agent_id,
-		               count(*) FILTER (WHERE estado_gestion = 'EN_GESTION') AS en_gestion,
-		               count(*) FILTER (WHERE estado_gestion = 'RETOMAR') AS retomar
-		          FROM solicitudes_cancelacion
-		         WHERE estado_gestion IN ('EN_GESTION', 'RETOMAR')
-		         GROUP BY assigned_agent_id) s ON s.assigned_agent_id = u.id
+		        SELECT s.assigned_agent_id,
+		               count(*) FILTER (WHERE s.estado_gestion = 'EN_GESTION') AS en_gestion,
+		               count(*) FILTER (WHERE s.estado_gestion = 'RETOMAR') AS retomar
+		          FROM solicitudes_cancelacion s
+		         WHERE s.estado_gestion IN ('EN_GESTION', 'RETOMAR')`+whereS+`
+		         GROUP BY s.assigned_agent_id) s ON s.assigned_agent_id = u.id
 		 WHERE u.is_active
-		   AND (u.role = 'ASESOR_CALL'
+		   AND ((u.role = 'ASESOR_CALL'
+		         AND (`+attends+` OR h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL))
 		        OR (u.role = 'ADMINISTRADOR' AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL)))
 		 ORDER BY COALESCE(h.cierres, 0) DESC, u.full_name ASC
-		 LIMIT 500`, a.startOfToday())
+		 LIMIT 500`, append([]any{a.startOfToday(), scope.NoEntityLabel(a.mixto)}, args...)...)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -75,7 +115,7 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	a.summaryCache.Set("hoy", out)
+	a.summaryCache.Set(cacheKey, out)
 	httpx.JSON(w, http.StatusOK, map[string]any{"agentes": out})
 }
 

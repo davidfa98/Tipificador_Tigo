@@ -180,8 +180,10 @@ export default function Gestion() {
   // La entidad del asesor llega con la cola: si un supervisor la cambia, la
   // pantalla lo refleja en la siguiente actualización, sin volver a ingresar.
   const entidad = queue?.entidad ?? mine?.entidad ?? null;
-  const mixto = queue ? queue.entidad_id == null : true;
-  const colaDe = entidad && !mixto ? ` de ${entidad}` : '';
+  // Sin entidad asignada (y con Mixto desactivado) no le llega ninguna solicitud.
+  const sinEntidad = queue?.aviso ?? mine?.aviso ?? null;
+  const todas = queue ? queue.entidad_id == null : true;
+  const colaDe = entidad && !todas ? ` de ${entidad}` : '';
 
   return (
     <div className="tt-page">
@@ -193,10 +195,16 @@ export default function Gestion() {
         {entidad && (
           <span className="tt-entidad-chip" title="Las solicitudes que te llegan dependen de tu entidad. La asigna tu supervisor.">
             <Icon name="building outline" />
-            {mixto ? 'Entidad Mixto: atiendes todas las operaciones' : `Entidad ${entidad}: solo te llegan solicitudes de ${entidad}`}
+            {sinEntidad
+              ? 'Sin entidad asignada'
+              : todas
+                ? `${user.role === 'ASESOR_CALL' ? 'Entidad Mixto: atiendes' : 'Atiendes'} todas las operaciones`
+                : `Entidad ${entidad}: solo te llegan solicitudes de ${entidad}`}
           </span>
         )}
       </PageHeader>
+
+      {sinEntidad && <Message warning content={sinEntidad} />}
 
       <StatTiles>
         <StatTile tone="amber" icon="clock outline" label={`Pendientes en cola${colaDe}`} value={queue?.total_pendientes ?? '—'} />

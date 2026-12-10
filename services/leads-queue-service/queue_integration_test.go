@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 // Pruebas de integración de la cola. Requieren una base con el esquema y los
@@ -62,8 +64,9 @@ func testApp(t *testing.T) (*app, context.Context) {
 // testKey es una llave de 32 bytes en base64 solo para las pruebas.
 const testKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 
-// mixto es la entidad de un asesor que atiende todas las operaciones.
-var mixto = entity{}
+// todas es el alcance sin límite (el del Administrador): las pruebas de la
+// mecánica de la cola no dependen de la entidad.
+var todas = scope.Filter{}
 
 type fixture struct {
 	agents []int64
@@ -133,7 +136,7 @@ func TestTakeNextIsAtomicAndFIFO(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			got[i], errs[i] = a.takeNext(ctx, f.agents[i], mixto)
+			got[i], errs[i] = a.takeNext(ctx, f.agents[i], todas)
 		}()
 	}
 	close(start)
@@ -157,7 +160,7 @@ func TestTakeNextIsAtomicAndFIFO(t *testing.T) {
 	}
 
 	// Un asesor con gestión en curso no puede tomar otra.
-	if _, err := a.takeNext(ctx, f.agents[0], mixto); !isOneActiveViolation(err) {
+	if _, err := a.takeNext(ctx, f.agents[0], todas); !isOneActiveViolation(err) {
 		t.Fatalf("se esperaba bloqueo por gestión en curso, se obtuvo: %v", err)
 	}
 }
@@ -167,7 +170,7 @@ func TestReleaseAbandonedReturnsToQueue(t *testing.T) {
 	a, ctx := testApp(t)
 	f := seed(t, a, ctx, 2, 2)
 
-	first, err := a.takeNext(ctx, f.agents[0], mixto)
+	first, err := a.takeNext(ctx, f.agents[0], todas)
 	if err != nil || first != f.leads[0] {
 		t.Fatalf("toma inicial: id=%d err=%v", first, err)
 	}
@@ -198,16 +201,16 @@ func TestReleaseAbandonedReturnsToQueue(t *testing.T) {
 		t.Fatalf("falta el registro de liberación: n=%d err=%v", liberaciones, err)
 	}
 	// Otro asesor la recibe de primera: conservó su posición original.
-	again, err := a.takeNext(ctx, f.agents[1], mixto)
+	again, err := a.takeNext(ctx, f.agents[1], todas)
 	if err != nil || again != first {
 		t.Fatalf("la liberada debía salir primero: id=%d err=%v", again, err)
 	}
 	// El primer asesor quedó libre y recibe la siguiente.
-	next, err := a.takeNext(ctx, f.agents[0], mixto)
+	next, err := a.takeNext(ctx, f.agents[0], todas)
 	if err != nil || next != f.leads[1] {
 		t.Fatalf("siguiente toma: id=%d err=%v", next, err)
 	}
-	if _, err := a.takeNext(ctx, f.agents[0], mixto); !isOneActiveViolation(err) && !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := a.takeNext(ctx, f.agents[0], todas); !isOneActiveViolation(err) && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("error inesperado: %v", err)
 	}
 }
@@ -219,7 +222,7 @@ func TestReturnToQueue(t *testing.T) {
 	a, ctx := testApp(t)
 	f := seed(t, a, ctx, 2, 2)
 
-	first, err := a.takeNext(ctx, f.agents[0], mixto)
+	first, err := a.takeNext(ctx, f.agents[0], todas)
 	if err != nil || first != f.leads[0] {
 		t.Fatalf("toma inicial: id=%d err=%v", first, err)
 	}
@@ -248,12 +251,12 @@ func TestReturnToQueue(t *testing.T) {
 		t.Fatalf("se esperaba rechazo por no estar en gestión, se obtuvo: %v", err)
 	}
 	// Quien la devolvió queda libre y recibe la siguiente, no la misma.
-	next, err := a.takeNext(ctx, f.agents[0], mixto)
+	next, err := a.takeNext(ctx, f.agents[0], todas)
 	if err != nil || next != f.leads[1] {
 		t.Fatalf("debía recibir otra solicitud: id=%d (devuelta %d) err=%v", next, first, err)
 	}
 	// La devuelta conservó su lugar: a otro asesor le sale de primera.
-	other, err := a.takeNext(ctx, f.agents[1], mixto)
+	other, err := a.takeNext(ctx, f.agents[1], todas)
 	if err != nil || other != first {
 		t.Fatalf("la devuelta debía salirle primero a otro asesor: id=%d err=%v", other, err)
 	}
@@ -280,5 +283,157 @@ func TestReturnRetomadaKeepsAgent(t *testing.T) {
 	}
 	if agent == nil || *agent != f.agents[0] {
 		t.Fatalf("debía seguir a nombre del mismo asesor: %v", agent)
+	}
+}
+
+// explainIn devuelve el plan que elige la base para una consulta, dentro de la
+// transacción dada.
+func explainIn(t *testing.T, ctx context.Context, tx pgx.Tx, sql string, args ...any) string {
+	t.Helper()
+	rows, err := tx.Query(ctx, "EXPLAIN "+sql, args...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, sql)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return plan.String()
+}
+
+// Los filtros por entidad y por regional no degradan la cola FIFO. Con un
+// volumen realista (decenas de miles de solicitudes cerradas y unos cientos
+// abiertas), la siguiente pendiente sale directamente de un índice ya ordenado
+// por antigüedad, con entidad o sin ella, sin ordenar ni recorrer la tabla; y
+// ningún filtro de búsqueda o de informes por entidad o por regional recorre
+// la tabla completa. Todo ocurre en una transacción que se descarta: no queda
+// nada en la base.
+func TestLaColaYLosFiltrosPorAlcanceUsanIndices(t *testing.T) {
+	a, ctx := testApp(t)
+	f := seed(t, a, ctx, 1, 1)
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Dos entidades, varias regionales, 40.000 cerradas a lo largo de un año y
+	// 400 abiertas recientes, copiadas de una solicitud válida.
+	var tigo, coltel int64
+	var regionales []int64
+	if err := tx.QueryRow(ctx, `
+		SELECT (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' AND code = 'TIGO'),
+		       (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' AND code = 'COLTEL'),
+		       (SELECT array_agg(id ORDER BY id) FROM catalog_items WHERE catalog_type = 'REGIONAL' AND is_active)`).
+		Scan(&tigo, &coltel, &regionales); err != nil || len(regionales) < 2 {
+		t.Fatalf("se necesitan las operaciones TIGO y COLTEL y dos regionales: %v %v", regionales, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO solicitudes_cancelacion (
+			regional_id, tienda_id, operacion_id, producto_id, nombre_cliente, tipo_documento_id,
+			numero_documento, numero_documento_hash, numero_contacto_1, numero_qr, created_by_user_id,
+			estado_gestion, managed_at, created_at)
+		SELECT ($2::bigint[])[1 + n % array_length($2::bigint[], 1)], s.tienda_id,
+		       CASE WHEN n % 2 = 0 THEN $3::bigint ELSE $4::bigint END, s.producto_id, s.nombre_cliente,
+		       s.tipo_documento_id, 'PLAN' || n, 'plan-' || n, s.numero_contacto_1, s.numero_qr, s.created_by_user_id,
+		       CASE WHEN n <= 40000 THEN 'GESTIONADO' WHEN n % 10 = 0 THEN 'RETOMAR' ELSE 'PENDIENTE' END,
+		       CASE WHEN n <= 40000 THEN now() - make_interval(mins => (40400 - n) * 13) END,
+		       now() - make_interval(mins => (40400 - n) * 13)
+		  FROM solicitudes_cancelacion s, generate_series(1, 40400) AS n
+		 WHERE s.id = $1::bigint`, f.leads[0], regionales, tigo, coltel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `ANALYZE solicitudes_cancelacion`); err != nil {
+		t.Fatal(err)
+	}
+
+	// indexed exige que la consulta no recorra la tabla completa.
+	indexed := func(what, plan string) {
+		t.Helper()
+		if strings.Contains(plan, "Seq Scan on solicitudes_cancelacion") {
+			t.Errorf("%s no debía recorrer toda la tabla:\n%s", what, plan)
+		}
+	}
+	// uses exige, además, que la resuelva ese índice.
+	uses := func(what, plan, index string) {
+		t.Helper()
+		indexed(what, plan)
+		if !strings.Contains(plan, "Scan using "+index+" on") {
+			t.Errorf("%s debía resolverse con el índice %s:\n%s", what, index, plan)
+		}
+	}
+	// ordered exige que no haya que ordenar: el índice ya entrega el orden.
+	ordered := func(what, plan string) {
+		t.Helper()
+		if strings.Contains(plan, "Sort") {
+			t.Errorf("%s no debía ordenar: el índice ya entrega la cola por antigüedad:\n%s", what, plan)
+		}
+	}
+
+	// La cola FIFO: la siguiente pendiente, con entidad y sin ella. Es la
+	// consulta real de la toma automática.
+	for name, c := range map[string]struct {
+		f     scope.Filter
+		index string
+	}{
+		"la toma automática de un asesor de Tigo":   {scope.Filter{OperacionID: &tigo}, "solicitudes_cola_entidad_idx"},
+		"la toma automática de un asesor de Coltel": {scope.Filter{OperacionID: &coltel}, "solicitudes_cola_entidad_idx"},
+		"la toma automática sin límite de entidad":  {scope.Filter{}, "solicitudes_cola_fifo_idx"},
+	} {
+		sql, args := nextPendingSQL(c.f, "", 1)
+		plan := explainIn(t, ctx, tx, sql, args...)
+		uses(name, plan, c.index)
+		ordered(name, plan)
+	}
+	// La página de la cola que ve el asesor (las pendientes más antiguas): con
+	// pocas pendientes la base puede preferir ordenarlas, pero nunca recorre
+	// la tabla; parte siempre de un índice de la cola.
+	for name, f := range map[string]scope.Filter{
+		"la cola de un asesor de Tigo": {OperacionID: &tigo}, "la cola sin límite de entidad": {},
+	} {
+		where, args := f.Where("s", 2)
+		indexed(name, explainIn(t, ctx, tx, `SELECT s.id FROM solicitudes_cancelacion s
+			 WHERE s.estado_gestion = 'PENDIENTE'`+where+` ORDER BY s.created_at ASC, s.id ASC LIMIT $1::int`,
+			append([]any{50}, args...)...))
+	}
+
+	// Informes: la pendiente más antigua de una entidad y de una regional
+	// salen del índice, sin tocar la tabla.
+	plan := explainIn(t, ctx, tx, `SELECT min(created_at) FROM solicitudes_cancelacion
+		 WHERE estado_gestion = 'PENDIENTE' AND operacion_id = $1::bigint`, tigo)
+	uses("la pendiente más antigua de una entidad", plan, "solicitudes_cola_entidad_idx")
+	plan = explainIn(t, ctx, tx, `SELECT min(created_at) FROM solicitudes_cancelacion
+		 WHERE estado_gestion = 'PENDIENTE' AND regional_id = $1::bigint`, regionales[0])
+	uses("la pendiente más antigua de una regional", plan, "solicitudes_abiertas_regional_idx")
+
+	// El resto de filtros por alcance de informes y búsqueda: lo abierto y lo
+	// creado o gestionado en el periodo, por entidad y por regional. Ninguno
+	// recorre la tabla.
+	desde := time.Now().Add(-30 * 24 * time.Hour)
+	for name, column := range map[string]struct {
+		column string
+		id     int64
+	}{"una entidad": {"operacion_id", coltel}, "una regional": {"regional_id", regionales[1]}} {
+		for what, sql := range map[string]string{
+			"lo abierto de ":           `SELECT estado_gestion, count(*) FROM solicitudes_cancelacion WHERE estado_gestion IN ('PENDIENTE', 'EN_GESTION', 'RETOMAR') AND %s = $1::bigint GROUP BY estado_gestion`,
+			"lo pendiente de ":         `SELECT count(*) FROM solicitudes_cancelacion WHERE estado_gestion = 'PENDIENTE' AND %s = $1::bigint`,
+			"lo más reciente de ":      `SELECT id FROM solicitudes_cancelacion WHERE %s = $1::bigint ORDER BY created_at DESC, id DESC LIMIT 50`,
+			"lo creado en el mes en ":  `SELECT count(*) FROM solicitudes_cancelacion WHERE %s = $1::bigint AND created_at >= $2::timestamptz`,
+			"lo cerrado en el mes en ": `SELECT count(*) FROM solicitudes_cancelacion WHERE %s = $1::bigint AND managed_at >= $2::timestamptz`,
+		} {
+			args := []any{column.id}
+			if strings.Contains(sql, "$2") {
+				args = append(args, desde)
+			}
+			indexed(what+name, explainIn(t, ctx, tx, fmt.Sprintf(sql, column.column), args...))
+		}
 	}
 }

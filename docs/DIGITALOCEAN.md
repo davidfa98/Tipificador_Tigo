@@ -187,6 +187,12 @@ archivos que se usaban en Supabase, en este orden: primero
 El archivo `1_vaciar_base.sql` sirve igual para dejar la base como recién
 instalada antes de abrir la operación.
 
+Esos archivos dejan a los usuarios de prueba de Call Center sin entidad. Con la
+entidad Mixto desactivada, un usuario de Call Center sin entidad no ve
+solicitudes: entra como Administrador a **Usuarios**, filtra por "Sin entidad" y
+asígnale Tigo o Coltel a cada uno. El archivo
+[`database/usuarios_en_mixto.sql`](../database/usuarios_en_mixto.sql) los lista.
+
 ## Paso 8. Prueba de carga antes de abrir la operación
 
 Simula 200 usuarios conectados y 10 registros por segundo contra el despliegue

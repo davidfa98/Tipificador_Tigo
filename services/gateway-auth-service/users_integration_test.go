@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 	return &app{
 		pool: pool, guard: guard, perms: perms, turnstile: ts,
 		limiter: ratelimit.New(1000, time.Minute), failures: ratelimit.New(1000, 15*time.Minute),
-		passwords: newPasswordGate(4, time.Second),
+		passwords: newPasswordGate(4, 30*time.Second),
 		cfg: settings{
 			accessTTL: 10 * time.Minute, idleTimeout: 30 * time.Minute, absoluteTimeout: 8 * time.Hour,
 			maxAttempts: 5, lockDuration: 15 * time.Minute,
@@ -121,6 +122,8 @@ type userFixture struct {
 	base int64  // los ocho primeros dígitos de las cédulas de prueba
 	next int
 	ids  []int64
+	// catalog son las regionales y tiendas que creó la prueba.
+	catalog []int64
 }
 
 func newUserFixture(t *testing.T, a *app, ctx context.Context) *userFixture {
@@ -128,8 +131,64 @@ func newUserFixture(t *testing.T, a *app, ctx context.Context) *userFixture {
 	f := &userFixture{t: t, a: a, ctx: ctx, tag: fmt.Sprintf("zq%d", n), base: 80_000_000 + n}
 	t.Cleanup(func() {
 		_, _ = a.pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, f.ids)
+		// Primero las tiendas y después sus regionales.
+		slices.Reverse(f.catalog)
+		for _, id := range f.catalog {
+			_, _ = a.pool.Exec(ctx, `DELETE FROM catalog_items WHERE id = $1::bigint`, id)
+		}
 	})
 	return f
+}
+
+// catalogItem crea un valor de catálogo propio de la prueba, activo, y lo
+// borra al terminar. Las pruebas de regional usan regionales y tiendas
+// propias, para no depender de cuántas tiendas tenga cada regional de la base.
+func (f *userFixture) catalogItem(catalogType, label string, parent *int64) int64 {
+	f.t.Helper()
+	var id int64
+	code := fmt.Sprintf("PRUEBA_%s_%d", strings.ToUpper(f.tag), len(f.catalog))
+	if err := f.a.pool.QueryRow(f.ctx, `
+		INSERT INTO catalog_items (catalog_type, code, label, parent_id, sort_order)
+		VALUES ($1, $2, $3, $4::bigint, 9999) RETURNING id`,
+		catalogType, code, label+" "+f.tag, parent).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	f.catalog = append(f.catalog, id)
+	return id
+}
+
+// regional crea una regional de prueba con n tiendas y devuelve los ids.
+func (f *userFixture) regional(name string, n int) (regional int64, tiendas []int64) {
+	f.t.Helper()
+	regional = f.catalogItem("REGIONAL", "Regional "+name, nil)
+	for i := range n {
+		tiendas = append(tiendas, f.catalogItem("TIENDA", fmt.Sprintf("Tienda %s %d", name, i+1), &regional))
+	}
+	return regional, tiendas
+}
+
+// setEntidad le asigna (o le quita, con nil) la entidad a un usuario de prueba.
+func (f *userFixture) setEntidad(id int64, entidad *int64) {
+	f.t.Helper()
+	if _, err := f.a.pool.Exec(f.ctx, `UPDATE users SET entidad_id = $2::bigint WHERE id = $1::bigint`, id, entidad); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// addCall crea un usuario activo de Call Center con esa entidad (nil: sin
+// entidad) y devuelve su id y un token.
+func (f *userFixture) addCall(fullName, role string, entidad *int64) (int64, string) {
+	f.t.Helper()
+	id, _ := f.add(fullName, role, nil, true, "x")
+	f.setEntidad(id, entidad)
+	return id, f.token(id, role, nil)
+}
+
+// addStore crea un usuario activo de tienda y devuelve su id y un token.
+func (f *userFixture) addStore(fullName, role string, tienda int64) (int64, string) {
+	f.t.Helper()
+	id, _ := f.add(fullName, role, &tienda, true, "x")
+	return id, f.token(id, role, &tienda)
 }
 
 // add crea un usuario y devuelve su id y su cédula.
@@ -175,23 +234,36 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 		SELECT array_agg(id ORDER BY id) FROM catalog_items WHERE catalog_type = 'TIENDA' AND is_active`).Scan(&tiendas); err != nil || len(tiendas) < 2 {
 		t.Fatalf("se necesitan dos tiendas activas en el catálogo: %v %v", tiendas, err)
 	}
+	tigo, coltel := operations(t, a, ctx)
+	// Una regional propia con dos tiendas: el Supervisor Tienda es de la
+	// primera y administra también a los asesores de la segunda.
+	regional, propias := f.regional("Listado", 2)
 	admin, _ := f.add("Administrador De Prueba", auth.RoleAdministrador, nil, true, "x")
 	supCall, _ := f.add("Supervisor Call De Prueba", auth.RoleSupervisorCall, nil, true, "x")
-	supTienda, _ := f.add("Supervisor Tienda De Prueba", auth.RoleSupervisorTienda, &tiendas[0], true, "x")
-	// 45 asesores de Call Center (4 inactivos) y 5 de tienda, todos con la marca.
+	f.setEntidad(supCall, &tigo)
+	supTienda, _ := f.add("Supervisor Tienda De Prueba", auth.RoleSupervisorTienda, &propias[0], true, "x")
+	// 45 asesores de Call Center (4 inactivos): 30 de Tigo, 10 de Coltel y 5
+	// sin entidad. Y 5 de tienda. Todos con la marca.
 	var firstCall string
 	for i := range 45 {
-		_, cedula := f.add(fmt.Sprintf("Lucía %s Núñez %02d", f.tag, i), auth.RoleAsesorCall, nil, i >= 4, "x")
+		id, cedula := f.add(fmt.Sprintf("Lucía %s Núñez %02d", f.tag, i), auth.RoleAsesorCall, nil, i >= 4, "x")
+		switch {
+		case i < 30:
+			f.setEntidad(id, &tigo)
+		case i < 40:
+			f.setEntidad(id, &coltel)
+		}
 		if i == 0 {
 			firstCall = cedula
 		}
 	}
+	// De tienda: 3 en la tienda del supervisor, 1 en otra tienda de su
+	// regional y 1 en una tienda de otra regional.
 	for i := range 3 {
-		f.add(fmt.Sprintf("Camilo %s Tienda Uno %d", f.tag, i), auth.RoleAsesorTienda, &tiendas[0], true, "x")
+		f.add(fmt.Sprintf("Camilo %s Tienda Uno %d", f.tag, i), auth.RoleAsesorTienda, &propias[0], true, "x")
 	}
-	for i := range 2 {
-		f.add(fmt.Sprintf("Camilo %s Tienda Dos %d", f.tag, i), auth.RoleAsesorTienda, &tiendas[1], true, "x")
-	}
+	f.add(fmt.Sprintf("Camilo %s Tienda Dos 0", f.tag), auth.RoleAsesorTienda, &propias[1], true, "x")
+	f.add(fmt.Sprintf("Camilo %s Tienda Dos 1", f.tag), auth.RoleAsesorTienda, &tiendas[1], true, "x")
 
 	handler := serve(a)
 	list := func(tok string, params url.Values) usersPage {
@@ -291,28 +363,59 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 		t.Fatalf("la búsqueda por cédula debía traer a ese usuario: %+v", got.Users)
 	}
 
-	// Alcance: cada supervisor solo ve los roles (y la tienda) que administra.
+	// Filtro por entidad: el id de la operación o "mixto" para los de Call
+	// Center que siguen sin entidad.
+	for name, c := range map[string]struct {
+		entidad string
+		total   int64
+	}{
+		"Tigo": {fmt.Sprint(tigo), 30}, "Coltel": {fmt.Sprint(coltel), 10}, "sin entidad": {entidadMixto, 5},
+		"entidad que no existe": {"999999999", 0}, "entidad inválida": {"abc", 0},
+	} {
+		if got := list(adminTok, q("q", f.tag, "entidad", c.entidad)); got.Total != c.total {
+			t.Errorf("filtro por entidad (%s): total=%d, se esperaba %d", name, got.Total, c.total)
+		}
+	}
+
+	// Alcance: cada supervisor solo ve los roles que administra y, dentro de
+	// ellos, a los de su entidad o de su regional. El filtro lo pone el
+	// servidor: no hay parámetro que lo amplíe.
 	supCallTok := f.token(supCall, auth.RoleSupervisorCall, nil)
-	if got := list(supCallTok, q("q", f.tag)); got.Total != 45 {
-		t.Errorf("el Supervisor Call debía ver solo a los 45 asesores de Call Center: %d", got.Total)
+	if got := list(supCallTok, q("q", f.tag)); got.Total != 30 {
+		t.Errorf("el Supervisor Call de Tigo debía ver solo a los 30 asesores de Tigo: %d", got.Total)
 	}
-	if got := list(supCallTok, q("q", f.tag, "role", auth.RoleAsesorTienda)); got.Total != 0 {
-		t.Errorf("el Supervisor Call no debía ver asesores de tienda: %d", got.Total)
+	for _, u := range list(supCallTok, q("page_size", "100")).Users {
+		if u.Role != auth.RoleAsesorCall || u.EntidadID == nil || *u.EntidadID != tigo {
+			t.Fatalf("el Supervisor Call de Tigo vio un usuario fuera de su alcance: %+v", u)
+		}
 	}
-	// El Supervisor Tienda ya no administra usuarios con la matriz inicial. Si
-	// el Administrador le devuelve el módulo, solo ve a los de su tienda.
-	supTiendaTok := f.token(supTienda, auth.RoleSupervisorTienda, &tiendas[0])
-	if code, _ := request(t, handler, supTiendaTok, http.MethodGet, "/api/users", nil); code != http.StatusForbidden {
-		t.Fatalf("el Supervisor Tienda no debía poder listar usuarios con la matriz inicial: %d", code)
+	for name, params := range map[string]url.Values{
+		"asesores de tienda":   q("q", f.tag, "role", auth.RoleAsesorTienda),
+		"asesores de Coltel":   q("q", f.tag, "entidad", fmt.Sprint(coltel)),
+		"asesores sin entidad": q("q", f.tag, "entidad", entidadMixto),
+		"otros supervisores":   q("q", f.tag, "role", auth.RoleSupervisorCall),
+	} {
+		if got := list(supCallTok, params); got.Total != 0 || len(got.Users) != 0 {
+			t.Errorf("el Supervisor Call de Tigo no debía ver %s: %d", name, got.Total)
+		}
 	}
-	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, true)
-	if got := list(supTiendaTok, q("q", f.tag)); got.Total != 3 {
-		t.Errorf("el Supervisor Tienda debía ver solo a los 3 asesores de su tienda: %d", got.Total)
+	// El Supervisor Tienda ve a los asesores de las tiendas de su regional.
+	supTiendaTok := f.token(supTienda, auth.RoleSupervisorTienda, &propias[0])
+	if got := list(supTiendaTok, q("q", f.tag)); got.Total != 4 {
+		t.Errorf("el Supervisor Tienda debía ver solo a los 4 asesores de su regional: %d", got.Total)
 	}
 	for _, u := range list(supTiendaTok, q("page_size", "100")).Users {
-		if u.Role != auth.RoleAsesorTienda || u.TiendaID == nil || *u.TiendaID != tiendas[0] {
+		if u.Role != auth.RoleAsesorTienda || u.RegionalID == nil || *u.RegionalID != regional {
 			t.Fatalf("el Supervisor Tienda vio un usuario fuera de su alcance: %+v", u)
 		}
+	}
+	if got := list(supTiendaTok, q("q", f.tag, "role", auth.RoleAsesorCall)); got.Total != 0 {
+		t.Errorf("el Supervisor Tienda no debía ver asesores de Call Center: %d", got.Total)
+	}
+	// Sin el módulo Usuarios en la matriz, no entra.
+	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, false)
+	if code, _ := request(t, handler, supTiendaTok, http.MethodGet, "/api/users", nil); code != http.StatusForbidden {
+		t.Fatalf("sin el módulo Usuarios el Supervisor Tienda no debía listar usuarios: %d", code)
 	}
 
 	// Los asesores no tienen acceso al módulo.

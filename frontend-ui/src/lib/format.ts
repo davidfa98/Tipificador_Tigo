@@ -73,9 +73,17 @@ export const MODULE_PATH: Record<Module, string> = {
   CATALOGOS: '/catalogos',
 };
 
-/** Nombre de la entidad de un usuario. Sin entidad es Mixto: atiende todas. */
-export function entidadLabel(entidad: string | null | undefined): string {
-  return entidad || 'Mixto';
+/** La entidad solo aplica a los roles de Call Center. */
+export function usesEntidad(role: Role): boolean {
+  return role === 'ASESOR_CALL' || role === 'SUPERVISOR_CALL';
+}
+
+/**
+ * Nombre de la entidad de un usuario de Call Center. Sin entidad es Mixto
+ * (atiende todas) solo si Mixto está activado; si no, está pendiente de asignar.
+ */
+export function entidadLabel(entidad: string | null | undefined, mixtoEnabled = false): string {
+  return entidad || (mixtoEnabled ? 'Mixto' : 'Sin entidad');
 }
 
 // Qué módulos usa cada rol lo define la matriz de permisos que configura el

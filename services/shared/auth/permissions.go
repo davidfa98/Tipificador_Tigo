@@ -40,7 +40,7 @@ type Matrix map[string]map[string]bool
 var defaults = map[string][]string{
 	RoleCoordinador:      {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
 	RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
-	RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes},
+	RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 	RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},
 	RoleAsesorTienda:     {ModuleFormulario, ModuleBusqueda},
 }

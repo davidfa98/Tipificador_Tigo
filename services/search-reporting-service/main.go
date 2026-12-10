@@ -20,6 +20,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 const serviceName = "search-reporting-service"
@@ -30,9 +31,13 @@ type app struct {
 	// calcula la huella con la que se buscan el documento y los teléfonos.
 	cipher *pii.Cipher
 	loc    *time.Location
-	// true: el Supervisor Tienda solo ve en Informes los datos de su tienda.
+	// true: el Supervisor Tienda solo ve en Informes los datos de su tienda,
+	// en vez de los de toda su regional.
 	supervisorTiendaOwnStore bool
-	cache                    *httpx.TTLCache[*dashboard]
+	// mixto indica si la entidad Mixto está activada (ENTIDAD_MIXTO_ENABLED).
+	// Desactivada, un usuario de Call Center sin entidad no alcanza nada.
+	mixto bool
+	cache *httpx.TTLCache[*dashboard]
 	// searchLimiter y detailLimiter limitan las búsquedas y las consultas de
 	// detalle por usuario y por minuto, para que la búsqueda no sirva para
 	// recorrer la base cliente por cliente.
@@ -89,7 +94,8 @@ func run() error {
 		pool:                     pool,
 		cipher:                   cipher,
 		loc:                      loc,
-		supervisorTiendaOwnStore: strings.EqualFold(config.Get("REPORT_SCOPE_SUPERVISOR_TIENDA", "ALL"), "TIENDA"),
+		supervisorTiendaOwnStore: strings.EqualFold(config.Get("REPORT_SCOPE_SUPERVISOR_TIENDA", "REGIONAL"), "TIENDA"),
+		mixto:                    scope.MixtoEnabled(),
 		cache:                    httpx.NewTTLCache[*dashboard](config.Seconds("REPORT_CACHE_SECONDS", 30)),
 		searchLimiter:            ratelimit.New(config.Int("SEARCH_RATE_PER_MINUTE", 30), time.Minute),
 		detailLimiter:            ratelimit.New(config.Int("SEARCH_DETAIL_RATE_PER_MINUTE", 60), time.Minute),
@@ -102,14 +108,15 @@ func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, a.pool))
 
-	// Búsqueda: siempre en solo lectura y con los datos del cliente ocultos
-	// para todos los roles. Este servicio no expone ninguna operación de
-	// escritura sobre las solicitudes.
+	// Búsqueda: siempre en solo lectura, limitada al alcance de quien busca
+	// (su entidad o su regional) y con los datos del cliente ocultos para
+	// todos los roles. Este servicio no expone ninguna operación de escritura
+	// sobre las solicitudes.
 	b := auth.ModuleBusqueda
 	mux.Handle("GET /api/search", guard.RequireModule(b, a.handleSearch))
 	mux.Handle("GET /api/search/solicitudes/{id}", guard.RequireModule(b, a.handleDetail))
 
-	// Informes.
+	// Informes: también limitados al alcance de quien los consulta.
 	mux.Handle("GET /api/reports/dashboard", guard.RequireModule(auth.ModuleInformes, a.handleDashboard))
 	return mux
 }

@@ -35,14 +35,18 @@ var AllRoles = []string{
 
 // creatable indica qué roles puede crear y administrar cada rol. Quién entra
 // al módulo Usuarios lo decide la matriz de permisos (permissions.go); esta
-// tabla fija el alcance de quien entra, para que nadie escale privilegios.
+// tabla fija qué roles administra quien entra, para que nadie escale
+// privilegios. Dentro de esos roles, cada supervisor queda además limitado a
+// su entidad o a su regional (paquete scope).
 var creatable = map[string][]string{
 	RoleAdministrador: AllRoles,
-	// El Coordinador también crea asesores: el Supervisor Tienda ya no
-	// administra usuarios y alguien debe poder crear a los Asesores Tienda.
-	RoleCoordinador:    {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
+	// El Coordinador crea a los supervisores, eligiendo su entidad o su
+	// regional. También administra asesores, porque es quien puede pasarlos de
+	// una entidad o de una regional a otra: un supervisor no sale de la suya.
+	RoleCoordinador: {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
+	// Solo asesores de Call Center de su misma entidad.
 	RoleSupervisorCall: {RoleAsesorCall},
-	// Solo aplica si el Administrador le devuelve el módulo Usuarios.
+	// Solo asesores de tienda de su misma regional.
 	RoleSupervisorTienda: {RoleAsesorTienda},
 }
 
@@ -59,6 +63,16 @@ func CanManageRole(actor, target string) bool {
 // RoleNeedsTienda indica si el rol exige una tienda asignada.
 func RoleNeedsTienda(role string) bool {
 	return role == RoleAsesorTienda || role == RoleSupervisorTienda
+}
+
+// RolesWithEntidad son los roles que trabajan por entidad (la operación que
+// atienden: Tigo, Coltel...): los de Call Center. A ellos la entidad les
+// limita lo que ven, gestionan y administran. A los demás no les aplica.
+var RolesWithEntidad = []string{RoleSupervisorCall, RoleAsesorCall}
+
+// RoleUsesEntidad indica si el rol trabaja por entidad.
+func RoleUsesEntidad(role string) bool {
+	return slices.Contains(RolesWithEntidad, role)
 }
 
 // ValidRole indica si el rol existe.
