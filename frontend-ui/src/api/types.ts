@@ -18,10 +18,17 @@ export interface Profile {
   role: Role;
   tienda_id: number | null;
   tienda: string | null;
+  /** Regional del usuario: la de su tienda. Es el alcance de los roles de tienda. */
   regional_id: number | null;
-  /** Entidad del usuario: la operación que atiende. null es Mixto (todas). */
+  regional: string | null;
+  /**
+   * Entidad del usuario: la operación que atiende. Solo aplica a los roles de
+   * Call Center. null es sin entidad (Mixto, si está activado).
+   */
   entidad_id: number | null;
   entidad: string | null;
+  /** true: la entidad Mixto está activada en la configuración del servidor. */
+  mixto_enabled: boolean;
   must_change_password: boolean;
   creatable_roles: Role[];
   /** Módulos que la matriz de permisos vigente le da a su rol. */
@@ -88,6 +95,9 @@ export interface Solicitud {
   assigned_agent_id: number | null;
   assigned_agent: string | null;
   assigned_agent_active: boolean | null;
+  /** Rol y entidad de quien la tiene asignada, para saber si aún la puede terminar. */
+  assigned_agent_role: Role | null;
+  assigned_agent_entidad_id: number | null;
   assigned_at: string | null;
   managed_at: string | null;
   resultado_id: number | null;
@@ -124,9 +134,11 @@ export interface SolicitudDetail {
 export interface QueueSnapshot {
   total_pendientes: number;
   items: Solicitud[];
-  /** Entidad de la cola que se muestra: la del asesor. null es Mixto. */
+  /** Entidad de la cola que se muestra: la del asesor. null es todas. */
   entidad_id: number | null;
   entidad: string;
+  /** Por qué la cola sale vacía: el asesor no tiene una entidad asignada. */
+  aviso?: string;
 }
 
 export interface MineResponse {
@@ -137,6 +149,7 @@ export interface MineResponse {
   abandono_minutos: number;
   entidad_id: number | null;
   entidad: string;
+  aviso?: string;
 }
 
 export interface AgentSummary {
@@ -157,7 +170,10 @@ export interface UserView {
   role: Role;
   tienda_id: number | null;
   tienda: string | null;
-  /** Entidad: la operación que atiende. null es Mixto. */
+  /** Regional de su tienda. */
+  regional_id: number | null;
+  regional: string | null;
+  /** Entidad: la operación que atiende, en los roles de Call Center. null es sin entidad. */
   entidad_id: number | null;
   entidad: string | null;
   is_active: boolean;
@@ -173,17 +189,24 @@ export interface UsersPage {
   total: number;
   page: number;
   page_size: number;
+  /** Por qué la lista sale vacía: al supervisor le falta su entidad o su tienda. */
+  aviso?: string;
 }
 
 export interface Dashboard {
   range: string;
   desde: string;
   generado_en: string;
+  /** Alcance de quien consulta, si es un rol de tienda: su tienda o su regional. */
   tienda_scope_id: number | null;
+  regional_scope_id: number | null;
   /** Filtro por entidad aplicado. null: todas las entidades. */
   entidad_id: number | null;
   entidad: string | null;
-  /** Cola de cada entidad. No depende del filtro. */
+  /** true: quien consulta está limitado a esa entidad y no puede cambiar el filtro. */
+  entidad_fija: boolean;
+  mixto_enabled: boolean;
+  /** Cola de cada entidad. No depende del filtro; con la entidad fija, solo esa. */
   cola_por_entidad: {
     entidad_id: number;
     entidad: string;

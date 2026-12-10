@@ -4,7 +4,7 @@ import { Container, Dropdown, Icon, Menu, type SemanticICONS } from 'semantic-ui
 import { useAuth, useUser } from '../auth/AuthContext';
 import type { Module } from '../api/types';
 import { APP_NAME } from '../branding';
-import { MODULE_LABEL, MODULE_PATH, ROLE_LABEL, entidadLabel } from '../lib/format';
+import { MODULE_LABEL, MODULE_PATH, ROLE_LABEL, entidadLabel, usesEntidad } from '../lib/format';
 import Logo from './Logo';
 
 // Orden del menú. Cada módulo aparece si la matriz de permisos se lo da al rol.
@@ -26,11 +26,15 @@ export default function Layout({ children }: { children: ReactNode }) {
     label: MODULE_LABEL[n.module],
     icon: n.icon,
   }));
-  // Quien gestiona ve en su menú la entidad que atiende.
+  // Los roles de Call Center ven en su menú la entidad a la que están limitados.
   const scope = [
     ROLE_LABEL[user.role],
     user.tienda,
-    user.modules.includes('GESTION') ? `Entidad ${entidadLabel(user.entidad)}` : null,
+    !usesEntidad(user.role)
+      ? null
+      : user.entidad || user.mixto_enabled
+        ? `Entidad ${entidadLabel(user.entidad, user.mixto_enabled)}`
+        : 'Sin entidad asignada',
   ]
     .filter(Boolean)
     .join(' · ');
