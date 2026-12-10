@@ -32,8 +32,10 @@ region: nyc
 #     type: PRIMARY
 
 # Base de datos gestionada, creada antes en el panel (Databases). Al conectarla
-# aquí, App Platform la agrega sola a las "trusted sources" de la base y pone a
-# disposición la cadena de conexión, sin copiar contraseñas a mano.
+# aquí, App Platform pone a disposición la cadena de conexión, sin copiar
+# contraseñas a mano. Lo que NO hace al guardar este archivo es dejar entrar a
+# la app: agrégala en la base, Network Access > Add Trusted Sources. Si falta,
+# los servicios no arrancan y el registro dice "dial error: timeout".
 #   cluster_name  nombre exacto de la base en el panel
 #   db_name       base dentro del servidor
 #   db_user       usuario dueño de las tablas (el mismo con el que se ejecuta

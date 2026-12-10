@@ -162,13 +162,17 @@ Aquí la app pasa a usar la base nueva, con dos copias de cada servicio.
    | `BOOTSTRAP_ADMIN_PASSWORD` | La contraseña temporal del Administrador. |
    | Verificación anti-bot | Si la tenías activa, copia también `TURNSTILE_SITE_KEY` y `TURNSTILE_SECRET_KEY` dentro de `gateway-auth-service`. |
 
-3. Pulsa **Save**. DigitalOcean construye y despliega; tarda entre 5 y 10
+3. Deja entrar a la app en la base: en **Databases** > `tipificador-db` >
+   **Network Access** (Acceso a la red), pulsa **Add Trusted Sources** y elige la
+   app. No quites tu dirección IP. DigitalOcean solo lo hace solo cuando la base
+   se conecta desde el panel, no al pegar el App Spec.
+4. Pulsa **Save**. DigitalOcean construye y despliega; tarda entre 5 y 10
    minutos. Si el despliegue falla, la versión anterior sigue funcionando.
 
 La cadena de conexión a la base no se escribe en ninguna parte: la línea
-`${db.poolapp.DATABASE_URL}` le dice a DigitalOcean que la ponga él. Al conectar
-la base de esta forma, DigitalOcean también agrega la app a las **Trusted
-sources** de la base.
+`${db.poolapp.DATABASE_URL}` le dice a DigitalOcean que la ponga él. La conexión
+va por la dirección pública de la base, cifrada y limitada a la app y a las
+direcciones de **Trusted sources**.
 
 Nunca escribas las llaves ni las contraseñas en el archivo del repositorio.
 
@@ -329,6 +333,7 @@ base o si hay que crear una nueva y copiar los datos.
 | El despliegue falla y en **Runtime Logs** dice `DATABASE_URL quedó sin reemplazar` | El nombre de la base o el del pool no coincide. Deben ser `tipificador-db` y `poolapp`, o cambia esos nombres en el App Spec. |
 | `JWT_SECRET debe tener al menos 32 caracteres` o `DATA_ENCRYPTION_KEY inválida` | Quedó el texto `REEMPLAZAR_EN_DIGITALOCEAN`. Pon los valores reales (paso 6). |
 | `BOOTSTRAP_ADMIN_USERNAME inválido` | Debe ser una cédula, solo números. |
+| El despliegue falla y en **Runtime Logs** dice `no se pudo conectar a la base de datos` con `dial error: timeout` | La app no está en **Trusted sources** de la base. Agrégala (paso 6, punto 3) y en la app usa **Actions** > **Force Rebuild and Deploy**. |
 | DBeaver no conecta | Tu dirección IP no está en **Trusted sources**, o falta marcar SSL con modo `require`. |
 | DBeaver ejecuta solo una parte del archivo | Usaste Ctrl + Enter. Usa Alt + X. Si sigue igual, selecciona todo el texto (Ctrl + A) y entonces sí pulsa Ctrl + Enter. |
 | `function gen_salt does not exist` al cargar usuarios de prueba | Ejecuta antes `CREATE EXTENSION IF NOT EXISTS pgcrypto;` |
