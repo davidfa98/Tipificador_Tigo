@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 )
@@ -41,5 +42,41 @@ func TestClientIP(t *testing.T) {
 	}
 	if got := req("10.0.0.5:4000", "190.25.10.9", ""); got != "190.25.10.9" {
 		t.Errorf("sin la cabecera del borde debía usar X-Forwarded-For: %q", got)
+	}
+}
+
+// La comprobación de vida responde sin llegar al servicio ni a la base de
+// datos: una caída de la base no debe provocar reinicios en cadena.
+func TestLivenessDoesNotReachTheService(t *testing.T) {
+	reached := 0
+	h := Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached++
+		w.WriteHeader(http.StatusTeapot)
+	}))
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, LivenessPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s %s respondió %d", method, LivenessPath, rec.Code)
+		}
+	}
+	if reached != 0 {
+		t.Errorf("la comprobación de vida llegó al servicio %d veces", reached)
+	}
+
+	// Cualquier otra ruta, y cualquier otro método, sigue su camino normal.
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/healthz", nil),
+		httptest.NewRequest(http.MethodPost, LivenessPath, nil),
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTeapot {
+			t.Errorf("%s %s no llegó al servicio: %d", req.Method, req.URL.Path, rec.Code)
+		}
+	}
+	if reached != 2 {
+		t.Errorf("se esperaban 2 peticiones en el servicio, llegaron %d", reached)
 	}
 }

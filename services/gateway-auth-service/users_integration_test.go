@@ -64,6 +64,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 	return &app{
 		pool: pool, guard: guard, perms: perms, turnstile: ts,
 		limiter: ratelimit.New(1000, time.Minute), failures: ratelimit.New(1000, 15*time.Minute),
+		passwords: newPasswordGate(4, time.Second),
 		cfg: settings{
 			accessTTL: 10 * time.Minute, idleTimeout: 30 * time.Minute, absoluteTimeout: 8 * time.Hour,
 			maxAttempts: 5, lockDuration: 15 * time.Minute,

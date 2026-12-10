@@ -47,6 +47,9 @@ type app struct {
 	failures *ratelimit.Limiter
 	// turnstile es la verificación anti-bot del ingreso (opcional).
 	turnstile *turnstile
+	// passwords hace que las contraseñas se verifiquen por turnos, para que un
+	// pico de ingresos no frene el tráfico que pasa por este servicio.
+	passwords *passwordGate
 }
 
 func main() {
@@ -98,6 +101,7 @@ func run() error {
 		failures: ratelimit.New(config.Int("LOGIN_IP_MAX_FAILURES", 100),
 			config.Minutes("LOGIN_IP_BLOCK_MINUTES", 15)),
 		turnstile: ts,
+		passwords: newPasswordGate(config.Int("LOGIN_CONCURRENCY", 1), passwordGateWait),
 	}
 	if !ts.enabled() && a.cfg.cookieSecure {
 		slog.Warn("verificación anti-bot desactivada: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY para activarla en el ingreso")
