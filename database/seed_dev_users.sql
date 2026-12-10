@@ -7,8 +7,9 @@
 -- El usuario de ingreso es la cédula. Estas son cédulas inventadas.
 -- Contraseña de todos los usuarios de prueba: Prueba2026*
 --
--- Entidad: los asesores de Call Center de prueba quedan uno en Coltel, uno en
--- Tigo y uno en Mixto (sin entidad, atiende todas). Los demás quedan en Mixto.
+-- Entidad: aplica solo a Call Center. Hay un Supervisor Call y un Asesor Call
+-- por cada entidad (Tigo y Coltel). Los demás roles no tienen entidad. Los de
+-- tienda quedan limitados a la regional de su tienda.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -21,12 +22,12 @@ SELECT u.username, crypt('Prueba2026*', gen_salt('bf', 10)), u.full_name, u.role
 FROM (VALUES
   ('1000000001', 'Administrador General',    'ADMINISTRADOR',     NULL,       NULL),
   ('1000000002', 'Coordinador Operativo',    'COORDINADOR',       NULL,       NULL),
-  ('1000000003', 'Supervisor Call Center',   'SUPERVISOR_CALL',   NULL,       NULL),
+  ('1000000003', 'Supervisor Call Tigo',     'SUPERVISOR_CALL',   NULL,       'TIGO'),
   ('1000000004', 'Supervisor Tienda Bogota', 'SUPERVISOR_TIENDA', 'BOGOTA',   NULL),
   ('1000000005', 'Asesor Call Uno',          'ASESOR_CALL',       NULL,       'COLTEL'),
   ('1000000006', 'Asesor Call Dos',          'ASESOR_CALL',       NULL,       'TIGO'),
   ('1000000007', 'Asesor Tienda Bogota',     'ASESOR_TIENDA',     'BOGOTA',   NULL),
   ('1000000008', 'Asesor Tienda Medellin',   'ASESOR_TIENDA',     'MEDELLIN', NULL),
-  ('1000000009', 'Asesor Call Mixto',        'ASESOR_CALL',       NULL,       NULL)
+  ('1000000009', 'Supervisor Call Coltel',   'SUPERVISOR_CALL',   NULL,       'COLTEL')
 ) AS u (username, full_name, role, tienda_code, entidad_code)
 ON CONFLICT (username) DO NOTHING;

@@ -42,6 +42,13 @@ envs:
   - key: APP_TIMEZONE
     scope: RUN_TIME
     value: America/Bogota
+  # Entidad Mixto desactivada: no se ofrece ni se asigna, y un usuario de Call
+  # Center sin entidad no ve nada hasta que le asignen Tigo o Coltel. "true" la
+  # reactiva. Va aquí, a nivel de la aplicación, para que el gateway, la cola y
+  # la búsqueda lean el mismo valor.
+  - key: ENTIDAD_MIXTO_ENABLED
+    scope: RUN_TIME
+    value: "false"
 
 services:
   - name: gateway-auth-service
@@ -166,9 +173,11 @@ services:
       - key: PORT
         scope: RUN_TIME
         value: "8084"
+      # REGIONAL: el Supervisor Tienda ve las tiendas de su regional.
+      # TIENDA: solo la suya.
       - key: REPORT_SCOPE_SUPERVISOR_TIENDA
         scope: RUN_TIME
-        value: ALL
+        value: REGIONAL
 
 static_sites:
   - name: frontend-ui
