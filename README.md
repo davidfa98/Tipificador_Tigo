@@ -296,7 +296,7 @@ Toda la plataforma corre en DigitalOcean. **La guía paso a paso, pensada para s
    | `BOOTSTRAP_ADMIN_USERNAME` | `gateway-auth-service` | Cédula del primer Administrador, solo números |
    | `BOOTSTRAP_ADMIN_PASSWORD` | `gateway-auth-service` | Contraseña temporal del primer Administrador (8 o más caracteres, con letras y números) |
 
-   `DATABASE_URL` no se escribe a mano: el valor `${db.poolapp.DATABASE_URL}` le pide a App Platform la cadena de conexión del pool, y al conectar la base así la app queda sola entre las fuentes de confianza de la base.
+   `DATABASE_URL` no se escribe a mano: el valor `${db.poolapp.DATABASE_URL}` le pide a App Platform la cadena de conexión del pool. Al pegar el App Spec, App Platform **no** agrega la app a las fuentes de confianza de la base: hay que agregarla en la base, **Network Access > Add Trusted Sources**, o los servicios no logran conectarse (`dial error: timeout`).
 
 El despliegue falla a propósito mientras esas variables tengan el texto `REEMPLAZAR_EN_DIGITALOCEAN`: los servicios no arrancan con una llave corta ni con una base inválida, y App Platform deja corriendo la versión anterior.
 
