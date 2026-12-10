@@ -1,0 +1,93 @@
+name: Prueba de carga
+
+# Prueba de carga contra el despliegue real, lanzada a mano y sin instalar
+# nada: pestaña Actions > Prueba de carga > Run workflow.
+#
+# Registra solicitudes de mentira, así que solo se corre ANTES de abrir la
+# plataforma a la operación (o con la operación detenida). Los pasos completos,
+# con lo que hay que ejecutar antes y después en la base, están en
+# docs/DIGITALOCEAN.md y en services/loadtest/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Dirección de la plataforma, con https:// (por ejemplo https://midominio.com)"
+        required: true
+        type: string
+      clave:
+        description: "Contraseña de la prueba: la que mostró usuarios.sql"
+        required: true
+        type: string
+      carga:
+        description: "Cuánta carga simular"
+        required: true
+        type: choice
+        default: "200 usuarios y 10 registros por segundo (lo esperado)"
+        options:
+          - "200 usuarios y 10 registros por segundo (lo esperado)"
+          - "400 usuarios y 20 registros por segundo (el doble)"
+      sin_operacion:
+        description: "Confirmo que la plataforma NO está en operación con datos reales"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Una sola prueba a la vez: dos juntas se dañarían la medición entre sí.
+concurrency:
+  group: prueba-de-carga
+  cancel-in-progress: false
+
+jobs:
+  carga:
+    name: Prueba de carga
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/go.mod
+          cache-dependency-path: services/go.sum
+      - name: Correr la prueba
+        working-directory: services
+        env:
+          URL: ${{ inputs.url }}
+          CARGA: ${{ inputs.carga }}
+          SIN_OPERACION: ${{ inputs.sin_operacion }}
+        run: |
+          set -o pipefail
+          if [ "$SIN_OPERACION" != "true" ]; then
+            echo "::error::Marca la casilla de confirmación. La prueba registra solicitudes de mentira: no la corras con la plataforma en operación."
+            exit 1
+          fi
+          case "$URL" in
+            https://*) ;;
+            *) echo "::error::La dirección debe empezar por https://"; exit 1 ;;
+          esac
+          # La contraseña se lee del evento y se oculta, para que no quede
+          # escrita en el registro de esta corrida.
+          CARGA_PASSWORD=$(jq -r '.inputs.clave' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$CARGA_PASSWORD"
+          export CARGA_PASSWORD
+          case "$CARGA" in
+            400*) args="-tienda 160 -call 200 -sup 40 -rps 20 -ramp 4m" ;;
+            *)    args="-tienda 80 -call 100 -sup 20 -rps 10 -ramp 2m" ;;
+          esac
+          go build -o "$RUNNER_TEMP/loadtest" ./loadtest
+          {
+            echo "## Prueba de carga"
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          estado=0
+          # shellcheck disable=SC2086
+          "$RUNNER_TEMP/loadtest" -url "$URL" $args -duration 3m 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || estado=$?
+          {
+            echo '```'
+            echo
+            echo "**Ahora borra lo que dejó la prueba:** ejecuta \`services/loadtest/limpiar.sql\` en la base de datos."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$estado"

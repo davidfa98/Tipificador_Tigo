@@ -16,6 +16,7 @@ Un solo módulo de Go con cuatro binarios independientes y un paquete común.
 | `shared/solicitud` | Lectura de solicitudes e historial. |
 | `shared/dbschema` | Ajustes que llevan una base de una versión anterior al esquema actual. Los servicios los aplican solos al arrancar; son los mismos bloques de la sección 5 de `database/schema.sql`. |
 | `shared/httpx`, `shared/db`, `shared/config` | Utilidades HTTP, base de datos y configuración. |
+| `loadtest/` | Herramienta de prueba de carga, con los archivos SQL que crean y borran sus usuarios. No es un servicio: no se despliega. Ver su [README](loadtest/README.md). |
 
 ```bash
 go build ./...
