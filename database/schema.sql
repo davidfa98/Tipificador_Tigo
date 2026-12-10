@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Plataforma Operativa de Gestión de Cancelaciones — Esquema PostgreSQL
--- Compatible con PostgreSQL 15+ y Supabase Postgres.
+-- Compatible con PostgreSQL 15 o superior (probado con la versión 16).
 -- El script es idempotente: se puede ejecutar varias veces sin dañar datos.
 -- =============================================================================
 
@@ -494,11 +494,11 @@ END
 $$;
 
 -- -----------------------------------------------------------------------------
--- 6. Seguridad en Supabase
--- Supabase expone el esquema public por su API de datos. Con RLS activo y sin
--- políticas, los roles anon y authenticated no pueden leer ni escribir nada.
+-- 6. Seguridad por filas (RLS)
+-- Con RLS activo y sin políticas, un rol que no sea el dueño de las tablas no
+-- puede leer ni escribir nada, aunque reciba permisos sobre ellas por error.
 -- Los microservicios se conectan con el rol dueño de las tablas, que no queda
--- sujeto a RLS.
+-- sujeto a RLS. En Supabase esto además cierra su API pública de datos.
 -- -----------------------------------------------------------------------------
 ALTER TABLE catalog_items           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users                   ENABLE ROW LEVEL SECURITY;

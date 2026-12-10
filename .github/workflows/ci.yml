@@ -47,6 +47,47 @@ jobs:
       - name: Pruebas (unitarias y de integración de la cola)
         working-directory: services
         run: go test -race -count=1 ./...
+      # En producción los servicios llegan a la base por un pool de conexiones
+      # en modo transacción (PgBouncer). Ese modo no admite funciones de sesión
+      # (sentencias preparadas con nombre, candados de sesión, SET): aquí se
+      # repiten las pruebas de integración a través de uno para detectarlo.
+      - name: Levantar un pool de conexiones en modo transacción (PgBouncer)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pgbouncer
+          sudo systemctl stop pgbouncer || true
+          dir="$RUNNER_TEMP/pgbouncer"
+          mkdir -p "$dir"
+          echo '"tipificador" "tipificador"' > "$dir/userlist.txt"
+          cat > "$dir/pgbouncer.ini" <<EOF
+          [databases]
+          tipificador = host=127.0.0.1 port=5432 dbname=tipificador
+          [pgbouncer]
+          listen_addr = 127.0.0.1
+          listen_port = 6432
+          auth_type = scram-sha-256
+          auth_file = $dir/userlist.txt
+          pool_mode = transaction
+          default_pool_size = 20
+          max_client_conn = 500
+          logfile = $dir/pgbouncer.log
+          pidfile = $dir/pgbouncer.pid
+          EOF
+          pgbouncer -d "$dir/pgbouncer.ini"
+          for i in $(seq 1 10); do
+            psql -h 127.0.0.1 -p 6432 -U tipificador -d tipificador -Atc 'SELECT 1' && exit 0
+            sleep 1
+          done
+          cat "$dir/pgbouncer.log"
+          exit 1
+      - name: Pruebas de integración a través del pool de conexiones
+        working-directory: services
+        env:
+          TEST_DATABASE_URL: postgres://tipificador:tipificador@127.0.0.1:6432/tipificador?sslmode=disable
+        run: >-
+          go test -count=1
+          ./catalog-form-service ./gateway-auth-service
+          ./leads-queue-service ./search-reporting-service
 
   frontend:
     name: Frontend (React)

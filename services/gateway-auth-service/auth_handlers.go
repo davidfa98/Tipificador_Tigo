@@ -211,7 +211,10 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// usuario inexistente.
 	username := governance.NormalizeUsername(in.Username)
 	if !governance.ValidCedula(username) {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+		if _, busy := a.passwords.matches(ctx, dummyHash, in.Password); busy {
+			loginBusy(w)
+			return
+		}
 		a.failures.Hit(ip)
 		httpx.Error(w, http.StatusUnauthorized, "invalid_credentials", invalid)
 		return
@@ -219,7 +222,10 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	u, err := scanUser(a.pool.QueryRow(ctx, userSelect+"WHERE u.username = $1", username))
 	if errors.Is(err, pgx.ErrNoRows) {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+		if _, busy := a.passwords.matches(ctx, dummyHash, in.Password); busy {
+			loginBusy(w)
+			return
+		}
 		a.failures.Hit(ip)
 		httpx.Error(w, http.StatusUnauthorized, "invalid_credentials", invalid)
 		return
@@ -234,8 +240,17 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("Cuenta bloqueada por intentos fallidos. Intenta de nuevo en %d min o pide a tu supervisor que restablezca la contraseña.", mins))
 		return
 	}
-	if len(in.Password) > governance.PasswordMaxLen ||
-		bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil {
+	// Las contraseñas se verifican por turnos (ver passwordGate). Sin turno no
+	// se llegó a mirar la contraseña: no cuenta como intento fallido.
+	matches := false
+	if len(in.Password) <= governance.PasswordMaxLen {
+		var busy bool
+		if matches, busy = a.passwords.matches(ctx, []byte(u.PasswordHash), in.Password); busy {
+			loginBusy(w)
+			return
+		}
+	}
+	if !matches {
 		var locked bool
 		err := a.pool.QueryRow(ctx, `
 			UPDATE users
@@ -371,8 +386,15 @@ func (a *app) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnauthorized, "unauthorized", "Sesión inválida o vencida. Inicia sesión de nuevo.")
 		return
 	}
-	if len(in.CurrentPassword) > governance.PasswordMaxLen ||
-		bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.CurrentPassword)) != nil {
+	matches := false
+	if len(in.CurrentPassword) <= governance.PasswordMaxLen {
+		var busy bool
+		if matches, busy = a.passwords.matches(ctx, []byte(u.PasswordHash), in.CurrentPassword); busy {
+			loginBusy(w)
+			return
+		}
+	}
+	if !matches {
 		httpx.FieldErrors(w, map[string]string{"current_password": "La contraseña actual no es correcta."})
 		return
 	}
@@ -384,7 +406,11 @@ func (a *app) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, map[string]string{"new_password": "La nueva contraseña debe ser distinta a la actual."})
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(in.NewPassword), bcryptCost)
+	hash, busy, err := a.passwords.hash(ctx, in.NewPassword)
+	if busy {
+		loginBusy(w)
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return

@@ -48,6 +48,9 @@ type app struct {
 	failures *ratelimit.Limiter
 	// turnstile es la verificación anti-bot del ingreso (opcional).
 	turnstile *turnstile
+	// passwords hace que las contraseñas se verifiquen por turnos, para que un
+	// pico de ingresos no frene el tráfico que pasa por este servicio.
+	passwords *passwordGate
 	// mixto indica si la entidad Mixto está activada (ENTIDAD_MIXTO_ENABLED).
 	// Desactivada, no se puede asignar a nadie.
 	mixto bool
@@ -102,6 +105,7 @@ func run() error {
 		failures: ratelimit.New(config.Int("LOGIN_IP_MAX_FAILURES", 100),
 			config.Minutes("LOGIN_IP_BLOCK_MINUTES", 15)),
 		turnstile: ts,
+		passwords: newPasswordGate(config.Int("LOGIN_CONCURRENCY", 1), passwordGateWait),
 		mixto:     scope.MixtoEnabled(),
 	}
 	if !ts.enabled() && a.cfg.cookieSecure {

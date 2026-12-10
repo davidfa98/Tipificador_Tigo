@@ -1,0 +1,59 @@
+-- =============================================================================
+-- USUARIOS PARA LA PRUEBA DE CARGA
+--
+-- NO EJECUTAR CON LA PLATAFORMA EN OPERACIÓN. Sirve en un entorno local o de
+-- pruebas, y en el despliegue real solo ANTES de abrirlo a la operación.
+--
+-- Crea 400 asesores de tienda, 400 asesores de call y 100 supervisores, con
+-- cédulas inventadas que empiezan por 771, 772 y 773. Se reparten entre las
+-- tiendas y las operaciones activas del catálogo.
+--
+-- La contraseña la inventa la base cada vez que ejecutas este archivo y sale
+-- al final, en la columna "contrasena_de_la_prueba": cópiala para la prueba.
+-- Así no existe ninguna contraseña conocida de antemano. Si lo ejecutas de
+-- nuevo, los usuarios quedan con la contraseña nueva.
+--
+-- Al terminar la prueba bórralos, junto con lo que registraron: limpiar.sql
+-- =============================================================================
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+WITH clave AS MATERIALIZED (
+  SELECT 'Carga-' || encode(gen_random_bytes(9), 'hex') AS texto
+), cifrada AS MATERIALIZED (
+  SELECT crypt(texto, gen_salt('bf', 12)) AS hash FROM clave
+), tiendas AS (
+  SELECT id, row_number() OVER (ORDER BY sort_order, id) - 1 AS n, count(*) OVER () AS total
+    FROM catalog_items WHERE catalog_type = 'TIENDA' AND is_active
+), operaciones AS (
+  SELECT id, row_number() OVER (ORDER BY sort_order, id) - 1 AS n, count(*) OVER () AS total
+    FROM catalog_items WHERE catalog_type = 'OPERACION' AND is_active
+), nuevos AS (
+  SELECT '77100' || lpad(i::text, 5, '0') AS username, 'CARGA TIENDA ' || i AS full_name, 'ASESOR_TIENDA' AS role,
+         (SELECT id FROM tiendas WHERE n = i % total) AS tienda_id, NULL::bigint AS entidad_id
+    FROM generate_series(1, 400) AS i
+  UNION ALL
+  SELECT '77200' || lpad(i::text, 5, '0'), 'CARGA CALL ' || i, 'ASESOR_CALL',
+         NULL, (SELECT id FROM operaciones WHERE n = i % total)
+    FROM generate_series(1, 400) AS i
+  UNION ALL
+  SELECT '77300' || lpad(i::text, 5, '0'), 'CARGA SUPERVISOR ' || i,
+         CASE WHEN i % 2 = 0 THEN 'SUPERVISOR_TIENDA' ELSE 'SUPERVISOR_CALL' END,
+         CASE WHEN i % 2 = 0 THEN (SELECT id FROM tiendas WHERE n = i % total) END,
+         CASE WHEN i % 2 = 1 THEN (SELECT id FROM operaciones WHERE n = i % total) END
+    FROM generate_series(1, 100) AS i
+), guardados AS (
+  INSERT INTO users (username, password_hash, full_name, role, tienda_id, entidad_id, must_change_password)
+  SELECT n.username, cifrada.hash, n.full_name, n.role, n.tienda_id, n.entidad_id, FALSE
+    FROM nuevos AS n, cifrada
+  ON CONFLICT (username) DO UPDATE
+    SET password_hash = EXCLUDED.password_hash, is_active = TRUE, must_change_password = FALSE,
+        failed_attempts = 0, locked_until = NULL
+  RETURNING role
+)
+SELECT (SELECT texto FROM clave) AS contrasena_de_la_prueba,
+       count(*) AS usuarios_de_carga,
+       count(*) FILTER (WHERE role = 'ASESOR_TIENDA') AS asesores_tienda,
+       count(*) FILTER (WHERE role = 'ASESOR_CALL') AS asesores_call,
+       count(*) FILTER (WHERE role LIKE 'SUPERVISOR%') AS supervisores
+  FROM guardados;

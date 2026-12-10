@@ -139,10 +139,22 @@ func (s *statusWriter) Flush() {
 	}
 }
 
-// Wrap aplica los middlewares comunes: recuperación de pánicos, identificador
-// de solicitud, cabeceras de seguridad y registro de acceso.
+// LivenessPath es la ruta de la comprobación de vida, disponible en todos los
+// servicios. Responde mientras el proceso atienda peticiones y, a diferencia
+// de /healthz, no consulta la base de datos: si la base se cae unos minutos,
+// la plataforma no debe reiniciar los servicios, que se recuperan solos en
+// cuanto la base vuelve.
+const LivenessPath = "/livez"
+
+// Wrap aplica los middlewares comunes: comprobación de vida, recuperación de
+// pánicos, identificador de solicitud, cabeceras de seguridad y registro de
+// acceso.
 func Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == LivenessPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			return
+		}
 		start := time.Now()
 		reqID := r.Header.Get("X-Request-Id")
 		if reqID == "" {
@@ -171,7 +183,9 @@ func Wrap(next http.Handler) http.Handler {
 	})
 }
 
-// Health responde el estado del servicio y de la base de datos.
+// Health responde el estado del servicio y de la base de datos. Es la
+// comprobación de disponibilidad: mientras falle, la plataforma no le envía
+// tráfico a esta copia del servicio.
 func Health(service string, pool *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
