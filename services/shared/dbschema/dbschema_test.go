@@ -23,7 +23,7 @@ func TestSchemaFileHasTheSameBlocks(t *testing.T) {
 	}
 	schema := string(raw)
 	for _, st := range []Step{HistorialActions, DropHabeas, OneOpenPerClient, CedulaUsernames,
-		RolePermissions, UserEntity, EncryptedData} {
+		RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes} {
 		if !strings.Contains(schema, st.SQL+";") {
 			t.Errorf("database/schema.sql no tiene el bloque de %q tal como está en dbschema.go", st.Name)
 		}
@@ -252,6 +252,7 @@ var previousRelease = []string{
 		id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 		tipo_documento_id bigint NOT NULL,
 		operacion_id bigint NOT NULL,
+		regional_id bigint NOT NULL DEFAULT 1,
 		numero_documento text NOT NULL,
 		numero_contacto_1 text NOT NULL,
 		numero_contacto_2 text,
@@ -275,9 +276,10 @@ var previousRelease = []string{
 }
 
 // Recorre la actualización de una base de la versión anterior: aparecen la
-// matriz de permisos con sus valores iniciales, la entidad por usuario (todos
-// quedan en Mixto) y las columnas para guardar cifrados los datos del cliente,
-// sin perder ni romper lo que ya estaba guardado.
+// matriz de permisos con sus valores iniciales, la entidad por usuario (nadie
+// queda con entidad: se asignan a mano), las columnas para guardar cifrados
+// los datos del cliente y el índice de lo abierto por regional, sin perder ni
+// romper lo que ya estaba guardado.
 func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 	pool, ctx := testPool(t)
 	for _, sql := range previousRelease {
@@ -324,10 +326,12 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 			}
 		}
 	}
-	// Regla inicial: el Supervisor Tienda ya no administra usuarios.
-	if seeded[auth.RoleSupervisorTienda][auth.ModuleUsuarios] || !seeded[auth.RoleSupervisorCall][auth.ModuleUsuarios] ||
-		!seeded[auth.RoleCoordinador][auth.ModuleUsuarios] {
-		t.Error("solo Supervisor Call, Coordinador y Administrador debían quedar con Usuarios")
+	// Regla inicial: los dos supervisores y el Coordinador administran
+	// usuarios; los asesores no.
+	if !seeded[auth.RoleSupervisorTienda][auth.ModuleUsuarios] || !seeded[auth.RoleSupervisorCall][auth.ModuleUsuarios] ||
+		!seeded[auth.RoleCoordinador][auth.ModuleUsuarios] ||
+		seeded[auth.RoleAsesorCall][auth.ModuleUsuarios] || seeded[auth.RoleAsesorTienda][auth.ModuleUsuarios] {
+		t.Error("solo los supervisores, el Coordinador y el Administrador debían quedar con Usuarios")
 	}
 	// La base no admite restringir al Administrador ni módulos inventados.
 	for _, bad := range []string{
@@ -338,11 +342,16 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 			t.Errorf("la base debía rechazar: %s", bad)
 		}
 	}
-	// Volver a ejecutar el bloque (como hace database/schema.sql) no pisa lo
+	// Volver a ejecutar los bloques (como hace database/schema.sql) no pisa lo
 	// que el Administrador haya configurado.
-	mustExec(t, ctx, pool, `UPDATE role_permissions SET allowed = TRUE WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`)
+	mustExec(t, ctx, pool, `UPDATE role_permissions SET allowed = FALSE, updated_by_user_id = 1
+		WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`)
+	mustExec(t, ctx, pool, `UPDATE role_permissions SET allowed = TRUE, updated_by_user_id = 1
+		WHERE role = 'ASESOR_CALL' AND module = 'INFORMES'`)
 	mustExec(t, ctx, pool, RolePermissions.SQL)
-	if !query[bool](t, ctx, pool, `SELECT allowed FROM role_permissions WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`) {
+	mustExec(t, ctx, pool, SupervisorTiendaUsers.SQL)
+	if query[bool](t, ctx, pool, `SELECT allowed FROM role_permissions WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`) ||
+		!query[bool](t, ctx, pool, `SELECT allowed FROM role_permissions WHERE role = 'ASESOR_CALL' AND module = 'INFORMES'`) {
 		t.Error("reaplicar el esquema no debía devolver los permisos a su valor inicial")
 	}
 	// El historial exige quién hizo el cambio.
@@ -353,10 +362,11 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 	mustExec(t, ctx, pool, `INSERT INTO permission_audit (changed_by_user_id, role, module, allowed_before, allowed_after)
 		VALUES (1, 'COORDINADOR', 'INFORMES', TRUE, FALSE)`)
 
-	// 2. Entidad por usuario: los que ya existían quedan en Mixto (sin entidad)
-	// y la entidad debe ser un valor del catálogo.
+	// 2. Entidad por usuario: a los que ya existían no se les asigna ninguna
+	// (los reasigna una persona, con database/usuarios_en_mixto.sql) y la
+	// entidad debe ser un valor del catálogo.
 	if n := query[int](t, ctx, pool, `SELECT count(*) FROM users WHERE entidad_id IS NOT NULL`); n != 0 {
-		t.Errorf("los usuarios existentes debían quedar en Mixto: %d con entidad", n)
+		t.Errorf("la actualización no debía asignar entidades: %d usuarios con entidad", n)
 	}
 	mustExec(t, ctx, pool, `UPDATE users SET entidad_id = 2 WHERE username = '1000000002'`)
 	if _, err := pool.Exec(ctx, `UPDATE users SET entidad_id = 999 WHERE username = '1000000002'`); err == nil {
@@ -403,6 +413,12 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 		AND to_regclass('solicitudes_cola_entidad_idx') IS NOT NULL AND to_regclass('solicitudes_sin_cifrar_idx') IS NOT NULL`) {
 		t.Error("los índices no quedaron como se esperaba")
 	}
+	// El índice de lo abierto por regional: parcial, solo solicitudes abiertas.
+	if def := query[string](t, ctx, pool, `SELECT indexdef FROM pg_indexes
+		WHERE schemaname = current_schema() AND indexname = 'solicitudes_abiertas_regional_idx'`); !strings.Contains(def, "(regional_id, estado_gestion, created_at)") ||
+		!strings.Contains(def, "WHERE (estado_gestion <> 'GESTIONADO'::text)") {
+		t.Errorf("el índice de lo abierto por regional no quedó como se esperaba: %s", def)
+	}
 
 	// 4. Sobre una base ya actualizada ningún paso cambia nada.
 	if pending := Apply(ctx, pool, Common(), time.Hour); len(pending) != 0 {
@@ -410,5 +426,78 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 	}
 	if n := query[int](t, ctx, pool, `SELECT count(*) FROM solicitudes_cancelacion`); n != 5 {
 		t.Fatalf("quedaron %d solicitudes, se esperaban 5", n)
+	}
+}
+
+// supervisorTiendaUsuarios lee la casilla Usuarios del Supervisor Tienda.
+func supervisorTiendaUsuarios(t *testing.T, ctx context.Context, pool *pgxpool.Pool) bool {
+	t.Helper()
+	return query[bool](t, ctx, pool,
+		`SELECT allowed FROM role_permissions WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`)
+}
+
+// previousMatrix deja la matriz como la sembró la versión anterior: con el
+// Supervisor Tienda sin el módulo Usuarios y sin que nadie la haya tocado.
+func previousMatrix(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	for _, sql := range previousRelease {
+		mustExec(t, ctx, pool, sql)
+	}
+	mustExec(t, ctx, pool, RolePermissions.SQL)
+	mustExec(t, ctx, pool, `UPDATE role_permissions SET allowed = FALSE
+		WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`)
+}
+
+// En una base que viene de la versión anterior, el Supervisor Tienda recupera
+// el módulo Usuarios una sola vez: si después el Administrador se lo quita, ni
+// los servicios al arrancar ni database/schema.sql se lo devuelven.
+func TestSupervisorTiendaRecuperaUsuariosUnaSolaVez(t *testing.T) {
+	pool, ctx := testPool(t)
+	previousMatrix(t, ctx, pool)
+
+	if pending := Apply(ctx, pool, Common(), 0); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	if !supervisorTiendaUsuarios(t, ctx, pool) {
+		t.Fatal("la actualización debía devolverle Usuarios al Supervisor Tienda")
+	}
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM schema_marks WHERE name = 'supervisor_tienda_usuarios'`); n != 1 {
+		t.Fatalf("el ajuste debía quedar anotado una vez: %d", n)
+	}
+	// Los demás permisos no se tocan.
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM role_permissions
+		WHERE allowed AND role IN ('ASESOR_CALL', 'ASESOR_TIENDA') AND module = 'USUARIOS'`); n != 0 {
+		t.Fatalf("el ajuste solo debía tocar al Supervisor Tienda: %d asesores con Usuarios", n)
+	}
+
+	// El Administrador lo desmarca desde Roles y permisos.
+	mustExec(t, ctx, pool, `UPDATE role_permissions SET allowed = FALSE, updated_by_user_id = 1
+		WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`)
+	if pending := Apply(ctx, pool, Common(), time.Hour); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	mustExec(t, ctx, pool, RolePermissions.SQL)
+	mustExec(t, ctx, pool, SupervisorTiendaUsers.SQL)
+	if supervisorTiendaUsuarios(t, ctx, pool) {
+		t.Fatal("la decisión del Administrador debía respetarse al reaplicar el esquema")
+	}
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM schema_marks`); n != 1 {
+		t.Fatalf("reaplicar el esquema no debía repetir la marca: %d", n)
+	}
+}
+
+// Si el Administrador ya había decidido esa casilla antes de actualizar, la
+// actualización no se la cambia.
+func TestSupervisorTiendaRespetaLaDecisionDelAdministrador(t *testing.T) {
+	pool, ctx := testPool(t)
+	previousMatrix(t, ctx, pool)
+	mustExec(t, ctx, pool, `UPDATE role_permissions SET updated_by_user_id = 1
+		WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'`)
+
+	if pending := Apply(ctx, pool, Common(), 0); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	if supervisorTiendaUsuarios(t, ctx, pool) {
+		t.Fatal("la casilla la había decidido el Administrador: no debía cambiar")
 	}
 }

@@ -7,7 +7,7 @@ import { useUser } from '../auth/AuthContext';
 import EstadoLabel from '../components/EstadoLabel';
 import PageHeader from '../components/PageHeader';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
-import { entidadLabel, formatDateTime } from '../lib/format';
+import { formatDateTime, usesEntidad } from '../lib/format';
 
 const CRITERIA = [
   { key: 'auto', value: 'auto', text: 'Todo' },
@@ -107,15 +107,24 @@ export default function Busqueda() {
   };
 
   const s = detail?.solicitud;
-  // El asesor solo gestiona solicitudes de su entidad (Mixto: todas). Las que
-  // ya tiene a su nombre las puede retomar siempre. El servidor decide; esto
-  // solo evita ofrecer un botón que va a responder que no.
-  const myEntity = s != null && (user.entidad_id == null || user.entidad_id === s.operacion_id);
+  // El asesor solo encuentra y gestiona solicitudes de su entidad: el servidor
+  // no le entrega las demás. Esto solo evita ofrecer un botón que va a responder
+  // que no, si su entidad cambió después de abrir la pantalla.
+  const allEntities = !usesEntidad(user.role) || (user.entidad_id == null && user.mixto_enabled);
+  const myEntity = s != null && (allEntities || user.entidad_id === s.operacion_id);
+  // Una gestión por retomar de otro asesor se puede asumir si él ya no la puede
+  // terminar: está inactivo o ya no atiende la entidad de la solicitud.
+  const agentGone =
+    s != null &&
+    (s.assigned_agent_active === false ||
+      (s.assigned_agent_role != null &&
+        usesEntidad(s.assigned_agent_role) &&
+        s.assigned_agent_entidad_id !== s.operacion_id &&
+        !(s.assigned_agent_entidad_id == null && user.mixto_enabled)));
   const canRetomar =
     s?.estado_gestion === 'RETOMAR' &&
-    (s.assigned_agent_id === user.id || (myEntity && (s.assigned_agent_id == null || s.assigned_agent_active === false)));
-  const otherEntity =
-    canManage && s != null && !myEntity && (s.estado_gestion === 'PENDIENTE' || s.estado_gestion === 'GESTIONADO');
+    myEntity &&
+    (s.assigned_agent_id === user.id || s.assigned_agent_id == null || agentGone);
 
   return (
     <div className="tt-page">
@@ -230,12 +239,6 @@ export default function Busqueda() {
             {actionError && <Message negative content={actionError} />}
             {canManage ? (
               <div className="tt-detail-actions">
-                {otherEntity && (
-                  <Message info size="small" className="tt-readonly">
-                    <Icon name="building outline" />
-                    Esta solicitud es de {s.operacion}. Tu usuario atiende solicitudes de {entidadLabel(user.entidad)}.
-                  </Message>
-                )}
                 {s.estado_gestion === 'PENDIENTE' && myEntity && (
                   <Button primary loading={actionBusy} disabled={actionBusy} onClick={() => act(() => post(`/api/queue/${s.id}/take`), true)}>
                     Tomar y gestionar

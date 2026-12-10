@@ -44,7 +44,14 @@ export default function Informes() {
   const totalResultados = data?.por_resultado.reduce((acc, r) => acc + r.cantidad, 0) ?? 0;
   // Las entidades salen de la cola por entidad, que no depende del filtro.
   const entidades = data?.cola_por_entidad ?? [];
-  const entidadNombre = entidad != null ? (entidades.find((e) => e.entidad_id === entidad)?.entidad ?? data?.entidad ?? null) : null;
+  // Un Supervisor Call tiene la entidad fija: el informe es el de la suya y no
+  // se le ofrece cambiarla.
+  const entidadFija = data?.entidad_fija ?? false;
+  const entidadNombre = entidadFija
+    ? (data?.entidad ?? null)
+    : entidad != null
+      ? (entidades.find((e) => e.entidad_id === entidad)?.entidad ?? data?.entidad ?? null)
+      : null;
   const deEntidad = entidadNombre ? ` · ${entidadNombre}` : '';
   // El Supervisor Tienda ve primero la información de tiendas; los demás, la del Call Center.
   const storeFirst = user.role === 'SUPERVISOR_TIENDA';
@@ -205,7 +212,7 @@ export default function Informes() {
   );
 
   // Cola por entidad: cuánto hay represado en cada operación y quién la
-  // atiende, para decidir a qué asesores pasar a Mixto.
+  // atiende, para decidir a qué entidad asignar a los asesores.
   const colaPorEntidad = (
     <Segment className="tt-card" key="cola-entidad">
       <Header as="h3" className="tt-card-title">
@@ -214,7 +221,11 @@ export default function Informes() {
           Cola por entidad
           <Header.Subheader>
             Estado actual de cada operación
-            {data ? ` · ${data.asesores_mixto} ${data.asesores_mixto === 1 ? 'asesor Mixto apoya' : 'asesores Mixto apoyan'} todas` : ''}
+            {data?.mixto_enabled
+              ? ` · ${data.asesores_mixto} ${data.asesores_mixto === 1 ? 'asesor Mixto apoya' : 'asesores Mixto apoyan'} todas`
+              : data && data.asesores_mixto > 0
+                ? ` · ${data.asesores_mixto} ${data.asesores_mixto === 1 ? 'asesor sigue' : 'asesores siguen'} sin entidad asignada`
+                : ''}
           </Header.Subheader>
         </Header.Content>
       </Header>
@@ -261,11 +272,12 @@ export default function Informes() {
           <>
             {data ? `Actualizado ${formatDateTime(data.generado_en)}` : 'Cargando…'}
             {data?.tienda_scope_id != null && user.tienda ? ` · Solo tienda ${user.tienda}` : ''}
+            {data?.regional_scope_id != null && user.regional ? ` · Solo regional ${user.regional}` : ''}
             {entidadNombre ? ` · Solo ${entidadNombre}` : ''}
           </>
         }
       >
-        {entidades.length > 0 && (
+        {entidades.length > 0 && !entidadFija && (
           <div className="tt-segmented" role="group" aria-label="Entidad">
             <button
               type="button"

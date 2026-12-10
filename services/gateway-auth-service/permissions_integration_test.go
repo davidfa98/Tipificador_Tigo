@@ -63,9 +63,11 @@ func permissionsFixture(t *testing.T) (*app, context.Context, *userFixture) {
 	return a, ctx, f
 }
 
-// tokens crea un usuario activo por rol y devuelve un token para cada uno.
+// tokens crea un usuario activo por rol y devuelve un token para cada uno. Los
+// de Call Center quedan en Tigo y los de tienda en la tienda dada.
 func (f *userFixture) tokens(tienda *int64) (map[string]string, map[string]int64) {
 	f.t.Helper()
+	tigo, _ := operations(f.t, f.a, f.ctx)
 	toks, ids := map[string]string{}, map[string]int64{}
 	for _, role := range auth.AllRoles {
 		var store *int64
@@ -73,6 +75,9 @@ func (f *userFixture) tokens(tienda *int64) (map[string]string, map[string]int64
 			store = tienda
 		}
 		id, _ := f.add("Usuario "+f.tag+" "+role, role, store, true, "x")
+		if auth.RoleUsesEntidad(role) {
+			f.setEntidad(id, &tigo)
+		}
 		ids[role] = id
 		toks[role] = f.token(id, role, store)
 	}
@@ -157,11 +162,11 @@ func TestMatrizInicialYCasillasFijas(t *testing.T) {
 			}
 		}
 	}
-	// Regla inicial: solo Supervisor Call, Coordinador y Administrador
-	// administran usuarios. El Supervisor Tienda perdió ese permiso.
+	// Regla inicial: administran usuarios el Administrador, el Coordinador y
+	// los dos supervisores (cada uno dentro de su alcance). Los asesores no.
 	for role, allowed := range map[string]bool{
 		auth.RoleAdministrador: true, auth.RoleCoordinador: true, auth.RoleSupervisorCall: true,
-		auth.RoleSupervisorTienda: false, auth.RoleAsesorCall: false, auth.RoleAsesorTienda: false,
+		auth.RoleSupervisorTienda: true, auth.RoleAsesorCall: false, auth.RoleAsesorTienda: false,
 	} {
 		if got[role][auth.ModuleUsuarios] != allowed {
 			t.Errorf("Usuarios para %s = %v, se esperaba %v", role, got[role][auth.ModuleUsuarios], allowed)
@@ -197,6 +202,9 @@ func TestCambiarPermisosAplicaYQuedaEnElHistorial(t *testing.T) {
 	tienda := anyStore(t, a, ctx)
 	toks, ids := f.tokens(tienda)
 	admin, supTienda := toks[auth.RoleAdministrador], toks[auth.RoleSupervisorTienda]
+	// La prueba parte de un Supervisor Tienda sin el módulo Usuarios (el
+	// Administrador se lo puede quitar) y se lo activa por la API.
+	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, false)
 
 	newUser := func(role string) map[string]any {
 		return map[string]any{"username": "no-es-cedula", "full_name": "Prueba De Permisos", "role": role, "tienda_id": *tienda}
@@ -380,8 +388,9 @@ func TestCasillasFijasNoSeCambian(t *testing.T) {
 	}
 }
 
-// Quién crea usuarios con la matriz inicial y a quién: solo Supervisor Call,
-// Coordinador y Administrador, cada uno dentro de su jerarquía.
+// Quién crea usuarios con la matriz inicial y a quién: el Administrador, el
+// Coordinador y los dos supervisores, cada uno dentro de su jerarquía. Un
+// supervisor solo crea asesores de su mismo tipo.
 func TestCrearUsuariosPorRol(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
 	h := serve(a)
@@ -394,7 +403,7 @@ func TestCrearUsuariosPorRol(t *testing.T) {
 		auth.RoleAdministrador:    auth.AllRoles,
 		auth.RoleCoordinador:      {auth.RoleSupervisorCall, auth.RoleSupervisorTienda, auth.RoleAsesorCall, auth.RoleAsesorTienda},
 		auth.RoleSupervisorCall:   {auth.RoleAsesorCall},
-		auth.RoleSupervisorTienda: nil,
+		auth.RoleSupervisorTienda: {auth.RoleAsesorTienda},
 		auth.RoleAsesorCall:       nil,
 		auth.RoleAsesorTienda:     nil,
 	}
@@ -408,6 +417,17 @@ func TestCrearUsuariosPorRol(t *testing.T) {
 				"username": "no-es-cedula", "full_name": "Prueba De Permisos", "role": target, "tienda_id": *tienda})
 			if code != want {
 				t.Errorf("%s creando un %s: respondió %d, se esperaba %d (%v)", actor, target, code, want, out)
+			}
+			// Quien administra usuarios pero no ese rol recibe el rechazo por
+			// rol; quien no tiene el módulo, el del módulo.
+			if want == http.StatusForbidden {
+				wantCode := "forbidden"
+				if len(puede[actor]) > 0 {
+					wantCode = "forbidden_role"
+				}
+				if got := errorCode(out); got != wantCode {
+					t.Errorf("%s creando un %s: código %q, se esperaba %q", actor, target, got, wantCode)
+				}
 			}
 		}
 	}
@@ -439,7 +459,8 @@ func TestPerfilTraeLosModulosVigentes(t *testing.T) {
 		t.Errorf("el Administrador debía tener todos los módulos: %v", mods)
 	}
 	mods, creatable := modules(auth.RoleSupervisorTienda)
-	if !slices.Equal(mods, []string{auth.ModuleBusqueda, auth.ModuleInformes}) || len(creatable) != 0 {
+	if !slices.Equal(mods, []string{auth.ModuleBusqueda, auth.ModuleInformes, auth.ModuleUsuarios}) ||
+		!slices.Equal(creatable, []string{auth.RoleAsesorTienda}) {
 		t.Errorf("Supervisor Tienda con la matriz inicial: módulos %v, puede crear %v", mods, creatable)
 	}
 	if mods, _ := modules(auth.RoleAsesorTienda); !slices.Equal(mods, []string{auth.ModuleFormulario, auth.ModuleBusqueda}) {
@@ -452,11 +473,11 @@ func TestPerfilTraeLosModulosVigentes(t *testing.T) {
 		!slices.Equal(creatable, []string{auth.RoleAsesorCall}) {
 		t.Errorf("Supervisor Call: módulos %v, puede crear %v", mods, creatable)
 	}
-	// Cambia la matriz y cambia el perfil.
-	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, true)
+	// Cambia la matriz y cambia el perfil: sin Usuarios no ofrece crear a nadie.
+	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, false)
 	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleInformes, false)
 	mods, creatable = modules(auth.RoleSupervisorTienda)
-	if !slices.Equal(mods, []string{auth.ModuleBusqueda, auth.ModuleUsuarios}) || !slices.Equal(creatable, []string{auth.RoleAsesorTienda}) {
+	if !slices.Equal(mods, []string{auth.ModuleBusqueda}) || len(creatable) != 0 {
 		t.Errorf("Supervisor Tienda tras el cambio: módulos %v, puede crear %v", mods, creatable)
 	}
 }

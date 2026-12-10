@@ -17,6 +17,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 const serviceName = "gateway-auth-service"
@@ -47,6 +48,9 @@ type app struct {
 	failures *ratelimit.Limiter
 	// turnstile es la verificación anti-bot del ingreso (opcional).
 	turnstile *turnstile
+	// mixto indica si la entidad Mixto está activada (ENTIDAD_MIXTO_ENABLED).
+	// Desactivada, no se puede asignar a nadie.
+	mixto bool
 }
 
 func main() {
@@ -98,6 +102,7 @@ func run() error {
 		failures: ratelimit.New(config.Int("LOGIN_IP_MAX_FAILURES", 100),
 			config.Minutes("LOGIN_IP_BLOCK_MINUTES", 15)),
 		turnstile: ts,
+		mixto:     scope.MixtoEnabled(),
 	}
 	if !ts.enabled() && a.cfg.cookieSecure {
 		slog.Warn("verificación anti-bot desactivada: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY para activarla en el ingreso")
@@ -146,7 +151,8 @@ func (a *app) routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/auth/change-password", guard.RequireAuthAllowPending(a.handleChangePassword))
 
 	// Usuarios: quien tenga el módulo en la matriz de permisos, cada uno dentro
-	// de su alcance (qué roles puede crear y administrar).
+	// de su alcance: qué roles puede crear y administrar y, los supervisores,
+	// solo de su entidad o de su regional.
 	u := auth.ModuleUsuarios
 	mux.Handle("GET /api/users", guard.RequireModule(u, a.handleListUsers))
 	mux.Handle("POST /api/users", guard.RequireModule(u, a.handleCreateUser))

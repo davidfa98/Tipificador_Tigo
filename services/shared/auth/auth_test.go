@@ -37,14 +37,15 @@ func TestCreationMatrix(t *testing.T) {
 	}
 }
 
-// La matriz inicial, rol por rol. Solo Supervisor Call, Coordinador y
-// Administrador administran usuarios: el Supervisor Tienda ya no.
+// La matriz inicial, rol por rol. Administran usuarios el Administrador, el
+// Coordinador y los dos supervisores (cada supervisor, solo a los asesores de
+// su alcance: ver el paquete scope).
 func TestDefaultMatrixByRole(t *testing.T) {
 	want := map[string][]string{
 		RoleAdministrador:    AllModules,
 		RoleCoordinador:      {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
 		RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
-		RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes},
+		RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 		RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},
 		RoleAsesorTienda:     {ModuleFormulario, ModuleBusqueda},
 	}
@@ -60,8 +61,8 @@ func TestDefaultMatrixByRole(t *testing.T) {
 			conUsuarios = append(conUsuarios, role)
 		}
 	}
-	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleCoordinador, RoleSupervisorCall}) {
-		t.Errorf("solo Administrador, Coordinador y Supervisor Call administran usuarios: %v", conUsuarios)
+	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleCoordinador, RoleSupervisorCall, RoleSupervisorTienda}) {
+		t.Errorf("solo Administrador, Coordinador y los supervisores administran usuarios: %v", conUsuarios)
 	}
 }
 

@@ -19,8 +19,9 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/solicitud"
 )
 
-// Pruebas de la entidad por usuario en la cola, del cifrado de los datos del
-// cliente y de qué datos ve cada quien. Usan la misma base y la misma variable
+// Pruebas del alcance por entidad en la cola, las tomas, la retoma y la
+// reapertura; del cifrado de los datos del cliente y de qué datos ve cada
+// quien. Usan la misma base y la misma variable
 // TEST_DATABASE_URL que las demás pruebas de integración del servicio.
 
 // api llama al servicio por sus rutas reales, con el permiso de cada una.
@@ -201,29 +202,82 @@ func idOf(out map[string]any) int64 {
 	return int64(id)
 }
 
+// callUsers crea usuarios activos de Call Center para una prueba, cada uno con su
+// entidad (nil: sin entidad), y los borra al terminar.
+func callUsers(t *testing.T, a *app, ctx context.Context, entidades ...*int64) []int64 {
+	t.Helper()
+	f := seed(t, a, ctx, len(entidades), 0)
+	for i, entidad := range entidades {
+		setEntity(t, a, ctx, f.agents[i], entidad)
+	}
+	return f.agents
+}
+
+// porRetomar deja una solicitud en RETOMAR a nombre de un asesor.
+func porRetomar(t *testing.T, a *app, ctx context.Context, id, agent int64) {
+	t.Helper()
+	if _, err := a.pool.Exec(ctx, `
+		UPDATE solicitudes_cancelacion
+		   SET estado_gestion = 'RETOMAR', prev_estado = NULL, assigned_agent_id = $2::bigint, assigned_at = now()
+		 WHERE id = $1::bigint`, id, agent); err != nil {
+		t.Fatal(err)
+	}
+	a.queueCache.Clear()
+}
+
+// agentOf devuelve a nombre de quién está una solicitud.
+func agentOf(t *testing.T, a *app, ctx context.Context, id int64) *int64 {
+	t.Helper()
+	var agent *int64
+	if err := a.pool.QueryRow(ctx, `SELECT assigned_agent_id FROM solicitudes_cancelacion WHERE id = $1::bigint`, id).Scan(&agent); err != nil {
+		t.Fatal(err)
+	}
+	return agent
+}
+
+// wantNotFound exige la respuesta de una solicitud que no existe. Es la misma
+// para una que está fuera del alcance: así no se puede averiguar, probando
+// números, qué hay en otra entidad.
+func wantNotFound(t *testing.T, what string, code int, out map[string]any) {
+	t.Helper()
+	e, _ := out["error"].(map[string]any)
+	if code != http.StatusNotFound || e["code"] != "not_found" || e["message"] != "La solicitud no existe." || len(out) != 1 {
+		t.Fatalf("%s debía responder como una solicitud que no existe: %d %v", what, code, out)
+	}
+}
+
+// wantUnassigned exige el rechazo a un asesor sin entidad asignada.
+func wantUnassigned(t *testing.T, what string, code int, out map[string]any) {
+	t.Helper()
+	if code != http.StatusForbidden || errCode(out) != "scope_unassigned" {
+		t.Fatalf("%s sin entidad asignada debía responder 403 scope_unassigned: %d %v", what, code, out)
+	}
+}
+
 // Al asesor solo le llegan solicitudes de su entidad: en la cola, en la toma
-// manual y en la toma automática. El asesor Mixto las ve todas, en orden FIFO.
-// El cambio de entidad aplica de inmediato. La prueba usa dos entidades
-// propias; las variables se llaman tigo y coltel para leerla como el caso real.
+// manual y en la toma automática. Se prueba igual para las dos entidades. El
+// Administrador las ve todas, en orden FIFO. Un asesor sin entidad (lo que
+// antes era Mixto) no ve nada mientras Mixto esté desactivado. La prueba usa
+// dos entidades propias; las variables se llaman tigo y coltel para leerla
+// como el caso real.
 func TestColaPorEntidad(t *testing.T) {
 	a, ctx := testApp(t)
 	entA, entB := testEntities(t, a, ctx)
 	tigo, coltel := entA.id, entB.id
-	f := seed(t, a, ctx, 4, 0)
+	u := callUsers(t, a, ctx, &tigo, &coltel, nil, nil, &tigo, nil)
 	p := newAPI(t, a)
-	deTigo, deColtel, deMixto, tienda := f.agents[0], f.agents[1], f.agents[2], f.agents[3]
-	setEntity(t, a, ctx, deTigo, &tigo)
-	setEntity(t, a, ctx, deColtel, &coltel)
-	tokTigo, tokColtel, tokMixto := p.token(deTigo, auth.RoleAsesorCall), p.token(deColtel, auth.RoleAsesorCall), p.token(deMixto, auth.RoleAsesorCall)
+	deTigo, deColtel, sinEntidad, admin, otroTigo, tienda := u[0], u[1], u[2], u[3], u[4], u[5]
+	tokTigo, tokColtel := p.token(deTigo, auth.RoleAsesorCall), p.token(deColtel, auth.RoleAsesorCall)
+	tokSin, tokAdmin, tokOtroTigo := p.token(sinEntidad, auth.RoleAsesorCall), p.token(admin, auth.RoleAdministrador), p.token(otroTigo, auth.RoleAsesorCall)
 
 	// Cuatro solicitudes intercaladas, de la más antigua a la más reciente.
 	lf := newLeadFactory(t, a, ctx, tienda)
 	t1, c1, t2, c2 := lf.add(tigo), lf.add(coltel), lf.add(tigo), lf.add(coltel)
 
-	// Cola: cada asesor ve solo su entidad; el Mixto, todas y en orden FIFO.
+	// Cola: cada asesor ve solo su entidad, en orden FIFO.
 	ids, ops, out, raw := p.queueIDs(tokTigo)
 	if !slices.Equal(ids, []int64{t1.id, t2.id}) || ops[coltel] || out["entidad"] != entA.label ||
-		out["entidad_id"] != float64(tigo) || out["total_pendientes"] != float64(2) {
+		out["entidad_id"] != float64(tigo) || out["total_pendientes"] != float64(2) || out["aviso"] != nil {
 		t.Fatalf("cola del asesor de la entidad A: %v (operaciones %v, entidad %v, total %v)", ids, ops, out["entidad"], out["total_pendientes"])
 	}
 	// En la cola los datos del cliente van ocultos: el dato completo no viaja.
@@ -237,24 +291,51 @@ func TestColaPorEntidad(t *testing.T) {
 			t.Fatalf("la cola dejó viajar un dato completo del cliente: %q", secret)
 		}
 	}
+	// Ni un rastro de la otra entidad en lo que viaja al navegador.
+	for _, ajena := range []lead{c1, c2} {
+		if strings.Contains(raw, fmt.Sprintf(`"id":%d,`, ajena.id)) || strings.Contains(raw, entB.label) {
+			t.Fatalf("la cola del asesor de la entidad A dejó ver la solicitud %d de la entidad B", ajena.id)
+		}
+	}
 	ids, ops, out, _ = p.queueIDs(tokColtel)
-	if !slices.Equal(ids, []int64{c1.id, c2.id}) || ops[tigo] || out["entidad"] != entB.label || out["total_pendientes"] != float64(2) {
+	if !slices.Equal(ids, []int64{c1.id, c2.id}) || ops[tigo] || out["entidad"] != entB.label ||
+		out["entidad_id"] != float64(coltel) || out["total_pendientes"] != float64(2) {
 		t.Fatalf("cola del asesor de la entidad B: %v (operaciones %v)", ids, ops)
 	}
-	ids, _, out, _ = p.queueIDs(tokMixto)
+	// El Administrador ve todas las operaciones, en orden FIFO.
+	ids, _, out, _ = p.queueIDs(tokAdmin)
 	if len(ids) < 4 || !slices.Equal(ids[:4], []int64{t1.id, c1.id, t2.id, c2.id}) ||
-		out["entidad"] != "Mixto" || out["entidad_id"] != nil || out["total_pendientes"].(float64) < 4 {
-		t.Fatalf("cola del asesor Mixto (FIFO de todas las operaciones): %v", ids)
+		out["entidad"] != "Todas" || out["entidad_id"] != nil || out["total_pendientes"].(float64) < 4 {
+		t.Fatalf("cola del Administrador (FIFO de todas las operaciones): %v", ids)
 	}
 
-	// Toma manual: no se puede tomar una solicitud de otra entidad, ni
-	// pidiéndola por su número.
-	code, out, _ := p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/queue/%d/take", c1.id), nil)
-	if code != http.StatusForbidden || errCode(out) != "other_entity" {
-		t.Fatalf("toma manual de otra entidad: %d %v", code, out)
+	// Sin entidad y con Mixto desactivado: no ve ni toma nada, y se le dice por qué.
+	ids, _, out, _ = p.queueIDs(tokSin)
+	if aviso, _ := out["aviso"].(string); len(ids) != 0 || out["total_pendientes"] != float64(0) ||
+		out["entidad"] != "Sin entidad" || out["entidad_id"] != nil || !strings.Contains(aviso, "entidad") {
+		t.Fatalf("cola de un asesor sin entidad: %v %v", ids, out)
 	}
-	if got := estadoOf(t, a, ctx, c1.id); got != "PENDIENTE" {
-		t.Fatalf("la solicitud de otra entidad no debía cambiar: %s", got)
+	code, out, _ := p.call(tokSin, http.MethodPost, "/api/queue/take-next", nil)
+	wantUnassigned(t, "la toma automática", code, out)
+	code, out, _ = p.call(tokSin, http.MethodPost, fmt.Sprintf("/api/queue/%d/take", t1.id), nil)
+	wantUnassigned(t, "la toma manual", code, out)
+	if got := estadoOf(t, a, ctx, t1.id); got != "PENDIENTE" {
+		t.Fatalf("un asesor sin entidad no debía tomar nada: %s", got)
+	}
+
+	// Toma manual: una solicitud de otra entidad se responde como si no
+	// existiera, aunque se pida por su número. En los dos sentidos.
+	code, missing, _ := p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/queue/%d/take", int64(1)<<60), nil)
+	wantNotFound(t, "la toma manual de una solicitud inexistente", code, missing)
+	for name, c := range map[string]struct {
+		tok   string
+		ajena int64
+	}{"el asesor de la entidad A": {tokTigo, c1.id}, "el asesor de la entidad B": {tokColtel, t1.id}} {
+		code, out, _ := p.call(c.tok, http.MethodPost, fmt.Sprintf("/api/queue/%d/take", c.ajena), nil)
+		wantNotFound(t, "la toma manual de otra entidad por "+name, code, out)
+		if got := estadoOf(t, a, ctx, c.ajena); got != "PENDIENTE" || agentOf(t, a, ctx, c.ajena) != nil {
+			t.Fatalf("la solicitud de otra entidad no debía cambiar: %s", got)
+		}
 	}
 	// De su entidad sí, y la recibe con los datos completos para llamar.
 	code, out, _ = p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/queue/%d/take", t2.id), nil)
@@ -264,6 +345,11 @@ func TestColaPorEntidad(t *testing.T) {
 		taken["nombre_cliente"] != "MARIA FERNANDA PEÑA" || taken["datos_ocultos"] != false {
 		t.Fatalf("toma manual de su entidad: %d %v", code, out)
 	}
+	// Una de su entidad que ya tomó otro: existe para él, pero no está disponible.
+	code, out, _ = p.call(tokOtroTigo, http.MethodPost, fmt.Sprintf("/api/queue/%d/take", t2.id), nil)
+	if code != http.StatusConflict || errCode(out) != "not_available" {
+		t.Fatalf("tomar una solicitud de su entidad ya tomada: %d %v", code, out)
+	}
 
 	// Toma automática: a cada uno le llega la más antigua de su entidad. Al
 	// de Coltel no le llega la de Tigo aunque sea más antigua.
@@ -271,80 +357,167 @@ func TestColaPorEntidad(t *testing.T) {
 	if code != http.StatusOK || idOf(out) != c1.id {
 		t.Fatalf("toma automática del asesor de Coltel: %d id=%d, se esperaba %d", code, idOf(out), c1.id)
 	}
-	code, out, _ = p.call(tokMixto, http.MethodPost, "/api/queue/take-next", nil)
+	code, out, _ = p.call(tokOtroTigo, http.MethodPost, "/api/queue/take-next", nil)
 	if code != http.StatusOK || idOf(out) != t1.id {
-		t.Fatalf("toma automática del asesor Mixto (la más antigua de todas): %d id=%d, se esperaba %d", code, idOf(out), t1.id)
+		t.Fatalf("toma automática del asesor de Tigo: %d id=%d, se esperaba %d", code, idOf(out), t1.id)
 	}
-
-	// El supervisor pasa al asesor de Tigo a Mixto para apoyar la cola de
-	// Coltel: aplica de inmediato, con la misma sesión.
+	// La cola de Tigo quedó vacía: al asesor de Tigo no le llega la de Coltel
+	// que sigue pendiente.
 	if _, err := a.returnToQueue(ctx, deTigo, t2.id, "Se libera para la prueba"); err != nil {
 		t.Fatal(err)
 	}
-	setEntity(t, a, ctx, deTigo, nil)
-	if ids, _, out, _ := p.queueIDs(tokTigo); out["entidad"] != "Mixto" || len(ids) < 2 || ids[0] != t2.id || ids[1] != c2.id {
-		t.Fatalf("tras pasar a Mixto debía ver las dos colas: %v", ids)
+	a.queueCache.Clear()
+	code, out, _ = p.call(tokTigo, http.MethodPost, "/api/queue/take-next", nil)
+	if code != http.StatusOK || idOf(out) != t2.id {
+		t.Fatalf("debía recibir la única pendiente de su entidad: %d %v", code, out)
+	}
+	if _, err := a.pool.Exec(ctx, `UPDATE solicitudes_cancelacion SET estado_gestion = 'GESTIONADO', managed_at = now() WHERE id = $1::bigint`, t2.id); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = p.call(tokTigo, http.MethodPost, "/api/queue/take-next", nil)
+	if e, _ := out["error"].(map[string]any); code != http.StatusNotFound || errCode(out) != "queue_empty" ||
+		!strings.Contains(e["message"].(string), entA.label) {
+		t.Fatalf("con la cola de su entidad vacía no debía recibir nada: %d %v", code, out)
+	}
+	if got := estadoOf(t, a, ctx, c2.id); got != "PENDIENTE" {
+		t.Fatalf("la pendiente de Coltel no debía asignarse a un asesor de Tigo: %s", got)
+	}
+	if ids, _, out, _ := p.queueIDs(tokTigo); len(ids) != 0 || out["total_pendientes"] != float64(0) {
+		t.Fatalf("la cola de Tigo debía verse vacía: %v", ids)
+	}
+
+	// El Coordinador pasa al asesor de Tigo a Coltel: aplica de inmediato, con
+	// la misma sesión. Deja de ver Tigo y ve Coltel.
+	setEntity(t, a, ctx, deTigo, &coltel)
+	if ids, ops, out, _ := p.queueIDs(tokTigo); !slices.Equal(ids, []int64{c2.id}) || ops[tigo] || out["entidad"] != entB.label {
+		t.Fatalf("tras pasar a Coltel debía ver solo la cola de Coltel: %v", ids)
 	}
 	code, out, _ = p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/queue/%d/take", c2.id), nil)
 	if code != http.StatusOK || idOf(out) != c2.id {
-		t.Fatalf("ya en Mixto debía poder tomar la de Coltel: %d %v", code, out)
+		t.Fatalf("ya en Coltel debía poder tomar la de Coltel: %d %v", code, out)
 	}
-	// Y al volver a una entidad deja de verla, también de inmediato.
-	setEntity(t, a, ctx, deMixto, &coltel)
-	if _, ops, _, _ := p.queueIDs(tokMixto); ops[tigo] {
-		t.Fatal("tras asignarle Coltel no debía ver solicitudes de Tigo")
+
+	// Con Mixto activado por configuración, el asesor sin entidad vuelve a
+	// atender todas las operaciones, en orden FIFO.
+	t3, c3 := lf.add(tigo), lf.add(coltel)
+	a.mixto = true
+	defer func() { a.mixto = false }()
+	ids, _, out, _ = p.queueIDs(tokSin)
+	if len(ids) < 2 || !slices.Equal(ids[:2], []int64{t3.id, c3.id}) || out["entidad"] != "Mixto" || out["entidad_id"] != nil || out["aviso"] != nil {
+		t.Fatalf("con Mixto activado debía ver todas las operaciones: %v %v", ids, out["entidad"])
+	}
+	code, out, _ = p.call(tokSin, http.MethodPost, "/api/queue/take-next", nil)
+	if code != http.StatusOK || idOf(out) != t3.id {
+		t.Fatalf("con Mixto activado recibe la más antigua de todas: %d %v", code, out)
+	}
+	// Quien tiene entidad sigue limitado a ella aunque Mixto esté activado.
+	if _, ops, _, _ := p.queueIDs(tokColtel); ops[tigo] {
+		t.Fatal("con Mixto activado el asesor de Coltel no debía ver solicitudes de Tigo")
 	}
 }
 
-// Retomar y reabrir también respetan la entidad, salvo las gestiones que el
-// asesor ya tiene a su nombre.
+// Retomar y reabrir respetan la entidad: lo que es de otra entidad se responde
+// como no encontrado, incluso lo que el asesor tenía a su nombre antes de que
+// lo cambiaran de entidad. Eso lo asume un asesor de la entidad de la
+// solicitud, para que no quede huérfano.
 func TestRetomarYReabrirRespetanLaEntidad(t *testing.T) {
 	a, ctx := testApp(t)
 	entA, entB := testEntities(t, a, ctx)
 	tigo, coltel := entA.id, entB.id
-	f := seed(t, a, ctx, 4, 0)
+	u := callUsers(t, a, ctx, &tigo, &coltel, &coltel, &coltel, nil, nil)
 	p := newAPI(t, a)
-	deTigo, deColtel, inactivo, tienda := f.agents[0], f.agents[1], f.agents[2], f.agents[3]
-	setEntity(t, a, ctx, deTigo, &tigo)
-	setEntity(t, a, ctx, deColtel, &coltel)
+	deTigo, deColtel, otroColtel, inactivo, sinEntidad, tienda := u[0], u[1], u[2], u[3], u[4], u[5]
 	if _, err := a.pool.Exec(ctx, `UPDATE users SET is_active = FALSE WHERE id = $1::bigint`, inactivo); err != nil {
 		t.Fatal(err)
 	}
-	tokTigo, tokColtel := p.token(deTigo, auth.RoleAsesorCall), p.token(deColtel, auth.RoleAsesorCall)
+	tokTigo, tokColtel, tokOtroColtel := p.token(deTigo, auth.RoleAsesorCall), p.token(deColtel, auth.RoleAsesorCall), p.token(otroColtel, auth.RoleAsesorCall)
+	tokSin := p.token(sinEntidad, auth.RoleAsesorCall)
 	lf := newLeadFactory(t, a, ctx, tienda)
-	propia, huerfana, cerrada := lf.add(coltel), lf.add(coltel), lf.add(coltel)
-	porRetomar := func(id, agent int64) {
+	antigua, huerfana, cerrada, ocupada, propia := lf.add(coltel), lf.add(coltel), lf.add(coltel), lf.add(coltel), lf.add(tigo)
+	retomar := func(tok string, id int64) (int, map[string]any) {
 		t.Helper()
-		if _, err := a.pool.Exec(ctx, `
-			UPDATE solicitudes_cancelacion SET estado_gestion = 'RETOMAR', assigned_agent_id = $2::bigint, assigned_at = now()
-			 WHERE id = $1::bigint`, id, agent); err != nil {
-			t.Fatal(err)
+		code, out, _ := p.call(tok, http.MethodPost, fmt.Sprintf("/api/gestion/%d/retomar", id), nil)
+		return code, out
+	}
+	mine := func(tok string) (porRetomar []int64, out map[string]any, raw string) {
+		t.Helper()
+		code, out, raw := p.call(tok, http.MethodGet, "/api/gestion/mine", nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/gestion/mine: %d %v", code, out)
 		}
+		for _, it := range out["por_retomar"].([]any) {
+			porRetomar = append(porRetomar, int64(it.(map[string]any)["id"].(float64)))
+		}
+		return porRetomar, out, raw
 	}
-	// Una de Coltel que el asesor (hoy de Tigo) ya tenía a su nombre: la puede
-	// retomar, porque nadie más la podría terminar.
-	porRetomar(propia.id, deTigo)
-	code, out, _ := p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/gestion/%d/retomar", propia.id), nil)
-	if code != http.StatusOK || idOf(out) != propia.id {
-		t.Fatalf("retomar una gestión propia de otra entidad: %d %v", code, out)
+
+	// El asesor (hoy de Tigo) tenía por retomar una de Coltel de cuando
+	// atendía Coltel, y tiene otra de Tigo. Solo ve y retoma la de Tigo.
+	porRetomar(t, a, ctx, antigua.id, deTigo)
+	porRetomar(t, a, ctx, propia.id, deTigo)
+	ids, out, raw := mine(tokTigo)
+	resumen, _ := out["resumen_hoy"].(map[string]any)
+	if !slices.Equal(ids, []int64{propia.id}) || resumen["por_retomar"] != float64(1) || out["entidad"] != entA.label ||
+		out["entidad_id"] != float64(tigo) || strings.Contains(raw, fmt.Sprintf(`"id":%d,`, antigua.id)) {
+		t.Fatalf("por retomar del asesor de Tigo: %v %v", ids, out)
 	}
+	code, out := retomar(tokTigo, antigua.id)
+	wantNotFound(t, "retomar una gestión propia que es de otra entidad", code, out)
+	code, missing := retomar(tokTigo, int64(1)<<60)
+	wantNotFound(t, "retomar una solicitud inexistente", code, missing)
+	if got := estadoOf(t, a, ctx, antigua.id); got != "RETOMAR" {
+		t.Fatalf("la gestión de otra entidad no debía cambiar: %s", got)
+	}
+	// La asume un asesor de Coltel: quien la tenía ya no atiende esa entidad.
+	if code, out := retomar(tokColtel, antigua.id); code != http.StatusOK || idOf(out) != antigua.id {
+		t.Fatalf("un asesor de Coltel debía asumir la gestión que quedó sin quien la atienda: %d %v", code, out)
+	}
+	if got := agentOf(t, a, ctx, antigua.id); got == nil || *got != deColtel {
+		t.Fatalf("la gestión asumida debía quedar a nombre del asesor de Coltel: %v", got)
+	}
+	// La de su entidad la retoma sin problema.
+	if code, out := retomar(tokTigo, propia.id); code != http.StatusOK || idOf(out) != propia.id {
+		t.Fatalf("retomar una gestión propia de su entidad: %d %v", code, out)
+	}
+
+	// Una huérfana (su asesor está inactivo) de Coltel: el de Tigo no la
+	// asume, ni siquiera se entera de que existe; otro de Coltel sí.
 	if _, err := a.returnToQueue(ctx, deTigo, propia.id, "Se libera para la prueba"); err != nil {
 		t.Fatal(err)
 	}
-	// Una huérfana (su asesor está inactivo) de Coltel: el de Tigo no la asume.
-	porRetomar(huerfana.id, inactivo)
-	code, out, _ = p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/gestion/%d/retomar", huerfana.id), nil)
-	if code != http.StatusForbidden || errCode(out) != "other_entity" {
-		t.Fatalf("asumir una huérfana de otra entidad: %d %v", code, out)
+	porRetomar(t, a, ctx, huerfana.id, inactivo)
+	code, out = retomar(tokTigo, huerfana.id)
+	wantNotFound(t, "asumir una huérfana de otra entidad", code, out)
+	if code, out := retomar(tokOtroColtel, huerfana.id); code != http.StatusOK || idOf(out) != huerfana.id {
+		t.Fatalf("asumir una huérfana de su entidad: %d %v", code, out)
 	}
-	// Reabrir una cerrada de Coltel: el de Tigo no; el de Coltel sí.
+	// Una de su entidad a nombre de otro asesor activo de esa entidad: existe
+	// para él, pero no la puede retomar.
+	porRetomar(t, a, ctx, ocupada.id, otroColtel)
+	if _, err := a.returnToQueue(ctx, deColtel, antigua.id, "Se libera para la prueba"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := retomar(tokColtel, ocupada.id); code != http.StatusConflict || errCode(out) != "not_available" {
+		t.Fatalf("retomar una gestión de otro asesor activo de su entidad: %d %v", code, out)
+	}
+
+	// Reabrir una cerrada de Coltel: el de Tigo no (no existe para él); el de
+	// Coltel sí.
 	setEstado(t, a, ctx, cerrada.id, "GESTIONADO")
 	body := map[string]any{"observacion": "Quedó mal tipificada"}
-	code, out, _ = p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/gestion/%d/reopen", cerrada.id), body)
-	if code != http.StatusForbidden || errCode(out) != "other_entity" || estadoOf(t, a, ctx, cerrada.id) != "GESTIONADO" {
-		t.Fatalf("reabrir una solicitud de otra entidad: %d %v", code, out)
+	reopen := func(tok string, id int64) (int, map[string]any) {
+		t.Helper()
+		code, out, _ := p.call(tok, http.MethodPost, fmt.Sprintf("/api/gestion/%d/reopen", id), body)
+		return code, out
 	}
-	code, out, _ = p.call(tokColtel, http.MethodPost, fmt.Sprintf("/api/gestion/%d/reopen", cerrada.id), body)
+	code, out = reopen(tokTigo, cerrada.id)
+	wantNotFound(t, "reabrir una solicitud de otra entidad", code, out)
+	code, missing = reopen(tokTigo, int64(1)<<60)
+	wantNotFound(t, "reabrir una solicitud inexistente", code, missing)
+	if got := estadoOf(t, a, ctx, cerrada.id); got != "GESTIONADO" {
+		t.Fatalf("la solicitud de otra entidad no debía reabrirse: %s", got)
+	}
+	code, out = reopen(tokColtel, cerrada.id)
 	if code != http.StatusOK || estadoOf(t, a, ctx, cerrada.id) != "RETOMAR" {
 		t.Fatalf("reabrir una solicitud de su entidad: %d %v", code, out)
 	}
@@ -352,10 +525,142 @@ func TestRetomarYReabrirRespetanLaEntidad(t *testing.T) {
 	if s, _ := out["solicitud"].(map[string]any); s["datos_ocultos"] != true || s["numero_documento"] == cerrada.documento {
 		t.Fatalf("la reabierta debía volver con los datos ocultos: %v", s)
 	}
-	// El de Coltel sí asume la huérfana.
-	code, out, _ = p.call(tokColtel, http.MethodPost, fmt.Sprintf("/api/gestion/%d/retomar", huerfana.id), nil)
-	if code != http.StatusOK || idOf(out) != huerfana.id {
-		t.Fatalf("asumir una huérfana de su entidad: %d %v", code, out)
+	// Una de su entidad que no está cerrada: existe, pero no se puede reabrir.
+	if code, out := reopen(tokColtel, ocupada.id); code != http.StatusConflict || errCode(out) != "not_reopenable" {
+		t.Fatalf("reabrir una solicitud abierta de su entidad: %d %v", code, out)
+	}
+
+	// Sin entidad y con Mixto desactivado: ni retoma ni reabre, y no ve nada
+	// por retomar aunque tenga gestiones a su nombre.
+	porRetomar(t, a, ctx, propia.id, sinEntidad)
+	code, out = retomar(tokSin, propia.id)
+	wantUnassigned(t, "retomar", code, out)
+	code, out = reopen(tokSin, cerrada.id)
+	wantUnassigned(t, "reabrir", code, out)
+	ids, out, _ = mine(tokSin)
+	if aviso, _ := out["aviso"].(string); len(ids) != 0 || out["entidad"] != "Sin entidad" || !strings.Contains(aviso, "entidad") {
+		t.Fatalf("un asesor sin entidad no debía ver gestiones por retomar: %v %v", ids, out)
+	}
+	// Esa gestión no queda huérfana: la asume un asesor de Tigo.
+	if code, out := retomar(tokTigo, propia.id); code != http.StatusOK || idOf(out) != propia.id {
+		t.Fatalf("un asesor de Tigo debía asumir la gestión de quien quedó sin entidad: %d %v", code, out)
+	}
+
+	// La gestión que el asesor tiene abierta en este momento la puede terminar
+	// aunque le cambien la entidad: sigue viéndola y la cierra.
+	setEntity(t, a, ctx, deTigo, &coltel)
+	_, out, _ = mine(tokTigo)
+	if actual, _ := out["actual"].(map[string]any); actual["id"] != float64(propia.id) || actual["datos_ocultos"] != false {
+		t.Fatalf("la gestión en curso debía seguir a la vista tras el cambio de entidad: %v", out["actual"])
+	}
+	var resultado int64
+	if err := a.pool.QueryRow(ctx, `
+		SELECT id FROM catalog_items WHERE catalog_type = 'RESULTADO_GESTION' AND code = 'RETENIDO' AND is_active`).Scan(&resultado); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := p.call(tokTigo, http.MethodPost, fmt.Sprintf("/api/gestion/%d/close", propia.id),
+		map[string]any{"resultado_id": resultado, "observacion": "Cliente retenido"}); code != http.StatusOK {
+		t.Fatalf("cerrar la gestión en curso tras el cambio de entidad: %d %v", code, out)
+	}
+	// Ya cerrada, es una solicitud de Tigo: quien ahora es de Coltel no la reabre.
+	code, out = reopen(tokTigo, propia.id)
+	wantNotFound(t, "reabrir una solicitud de la entidad que ya no atiende", code, out)
+}
+
+// El resumen de asesores se limita al alcance de quien lo consulta: los
+// asesores de su entidad y solo lo gestionado sobre solicitudes de esa entidad.
+func TestResumenDeAsesoresPorEntidad(t *testing.T) {
+	a, ctx := testApp(t)
+	entA, entB := testEntities(t, a, ctx)
+	tigo, coltel := entA.id, entB.id
+	u := callUsers(t, a, ctx, &tigo, &tigo, &coltel, nil, nil, nil)
+	p := newAPI(t, a)
+	deTigo, otroTigo, deColtel, sinEntidad, admin, tienda := u[0], u[1], u[2], u[3], u[4], u[5]
+	lf := newLeadFactory(t, a, ctx, tienda)
+	t1, t2, c1 := lf.add(tigo), lf.add(tigo), lf.add(coltel)
+	porRetomar(t, a, ctx, t1.id, deTigo)
+	porRetomar(t, a, ctx, t2.id, otroTigo)
+	porRetomar(t, a, ctx, c1.id, deColtel)
+
+	summary := func(tok string) (map[int64]map[string]any, map[string]any) {
+		t.Helper()
+		a.summaryCache.Clear()
+		code, out, _ := p.call(tok, http.MethodGet, "/api/gestion/agents-summary", nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/gestion/agents-summary: %d %v", code, out)
+		}
+		got := map[int64]map[string]any{}
+		for _, raw := range out["agentes"].([]any) {
+			row := raw.(map[string]any)
+			got[int64(row["agent_id"].(float64))] = row
+		}
+		return got, out
+	}
+	// De la prueba: solo cuentan los usuarios creados aquí, porque el resumen
+	// del Administrador trae también a los demás asesores de la base.
+	propios := func(rows map[int64]map[string]any) []int64 {
+		var ids []int64
+		for _, id := range u {
+			if rows[id] != nil {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+
+	for name, c := range map[string]struct {
+		tok   string
+		ven   []int64
+		label string
+	}{
+		"Asesor Call de la entidad A":     {p.token(deTigo, auth.RoleAsesorCall), []int64{deTigo, otroTigo}, entA.label},
+		"Supervisor Call de la entidad A": {p.token(otroTigo, auth.RoleSupervisorCall), []int64{deTigo, otroTigo}, entA.label},
+		"Asesor Call de la entidad B":     {p.token(deColtel, auth.RoleAsesorCall), []int64{deColtel}, entB.label},
+	} {
+		rows, _ := summary(c.tok)
+		if got := propios(rows); !slices.Equal(got, c.ven) || len(rows) != len(c.ven) {
+			t.Fatalf("%s debía ver solo a los asesores de su entidad %v: %v (%d filas)", name, c.ven, got, len(rows))
+		}
+		for id, row := range rows {
+			if row["entidad"] != c.label || row["por_retomar"] != float64(1) {
+				t.Fatalf("%s: fila del asesor %d = %v", name, id, row)
+			}
+		}
+	}
+	// El Administrador ve a los de todas las entidades.
+	rows, _ := summary(p.token(admin, auth.RoleAdministrador))
+	if got := propios(rows); !slices.Equal(got, []int64{deTigo, otroTigo, deColtel, sinEntidad, admin, tienda}) {
+		t.Fatalf("el Administrador debía ver a todos los asesores de la prueba: %v", got)
+	}
+	if rows[sinEntidad]["entidad"] != "Sin entidad" || rows[sinEntidad]["entidad_id"] != nil {
+		t.Fatalf("el asesor sin entidad debía salir como pendiente de asignar: %v", rows[sinEntidad])
+	}
+	// Sin entidad: lista vacía, con el motivo.
+	rows, out := summary(p.token(sinEntidad, auth.RoleAsesorCall))
+	if aviso, _ := out["aviso"].(string); len(rows) != 0 || !strings.Contains(aviso, "entidad") {
+		t.Fatalf("un asesor sin entidad no debía ver el resumen de nadie: %v", out)
+	}
+	// Un asesor de Tigo con una gestión de Coltel a su nombre (de antes de un
+	// cambio de entidad) no la ve contada, ni el de Coltel lo ve a él... salvo
+	// por esa gestión, que sí es de su entidad.
+	porRetomar(t, a, ctx, c1.id, deTigo)
+	rows, _ = summary(p.token(deTigo, auth.RoleAsesorCall))
+	if rows[deTigo]["por_retomar"] != float64(1) {
+		t.Fatalf("al asesor de Tigo solo le debía contar lo de Tigo: %v", rows[deTigo])
+	}
+	rows, _ = summary(p.token(deColtel, auth.RoleAsesorCall))
+	if got := propios(rows); !slices.Equal(got, []int64{deTigo, deColtel}) || rows[deTigo]["por_retomar"] != float64(1) ||
+		rows[deColtel]["por_retomar"] != float64(0) {
+		t.Fatalf("el resumen de Coltel debía mostrar quién tiene sus gestiones: %v", rows)
+	}
+
+	// Con Mixto activado, los asesores sin entidad apoyan todas las colas y
+	// salen en el resumen de cada entidad.
+	a.mixto = true
+	defer func() { a.mixto = false }()
+	rows, _ = summary(p.token(otroTigo, auth.RoleAsesorCall))
+	if rows[sinEntidad] == nil || rows[sinEntidad]["entidad"] != "Mixto" || rows[deColtel] != nil {
+		t.Fatalf("con Mixto activado el resumen de Tigo debía incluir a los Mixto y no a los de Coltel: %v", propios(rows))
 	}
 }
 
@@ -366,9 +671,9 @@ func TestGestionMuestraDatosCompletosSoloDeLaSolicitudTomada(t *testing.T) {
 	a, ctx := testApp(t)
 	entA, _ := testEntities(t, a, ctx)
 	tigo := entA.id
-	f := seed(t, a, ctx, 3, 0)
+	u := callUsers(t, a, ctx, &tigo, &tigo, nil)
 	p := newAPI(t, a)
-	asesor, otro, tienda := f.agents[0], f.agents[1], f.agents[2]
+	asesor, otro, tienda := u[0], u[1], u[2]
 	tok, tokOtro := p.token(asesor, auth.RoleAsesorCall), p.token(otro, auth.RoleAsesorCall)
 	lf := newLeadFactory(t, a, ctx, tienda)
 	tomada, pendiente := lf.add(tigo), lf.add(tigo)
@@ -384,7 +689,7 @@ func TestGestionMuestraDatosCompletosSoloDeLaSolicitudTomada(t *testing.T) {
 	code, out, raw := p.call(tok, http.MethodGet, "/api/gestion/mine", nil)
 	actual, _ := out["actual"].(map[string]any)
 	if code != http.StatusOK || actual["numero_documento"] != tomada.documento || actual["numero_contacto_1"] != tomada.telefono1 ||
-		actual["numero_qr"] != tomada.qr || actual["datos_ocultos"] != false || out["entidad"] != "Mixto" {
+		actual["numero_qr"] != tomada.qr || actual["datos_ocultos"] != false || out["entidad"] != entA.label {
 		t.Fatalf("la gestión en curso debía traer los datos completos: %d %v", code, out)
 	}
 	retomar := out["por_retomar"].([]any)

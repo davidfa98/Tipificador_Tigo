@@ -20,6 +20,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/dbschema"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/formrules"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 // Pruebas de integración de la regla de duplicados: un cliente (tipo y número
@@ -154,21 +155,29 @@ func TestOneOpenRequestPerClient(t *testing.T) {
 	}
 
 	// La cerrada no se puede reabrir mientras la nueva siga abierta.
-	wantOpen(t, a.reopen(ctx, call, mixto, first, "Se intenta reabrir"), second, "PENDIENTE", "reapertura con otra abierta")
+	wantOpen(t, a.reopen(ctx, call, todas, first, "Se intenta reabrir"), second, "PENDIENTE", "reapertura con otra abierta")
 	if got := estadoOf(t, a, ctx, first); got != "GESTIONADO" {
 		t.Fatalf("la reapertura bloqueada no debía cambiar el estado: %s", got)
 	}
 	// Solo se reabre lo que está cerrado y existe.
-	if err := a.reopen(ctx, call, mixto, second, "No está cerrada"); !errors.Is(err, pgx.ErrNoRows) {
+	if err := a.reopen(ctx, call, todas, second, "No está cerrada"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("reabrir una solicitud abierta: %v", err)
 	}
-	if err := a.reopen(ctx, call, mixto, 1<<60, "No existe"); !errors.Is(err, pgx.ErrNoRows) {
+	if err := a.reopen(ctx, call, todas, 1<<60, "No existe"); !errors.Is(err, errNotVisible) {
 		t.Fatalf("reabrir una solicitud inexistente: %v", err)
+	}
+	// Fuera del alcance es lo mismo que inexistente, y no cambia nada.
+	otraEntidad := scope.Filter{OperacionID: new(int64)}
+	if err := a.reopen(ctx, call, otraEntidad, second, "Es de otra entidad"); !errors.Is(err, errNotVisible) {
+		t.Fatalf("reabrir una solicitud fuera del alcance: %v", err)
+	}
+	if err := a.reopen(ctx, call, scope.Filter{None: true}, second, "Sin alcance"); !errors.Is(err, errNotVisible) {
+		t.Fatalf("reabrir sin alcance: %v", err)
 	}
 
 	// Cerrada la nueva, la primera se reabre y vuelve a bloquear el registro.
 	setEstado(t, a, ctx, second, "GESTIONADO")
-	if err := a.reopen(ctx, call, mixto, first, "Quedó mal tipificada"); err != nil {
+	if err := a.reopen(ctx, call, todas, first, "Quedó mal tipificada"); err != nil {
 		t.Fatalf("reapertura: %v", err)
 	}
 	if got := estadoOf(t, a, ctx, first); got != "RETOMAR" {

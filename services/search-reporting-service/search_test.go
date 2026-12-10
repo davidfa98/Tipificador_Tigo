@@ -89,3 +89,38 @@ func TestBuildSearchUsesSeparateIndexesForDocumentAndPhone(t *testing.T) {
 		}
 	}
 }
+
+// A la condición de búsqueda se le añade el alcance del usuario con AND. Para
+// que ese AND cubra toda la búsqueda, ninguna condición puede dejar un OR
+// suelto: todos van dentro de paréntesis. Si quedara uno fuera, la otra rama
+// del OR saltaría el filtro por entidad o por regional.
+func TestBuildSearchNoDejaUnORFueraDeParentesis(t *testing.T) {
+	c := testCipher(t)
+	for _, tc := range []struct{ q, by string }{
+		{"1032456789", "auto"}, {"1032456789", ""}, {"e123456", "auto"}, {"jose perez", "auto"},
+		{"1032456789", "documento"}, {"3001234567", "telefono"}, {"jose perez", "nombre"}, {"42", "id"},
+	} {
+		cond, _, msg := buildSearch(c, tc.q, tc.by)
+		if msg != "" {
+			t.Fatalf("buildSearch(%q, %q): %s", tc.q, tc.by, msg)
+		}
+		depth := 0
+		for i, r := range cond {
+			switch r {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			if depth < 0 {
+				t.Fatalf("buildSearch(%q, %q): paréntesis sin abrir en %q", tc.q, tc.by, cond)
+			}
+			if depth == 0 && strings.HasPrefix(cond[i:], "OR ") {
+				t.Errorf("buildSearch(%q, %q) deja un OR fuera de paréntesis: %q", tc.q, tc.by, cond)
+			}
+		}
+		if depth != 0 {
+			t.Errorf("buildSearch(%q, %q): paréntesis sin cerrar en %q", tc.q, tc.by, cond)
+		}
+	}
+}

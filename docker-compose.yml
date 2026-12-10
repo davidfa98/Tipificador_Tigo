@@ -11,6 +11,8 @@ x-service-env: &service-env
   JWT_SECRET: ${JWT_SECRET}
   APP_TIMEZONE: ${APP_TIMEZONE:-America/Bogota}
   PERMISSIONS_CACHE_SECONDS: ${PERMISSIONS_CACHE_SECONDS:-5}
+  # La misma para todos: el gateway, la cola y la búsqueda deben coincidir.
+  ENTIDAD_MIXTO_ENABLED: ${ENTIDAD_MIXTO_ENABLED:-false}
 
 x-service: &service
   restart: unless-stopped
@@ -100,7 +102,7 @@ services:
       SEARCH_RATE_PER_MINUTE: ${SEARCH_RATE_PER_MINUTE:-30}
       SEARCH_DETAIL_RATE_PER_MINUTE: ${SEARCH_DETAIL_RATE_PER_MINUTE:-60}
       REPORT_CACHE_SECONDS: ${REPORT_CACHE_SECONDS:-30}
-      REPORT_SCOPE_SUPERVISOR_TIENDA: ${REPORT_SCOPE_SUPERVISOR_TIENDA:-ALL}
+      REPORT_SCOPE_SUPERVISOR_TIENDA: ${REPORT_SCOPE_SUPERVISOR_TIENDA:-REGIONAL}
 
   frontend-ui:
     build:

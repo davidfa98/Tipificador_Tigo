@@ -93,7 +93,7 @@ Matriz inicial:
 | Administrador | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí |
 | Coordinador | | | Sí | Sí | Sí | Sí |
 | Supervisor Call | | | Sí | Sí | Sí | |
-| Supervisor Tienda | | Fijo: no | Sí | Sí | | |
+| Supervisor Tienda | | Fijo: no | Sí | Sí | Sí | |
 | Asesor Call Center | | Sí | Sí | | Fijo: no | |
 | Asesor Tienda | Sí | Fijo: no | Sí | | Fijo: no | |
 
@@ -105,22 +105,41 @@ Las casillas marcadas como fijas no se pueden cambiar, ni desde la pantalla ni l
 
 Además:
 
-- **Quién crea usuarios.** Regla inicial: solo Supervisor Call, Coordinador y Administrador. El Supervisor Tienda ya no tiene ese permiso; el Administrador puede devolvérselo marcando Usuarios para ese rol.
-- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol. El Administrador crea todos; el Coordinador, supervisores y asesores; el Supervisor Call, solo Asesor Call Center; el Supervisor Tienda (si tiene el módulo), solo Asesor Tienda de su tienda. El backend rechaza cualquier otro caso.
+- **Quién crea usuarios.** Regla inicial: Supervisor Call, Supervisor Tienda, Coordinador y Administrador. El Administrador puede quitarle el módulo Usuarios a un rol desmarcando la casilla.
+- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos; el Coordinador, supervisores y asesores; el Supervisor Call, solo Asesor Call Center de su entidad; el Supervisor Tienda, solo Asesor Tienda de su regional. El backend rechaza cualquier otro caso con `403`. El detalle está en [Alcance por entidad y por regional](#alcance-por-entidad-y-por-regional).
 - **El Administrador usa todos los módulos.** Como no pertenece a una tienda, en el Formulario elige la regional y la tienda. Lo que gestione o registre aparece a su nombre en los informes.
 - Un cambio de permisos aplica en el backend en segundos (`PERMISSIONS_CACHE_SECONDS`, 5 por defecto), sin que nadie tenga que salir y volver a entrar. El menú de quien ya está dentro se ajusta solo: de inmediato si intenta usar un módulo que ya no tiene, o en la siguiente renovación de su sesión (máximo 10 minutos).
 - La matriz inicial y las casillas fijas están en `services/shared/auth`.
 
-### Entidad por usuario (Tigo, Coltel o Mixto)
+### Alcance por entidad y por regional
 
-Cada usuario tiene una entidad, que se asigna al crearlo o editarlo en **Usuarios**. Las entidades son las operaciones del catálogo (`OPERACION`), más **Mixto**, que significa todas.
+Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve y a qué usuarios administra. Lo define su rol junto con su entidad o su regional, y lo aplica el servidor en cada consulta (no solo la pantalla).
 
-- **Asesor Call Center:** la cola, la toma manual y la toma automática solo le muestran y entregan solicitudes de su entidad. Si es Mixto ve todas. Siempre en orden FIFO.
-- **Asesor Tienda:** registra solicitudes de cualquier operación, sin importar su entidad.
-- **Cambio inmediato:** quien administra al asesor puede cambiarle la entidad en cualquier momento, por ejemplo pasarlo a Mixto para apoyar una cola represada. Aplica en su siguiente consulta, sin volver a entrar.
-- Lo que el asesor ya tiene a su nombre (en gestión o por retomar) lo puede terminar aunque le cambien la entidad.
-- **Informes** tiene filtro por entidad y una tarjeta "Cola por entidad" con lo pendiente, en gestión y por retomar de cada operación y cuántos asesores la atienden.
-- Los usuarios que ya existían quedan en Mixto.
+- **Entidad:** una operación del catálogo (`OPERACION`): Tigo o Coltel. Solo aplica a los roles de Call Center (Asesor Call Center y Supervisor Call).
+- **Regional:** la de la tienda del usuario (en el catálogo, cada `TIENDA` pertenece a una `REGIONAL`). Solo aplica a los roles de tienda (Asesor Tienda y Supervisor Tienda).
+
+| Rol | Qué solicitudes ve | A quién crea y administra |
+| --- | --- | --- |
+| Administrador | Todas | Todos los roles |
+| Coordinador | Todas | Supervisores y asesores; elige la entidad o la regional de cada uno |
+| Supervisor Call | Solo las de su entidad (Búsqueda e Informes) | Solo Asesores Call Center de su entidad |
+| Asesor Call Center | Solo las de su entidad (cola, toma manual y automática, retoma y Búsqueda) | Nadie |
+| Supervisor Tienda | Solo las de su regional (Búsqueda e Informes) | Solo Asesores Tienda de su regional |
+| Asesor Tienda | Solo las de su regional (Búsqueda). Registra solicitudes de cualquier operación | Nadie |
+
+**Solicitudes.** El filtro va en todas las consultas: la cola, las tomas, la retoma, la reapertura, la búsqueda por documento, teléfono, nombre o ID, el detalle con su historial y los informes. Una solicitud fuera del alcance se responde como si no existiera (`404 not_found`), con el mismo mensaje que un número inexistente, para que no se pueda averiguar qué hay en otra entidad o regional probando números.
+
+**Usuarios.** Un supervisor solo ve, edita, activa, desactiva o restablece la contraseña de usuarios de su alcance. Al crear, la entidad (Supervisor Call) o la regional (Supervisor Tienda) se asigna sola y el formulario no deja cambiarla. Cualquier intento de crear o editar fuera del rol, la entidad o la regional permitidos responde `403`, aunque se manipule la petición.
+
+**Cambio inmediato.** El alcance se lee de la base en cada petición. Si a un asesor le cambian la entidad, aplica en su siguiente consulta, sin volver a entrar: deja de ver las solicitudes de la entidad anterior, incluidas las que tenía por retomar, que puede asumir otro asesor de esa entidad buscándolas en **Búsqueda**. La gestión que tenga en curso en ese momento sí la puede terminar.
+
+**Informes.** El Supervisor Call ve el informe de su entidad y no puede cambiar el filtro. El Supervisor Tienda ve el de su regional. Coordinador y Administrador ven todo, con filtro por entidad y la tarjeta "Cola por entidad".
+
+#### Entidad Mixto (desactivada)
+
+Mixto era la entidad "todas las operaciones": un usuario de Call Center sin entidad (`users.entidad_id` en `NULL`). Está **desactivada**: no aparece en las listas ni se puede asignar. La lógica se conserva en el código y en la base, y se vuelve a activar con `ENTIDAD_MIXTO_ENABLED=true` en `gateway-auth-service`, `leads-queue-service` y `search-reporting-service` (el mismo valor en los tres).
+
+Mientras esté desactivada, un Asesor Call Center o un Supervisor Call que siga sin entidad no ve solicitudes ni informes, y el supervisor no administra usuarios: la pantalla le avisa que le falta la entidad. Nada se reasigna solo. `database/usuarios_en_mixto.sql` lista esos usuarios, con lo que ha gestionado cada uno por entidad, y trae las plantillas para pasarlos a Tigo o a Coltel. También se puede hacer en **Usuarios**, con el filtro "Sin entidad".
 
 ## Reglas de negocio
 
@@ -165,13 +184,13 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 | --- | --- |
 | `1000000001` | Administrador |
 | `1000000002` | Coordinador |
-| `1000000003` | Supervisor Call |
-| `1000000004` | Supervisor Tienda (Bogota) |
+| `1000000003` | Supervisor Call, entidad Tigo |
+| `1000000009` | Supervisor Call, entidad Coltel |
+| `1000000004` | Supervisor Tienda (Bogota, regional Bogota) |
 | `1000000005` | Asesor Call Center, entidad Coltel |
 | `1000000006` | Asesor Call Center, entidad Tigo |
-| `1000000009` | Asesor Call Center, entidad Mixto |
-| `1000000007` | Asesor Tienda (Bogota) |
-| `1000000008` | Asesor Tienda (Medellin) |
+| `1000000007` | Asesor Tienda (Bogota, regional Bogota) |
+| `1000000008` | Asesor Tienda (Medellin, regional Norte) |
 
 Son cédulas inventadas, solo para desarrollo.
 
@@ -217,7 +236,7 @@ TEST_DATABASE_URL="postgres://usuario:clave@localhost:5432/tipificador?sslmode=d
 cd frontend-ui && npm run build
 ```
 
-Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprueban que nadie recibe una solicitud repetida, que se respeta el orden FIFO y que una solicitud abandonada vuelve a su lugar. También hay pruebas por rol de la matriz de permisos (incluidas las casillas fijas y el historial), de la cola por entidad, de los datos ocultos, del cifrado de lo que ya existía, del bloqueo de intentos de ingreso y de los límites de envío. GitHub Actions ejecuta todo en cada pull request y además levanta la plataforma completa con Docker Compose.
+Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprueban que nadie recibe una solicitud repetida, que se respeta el orden FIFO y que una solicitud abandonada vuelve a su lugar. También hay pruebas por rol de la matriz de permisos (incluidas las casillas fijas y el historial), del alcance por entidad y por regional (que ningún rol puede ver, buscar, tomar, retomar ni crear fuera del suyo, y que la cola y los filtros usan sus índices), de los datos ocultos, del cifrado de lo que ya existía, del bloqueo de intentos de ingreso y de los límites de envío. GitHub Actions ejecuta todo en cada pull request y además levanta la plataforma completa con Docker Compose.
 
 ## Despliegue en Supabase y DigitalOcean
 
@@ -260,7 +279,15 @@ El archivo `.do/app.yaml` solo se usa al crear la app, así que las variables nu
 
 1. Agrega `DATA_ENCRYPTION_KEY` a nivel de app (cifrada). Sin ella `leads-queue-service` y `search-reporting-service` no arrancan y el despliegue falla; App Platform deja corriendo la versión anterior.
 2. Agrega `DB_REQUIRE_TLS=true` a nivel de app y `CLIENT_IP_HEADER=do-connecting-ip` en `gateway-auth-service`.
-3. Fusiona. Los servicios ajustan la base solos al arrancar (tablas de permisos, entidad por usuario y columnas de cifrado); no hay que ejecutar SQL a mano. Las solicitudes que ya existían se cifran en segundo plano, por lotes, sin detener la operación.
+3. Fusiona. Los servicios ajustan la base solos al arrancar (tablas de permisos, entidad por usuario, columnas de cifrado e índices); no hay que ejecutar SQL a mano. Las solicitudes que ya existían se cifran en segundo plano, por lotes, sin detener la operación.
+
+**Antes de fusionar la versión con alcance por entidad y regional:**
+
+1. Ejecuta `database/usuarios_en_mixto.sql` en la base de producción. Solo lista: no cambia nada.
+2. Reasigna a Tigo o a Coltel a cada Asesor Call Center y Supervisor Call activo que aparezca en la consulta 3, con las plantillas del mismo archivo. Con Mixto desactivado, quien siga sin entidad no verá solicitudes al entrar.
+3. Revisa que cada Supervisor Tienda y cada Asesor Tienda tenga tienda, y que cada tienda del catálogo tenga su regional (**Catálogos**): la regional del usuario es la de su tienda.
+4. No hay variables nuevas obligatorias. `ENTIDAD_MIXTO_ENABLED` vale `false` si no existe. `REPORT_SCOPE_SUPERVISOR_TIENDA` ahora acepta `REGIONAL` (por defecto) o `TIENDA`; el valor anterior `ALL` se trata como `REGIONAL`.
+5. Fusiona. Al arrancar, los servicios crean el índice `solicitudes_abiertas_regional_idx` y le dan el módulo Usuarios al Supervisor Tienda una sola vez, salvo que el Administrador ya hubiera cambiado esa casilla.
 
 ### 3. Primer ingreso
 
@@ -286,9 +313,11 @@ Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cl
 
 **Cambiar permisos de un rol.** El Administrador entra a **Usuarios > Roles y permisos**, marca o desmarca las casillas y guarda. La pantalla muestra los cambios antes de confirmarlos y el historial queda al final de la misma página.
 
-**Apoyar una cola represada.** En **Informes**, la tarjeta "Cola por entidad" muestra cuánto hay pendiente en cada operación. Para mover asesores, entra a **Usuarios**, edita al asesor y cambia su entidad (por ejemplo a Mixto). Aplica de inmediato.
+**Apoyar una cola represada.** En **Informes**, la tarjeta "Cola por entidad" muestra cuánto hay pendiente en cada operación. Para mover asesores, el Coordinador entra a **Usuarios**, edita al asesor y le cambia la entidad. Aplica de inmediato.
 
-**Informes del Supervisor Tienda.** Por defecto ve todas las tiendas. Para limitarlo a su tienda, pon `REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA` en `search-reporting-service`.
+**Informes del Supervisor Tienda.** Ve las tiendas de su regional. Para limitarlo solo a su tienda, pon `REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA` en `search-reporting-service`.
+
+**Reactivar Mixto.** Pon `ENTIDAD_MIXTO_ENABLED=true` en `gateway-auth-service`, `leads-queue-service` y `search-reporting-service`. Mixto vuelve a aparecer en **Usuarios** y los usuarios de Call Center sin entidad vuelven a atender todas las operaciones.
 
 **Logo.** Reemplaza `frontend-ui/public/logo.png`, o define `VITE_LOGO_URL` con otra ruta, URL o data URI. También se puede inyectar sin recompilar definiendo `window.__APP_CONFIG__ = { logoUrl: '…' }` antes de cargar la app. El logo se descarga una vez y se reutiliza en memoria; en el encabezado azul se muestra en blanco.
 
