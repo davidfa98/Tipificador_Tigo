@@ -3,60 +3,55 @@ package main
 import (
 	"context"
 	"net/http"
-	"strconv"
 
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
-// Entidad por usuario. Cada usuario tiene una entidad: una operación del
-// catálogo (Tigo, Coltel...) o ninguna, que es Mixto. De cara a la gestión, a
-// un asesor solo le llegan solicitudes de su entidad: la cola, la toma manual
-// y la toma automática. Un asesor Mixto atiende todas, siempre en orden FIFO.
+// Alcance por entidad. Un asesor de Call Center solo alcanza las solicitudes
+// de su entidad, que es una operación del catálogo (Tigo, Coltel...): en la
+// cola, en la toma manual, en la toma automática, al retomar y al reabrir. El
+// Administrador las alcanza todas. Las reglas son las del paquete scope, las
+// mismas que aplican la búsqueda y los informes.
 //
-// La entidad se lee de la base en cada petición y no del token: así, cuando un
-// supervisor pasa a un asesor a Mixto para apoyar una cola represada, el
-// cambio aplica de inmediato, sin que el asesor vuelva a iniciar sesión.
+// El alcance se lee de la base en cada petición y no del token: así, cuando
+// el Coordinador pasa a un asesor de una entidad a otra, el cambio aplica de
+// inmediato, sin que el asesor vuelva a iniciar sesión.
+//
+// Una solicitud fuera del alcance se responde igual que una que no existe: así
+// no se puede averiguar, probando números, qué solicitudes hay en otra entidad.
 
-// entity es la entidad de un usuario. id nil es Mixto.
-type entity struct {
-	id    *int64
-	label *string
+// scopeOf lee el alcance vigente de quien hace la petición.
+func (a *app) scopeOf(r *http.Request) (scope.Scope, error) {
+	return scope.Load(r.Context(), a.pool, auth.From(r.Context()), a.mixto)
 }
 
-// covers indica si la entidad atiende solicitudes de la operación dada.
-func (e entity) covers(operacionID int64) bool {
-	return e.id == nil || *e.id == operacionID
+// notFound es la respuesta para una solicitud que no existe o que está fuera
+// del alcance del usuario.
+func notFound(w http.ResponseWriter) {
+	httpx.Error(w, http.StatusNotFound, "not_found", "La solicitud no existe.")
 }
 
-// name devuelve el nombre de la entidad para los mensajes.
-func (e entity) name() string {
-	if e.label == nil {
-		return "Mixto"
+// unassigned responde 403 cuando el usuario no tiene alcance (un asesor sin
+// entidad asignada) e indica si respondió.
+func unassigned(w http.ResponseWriter, sc scope.Scope) bool {
+	msg := sc.Unassigned()
+	if msg == "" {
+		return false
 	}
-	return *e.label
+	httpx.Error(w, http.StatusForbidden, "scope_unassigned", msg)
+	return true
 }
 
-// key identifica la entidad en la caché de la cola.
-func (e entity) key() string {
-	if e.id == nil {
-		return "todas"
-	}
-	return strconv.FormatInt(*e.id, 10)
-}
-
-// entityOf devuelve la entidad vigente del usuario.
-func (a *app) entityOf(ctx context.Context, userID int64) (entity, error) {
-	var e entity
+// visible indica si la solicitud existe y está dentro del filtro. Sirve para
+// distinguir, cuando una acción no encontró la solicitud, entre "no existe
+// para ti" (404) y "existe pero ya no está disponible" (409).
+func (a *app) visible(ctx context.Context, id int64, f scope.Filter) (bool, error) {
+	where, args := f.Where("s", 2)
+	var ok bool
 	err := a.pool.QueryRow(ctx, `
-		SELECT u.entidad_id, o.label
-		  FROM users u LEFT JOIN catalog_items o ON o.id = u.entidad_id
-		 WHERE u.id = $1::bigint`, userID).Scan(&e.id, &e.label)
-	return e, err
-}
-
-// otherEntity responde que la solicitud es de una entidad que el asesor no
-// atiende.
-func otherEntity(w http.ResponseWriter, e entity) {
-	httpx.Error(w, http.StatusForbidden, "other_entity",
-		"Esta solicitud es de otra entidad. Tu usuario solo atiende solicitudes de "+e.name()+".")
+		SELECT EXISTS (SELECT 1 FROM solicitudes_cancelacion s WHERE s.id = $1::bigint`+where+`)`,
+		append([]any{id}, args...)...).Scan(&ok)
+	return ok, err
 }

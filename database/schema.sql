@@ -67,8 +67,10 @@ CREATE TABLE IF NOT EXISTS users (
   role                 TEXT        NOT NULL,
   -- Tienda asignada (obligatoria para ASESOR_TIENDA y SUPERVISOR_TIENDA).
   tienda_id            BIGINT      REFERENCES catalog_items (id),
-  -- Entidad: la operación (Tigo, Coltel...) cuyas solicitudes atiende el
-  -- usuario en Gestión. NULL es Mixto: atiende todas.
+  -- Entidad: la operación (Tigo, Coltel...) a la que queda limitado un usuario
+  -- de Call Center en la cola, la búsqueda, los informes y los usuarios que
+  -- administra. NULL es Mixto (todas), que está desactivado: sin entidad no
+  -- alcanza nada hasta que le asignen una (ENTIDAD_MIXTO_ENABLED lo reactiva).
   entidad_id           BIGINT      REFERENCES catalog_items (id),
   is_active            BOOLEAN     NOT NULL DEFAULT TRUE,
   must_change_password BOOLEAN     NOT NULL DEFAULT TRUE,
@@ -332,8 +334,8 @@ $$;
 -- 5.5 Permisos por rol: qué módulos usa cada rol, configurable por el
 -- Administrador desde Usuarios > Roles y permisos, y el historial de cada
 -- cambio (quién, cuándo y qué cambió). El Administrador no tiene filas: siempre
--- conserva acceso total. Matriz inicial: solo Supervisor Call, Coordinador y
--- Administrador administran usuarios.
+-- conserva acceso total. Matriz inicial: administran usuarios el Administrador,
+-- el Coordinador y los dos supervisores, cada uno dentro de su alcance.
 DO $$
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
@@ -372,7 +374,7 @@ BEGIN
     ('SUPERVISOR_CALL',   'USUARIOS',   TRUE),  ('SUPERVISOR_CALL',   'CATALOGOS', FALSE),
     ('SUPERVISOR_TIENDA', 'FORMULARIO', FALSE), ('SUPERVISOR_TIENDA', 'GESTION',   FALSE),
     ('SUPERVISOR_TIENDA', 'BUSQUEDA',   TRUE),  ('SUPERVISOR_TIENDA', 'INFORMES',  TRUE),
-    ('SUPERVISOR_TIENDA', 'USUARIOS',   FALSE), ('SUPERVISOR_TIENDA', 'CATALOGOS', FALSE),
+    ('SUPERVISOR_TIENDA', 'USUARIOS',   TRUE),  ('SUPERVISOR_TIENDA', 'CATALOGOS', FALSE),
     ('ASESOR_CALL',       'FORMULARIO', FALSE), ('ASESOR_CALL',       'GESTION',   TRUE),
     ('ASESOR_CALL',       'BUSQUEDA',   TRUE),  ('ASESOR_CALL',       'INFORMES',  FALSE),
     ('ASESOR_CALL',       'USUARIOS',   FALSE), ('ASESOR_CALL',       'CATALOGOS', FALSE),
@@ -384,8 +386,8 @@ END
 $$;
 
 -- 5.6 Entidad por usuario: la operación (Tigo, Coltel...) cuyas solicitudes
--- atiende en Gestión. NULL es Mixto. Los usuarios que ya existían quedan en
--- Mixto.
+-- atiende en Gestión. NULL es Mixto. Los usuarios que ya existían quedaron en
+-- Mixto; database/usuarios_en_mixto.sql los lista para reasignarlos.
 DO $$
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
@@ -451,6 +453,46 @@ BEGIN
 END
 $$;
 
+-- 5.8 El Supervisor Tienda crea y administra a los asesores de tienda de su
+-- regional: recupera el módulo Usuarios, que la matriz inicial de la versión
+-- anterior le había quitado. Se aplica una sola vez (queda anotado en
+-- schema_marks) y solo si el Administrador nunca cambió esa casilla.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE TABLE IF NOT EXISTS schema_marks (
+    name       TEXT        NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT schema_marks_pkey PRIMARY KEY (name)
+  );
+  ALTER TABLE schema_marks ENABLE ROW LEVEL SECURITY;
+  IF NOT EXISTS (SELECT 1 FROM schema_marks WHERE name = 'supervisor_tienda_usuarios') THEN
+    UPDATE role_permissions SET allowed = TRUE, updated_at = now()
+     WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'
+       AND NOT allowed AND updated_by_user_id IS NULL;
+    INSERT INTO schema_marks (name) VALUES ('supervisor_tienda_usuarios');
+  END IF;
+END
+$$;
+
+-- 5.9 Índices de los filtros por alcance. Por entidad ya existe
+-- solicitudes_cola_entidad_idx (5.7), del que salen la cola, la toma y lo
+-- abierto de una entidad; la cola FIFO no cambia. Por regional se agrega el
+-- equivalente para quien está limitado a una regional: lo abierto de la
+-- regional y su pendiente más antigua. Es parcial (solo solicitudes abiertas)
+-- para que se mantenga pequeño. Los filtros por rango de fechas dentro de una
+-- entidad o una regional usan los índices por fecha de la sección 3.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE INDEX IF NOT EXISTS solicitudes_abiertas_regional_idx
+    ON solicitudes_cancelacion (regional_id, estado_gestion, created_at)
+    WHERE estado_gestion <> 'GESTIONADO';
+END
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 6. Seguridad en Supabase
 -- Supabase expone el esquema public por su API de datos. Con RLS activo y sin
@@ -463,4 +505,5 @@ ALTER TABLE users                   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_sessions           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE solicitudes_cancelacion ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gestion_historial       ENABLE ROW LEVEL SECURITY;
--- role_permissions y permission_audit activan RLS en la sección 5.5.
+-- role_permissions y permission_audit activan RLS en la sección 5.5, y
+-- schema_marks en la 5.8.

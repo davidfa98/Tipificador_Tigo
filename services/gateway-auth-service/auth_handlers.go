@@ -43,6 +43,7 @@ type userRecord struct {
 	TiendaID           *int64
 	Tienda             *string
 	RegionalID         *int64
+	Regional           *string
 	EntidadID          *int64
 	Entidad            *string
 	IsActive           bool
@@ -51,17 +52,22 @@ type userRecord struct {
 }
 
 type profile struct {
-	ID         int64   `json:"id"`
-	Username   string  `json:"username"`
-	FullName   string  `json:"full_name"`
-	Role       string  `json:"role"`
-	TiendaID   *int64  `json:"tienda_id"`
-	Tienda     *string `json:"tienda"`
+	ID       int64   `json:"id"`
+	Username string  `json:"username"`
+	FullName string  `json:"full_name"`
+	Role     string  `json:"role"`
+	TiendaID *int64  `json:"tienda_id"`
+	Tienda   *string `json:"tienda"`
+	// Regional: la de la tienda asignada. Es el alcance de los roles de tienda.
 	RegionalID *int64  `json:"regional_id"`
-	// Entidad: la operación cuyas solicitudes atiende en Gestión. Sin entidad
-	// (null) es Mixto: atiende todas.
-	EntidadID          *int64   `json:"entidad_id"`
-	Entidad            *string  `json:"entidad"`
+	Regional   *string `json:"regional"`
+	// Entidad: la operación a la que queda limitado un usuario de Call Center.
+	// Sin entidad (null) es Mixto, que solo vale si MixtoEnabled.
+	EntidadID *int64  `json:"entidad_id"`
+	Entidad   *string `json:"entidad"`
+	// MixtoEnabled indica si la entidad Mixto se puede asignar. Con false la
+	// interfaz no la ofrece.
+	MixtoEnabled       bool     `json:"mixto_enabled"`
 	MustChangePassword bool     `json:"must_change_password"`
 	CreatableRoles     []string `json:"creatable_roles"`
 	// Modules son los módulos que el rol puede usar según la matriz de permisos
@@ -78,16 +84,17 @@ type sessionResponse struct {
 }
 
 const userSelect = `
-SELECT u.id, u.username, u.password_hash, u.full_name, u.role, u.tienda_id, t.label, t.parent_id,
+SELECT u.id, u.username, u.password_hash, u.full_name, u.role, u.tienda_id, t.label, t.parent_id, r.label,
        u.entidad_id, e.label, u.is_active, u.must_change_password, u.locked_until
   FROM users u
   LEFT JOIN catalog_items t ON t.id = u.tienda_id
+  LEFT JOIN catalog_items r ON r.id = t.parent_id
   LEFT JOIN catalog_items e ON e.id = u.entidad_id `
 
 func scanUser(row pgx.Row) (userRecord, error) {
 	var u userRecord
 	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.FullName, &u.Role, &u.TiendaID, &u.Tienda,
-		&u.RegionalID, &u.EntidadID, &u.Entidad, &u.IsActive, &u.MustChangePassword, &u.LockedUntil)
+		&u.RegionalID, &u.Regional, &u.EntidadID, &u.Entidad, &u.IsActive, &u.MustChangePassword, &u.LockedUntil)
 	return u, err
 }
 
@@ -104,8 +111,9 @@ func (a *app) profileOf(ctx context.Context, u userRecord) (profile, error) {
 		roles = append(roles, auth.CreatableRoles(u.Role)...)
 	}
 	return profile{ID: u.ID, Username: u.Username, FullName: u.FullName, Role: u.Role, TiendaID: u.TiendaID,
-		Tienda: u.Tienda, RegionalID: u.RegionalID, EntidadID: u.EntidadID, Entidad: u.Entidad,
-		MustChangePassword: u.MustChangePassword, CreatableRoles: roles, Modules: matrix.Modules(u.Role)}, nil
+		Tienda: u.Tienda, RegionalID: u.RegionalID, Regional: u.Regional, EntidadID: u.EntidadID, Entidad: u.Entidad,
+		MixtoEnabled: a.mixto, MustChangePassword: u.MustChangePassword, CreatableRoles: roles,
+		Modules: matrix.Modules(u.Role)}, nil
 }
 
 func hashToken(token string) string {

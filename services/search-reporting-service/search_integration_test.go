@@ -37,7 +37,9 @@ type fixture struct {
 	secret []byte
 	users  []int64
 	leads  []int64
-	seq    int64
+	// catalog son las regionales y tiendas que creó la prueba.
+	catalog []int64
+	seq     int64
 }
 
 func newFixture(t *testing.T, matrix auth.Matrix) *fixture {
@@ -78,26 +80,67 @@ func newFixture(t *testing.T, matrix auth.Matrix) *fixture {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM solicitudes_cancelacion WHERE id = ANY($1::bigint[])`, f.leads)
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, f.users)
+		// Primero las tiendas y después sus regionales.
+		slices.Reverse(f.catalog)
+		for _, id := range f.catalog {
+			if _, err := pool.Exec(ctx, `DELETE FROM catalog_items WHERE id = $1::bigint`, id); err != nil {
+				t.Errorf("no se pudo borrar el catálogo de prueba %d: %v", id, err)
+			}
+		}
 	})
 	return f
 }
 
+// user crea un usuario con ese rol y esa entidad (nil: sin entidad). Los roles
+// de tienda quedan en la tienda por defecto, la misma de las solicitudes que
+// crea lead sin indicar tienda.
 func (f *fixture) user(role string, entidad *int64) int64 {
+	f.t.Helper()
+	var tienda *int64
+	if auth.RoleNeedsTienda(role) {
+		id := f.defaultStore()
+		tienda = &id
+	}
+	return f.userAt(role, entidad, tienda)
+}
+
+// userAt crea un usuario con ese rol, esa entidad y esa tienda.
+func (f *fixture) userAt(role string, entidad, tienda *int64) int64 {
 	f.t.Helper()
 	f.seq++
 	var id int64
-	// Los roles de tienda llevan tienda.
 	if err := f.a.pool.QueryRow(f.ctx, `
 		INSERT INTO users (username, password_hash, full_name, role, entidad_id, tienda_id)
-		VALUES ($1, 'x', 'Usuario De Prueba Busqueda', $2, $3::bigint,
-		        CASE WHEN $2 IN ('ASESOR_TIENDA', 'SUPERVISOR_TIENDA')
-		             THEN (SELECT id FROM catalog_items WHERE catalog_type = 'TIENDA' ORDER BY id LIMIT 1) END)
+		VALUES ($1, 'x', 'Usuario De Prueba Busqueda', $2, $3::bigint, $4::bigint)
 		RETURNING id`,
-		fmt.Sprintf("77%08d", f.seq%100_000_000), role, entidad).Scan(&id); err != nil {
+		fmt.Sprintf("77%08d", f.seq%100_000_000), role, entidad, tienda).Scan(&id); err != nil {
 		f.t.Fatal(err)
 	}
 	f.users = append(f.users, id)
 	return id
+}
+
+// defaultStore es la tienda por defecto de las pruebas: la primera del
+// catálogo que tiene regional.
+func (f *fixture) defaultStore() int64 {
+	f.t.Helper()
+	var id int64
+	if err := f.a.pool.QueryRow(f.ctx, `
+		SELECT t.id FROM catalog_items t
+		 WHERE t.catalog_type = 'TIENDA' AND t.parent_id IS NOT NULL ORDER BY t.id LIMIT 1`).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+// callEntity devuelve la entidad que necesita un usuario de ese rol para
+// alcanzar las solicitudes de esa operación: los de Call Center, la operación;
+// los demás, ninguna.
+func callEntity(role string, operacion int64) *int64 {
+	if auth.RoleUsesEntidad(role) {
+		return &operacion
+	}
+	return nil
 }
 
 func (f *fixture) token(userID int64, role string) string {
@@ -134,11 +177,14 @@ func (f *fixture) operations() (tigo, coltel int64) {
 }
 
 type client struct {
-	id                         int64
-	nombre, documento          string
-	telefono1, telefono2, qr   string
-	estado, observaciones      string
-	operacion                  int64
+	id                       int64
+	nombre, documento        string
+	telefono1, telefono2, qr string
+	estado, observaciones    string
+	operacion                int64
+	// tienda: la tienda (y con ella la regional) de la solicitud. En cero es
+	// la tienda por defecto.
+	tienda                     int64
 	cifrada                    bool
 	asignadaA                  *int64
 	documentoCifrado, telefono string
@@ -157,6 +203,9 @@ func (f *fixture) lead(c client, creator int64) client {
 	c.telefono1, c.telefono2, c.qr = fmt.Sprintf("31%08d", n), fmt.Sprintf("32%08d", n), fmt.Sprintf("30%08d", n)
 	if c.estado == "" {
 		c.estado = "PENDIENTE"
+	}
+	if c.tienda == 0 {
+		c.tienda = f.defaultStore()
 	}
 	doc, tel1, tel2, qr := c.documento, c.telefono1, c.telefono2, c.qr
 	var docHash, tel1Hash, tel2Hash, qrHash *string
@@ -190,10 +239,10 @@ func (f *fixture) lead(c client, creator int64) client {
 		       $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::bigint,
 		       CASE WHEN $12::bigint IS NOT NULL THEN now() END,
 		       CASE WHEN $11 = 'GESTIONADO' THEN now() END, $13, $14::bigint
-		  FROM catalog_items t WHERE t.catalog_type = 'TIENDA' AND t.parent_id IS NOT NULL ORDER BY t.id LIMIT 1
+		  FROM catalog_items t WHERE t.id = $15::bigint
 		RETURNING id`,
 		c.operacion, c.nombre, doc, docHash, tel1, tel1Hash, tel2, tel2Hash, qr, qrHash,
-		c.estado, c.asignadaA, obs, creator).Scan(&c.id); err != nil {
+		c.estado, c.asignadaA, obs, creator, c.tienda).Scan(&c.id); err != nil {
 		f.t.Fatal(err)
 	}
 	f.leads = append(f.leads, c.id)
@@ -221,14 +270,16 @@ func TestBusquedaConDatosOcultosParaTodosLosRoles(t *testing.T) {
 	f := newFixture(t, nil)
 	tigo, _ := f.operations()
 	creator := f.user(auth.RoleAsesorTienda, nil)
-	agent := f.user(auth.RoleAsesorCall, nil)
+	agent := f.user(auth.RoleAsesorCall, &tigo)
 	const obs = "Cliente retenido con descuento del 30 por ciento"
 	c := f.lead(client{operacion: tigo, cifrada: true, estado: "RETOMAR", asignadaA: &agent, observaciones: obs}, creator)
 	secrets := []string{c.documento, c.telefono1, c.telefono2, c.qr, "ROSALBA", "QUINTERO", "ZULUAGA"}
 
 	for _, role := range auth.AllRoles {
-		// El asesor que la tiene asignada tampoco la ve completa en Búsqueda.
-		uid := f.user(role, nil)
+		// Cada rol dentro de su alcance: los de Call Center, de la entidad de la
+		// solicitud; los de tienda, de su regional. El asesor que la tiene
+		// asignada tampoco la ve completa en Búsqueda.
+		uid := f.user(role, callEntity(role, tigo))
 		if role == auth.RoleAsesorCall {
 			uid = agent
 		}
@@ -319,9 +370,10 @@ func TestBusquedaEncuentraLoQueAunNoSeHaCifrado(t *testing.T) {
 // en el backend.
 func TestBusquedaEInformesPorRol(t *testing.T) {
 	f := newFixture(t, nil)
+	tigo, _ := f.operations()
 	informes := []string{auth.RoleAdministrador, auth.RoleCoordinador, auth.RoleSupervisorCall, auth.RoleSupervisorTienda}
 	for _, role := range auth.AllRoles {
-		tok := f.token(f.user(role, nil), role)
+		tok := f.token(f.user(role, callEntity(role, tigo)), role)
 		if code, _, _ := f.get(tok, "/api/search?q=1234567890"); code != http.StatusOK {
 			t.Errorf("búsqueda como %s: respondió %d, se esperaba 200", role, code)
 		}
@@ -352,7 +404,7 @@ func TestBusquedaEInformesPorRol(t *testing.T) {
 		{auth.RoleAdministrador, "/api/search?q=1234567890", http.StatusOK},
 		{auth.RoleAdministrador, "/api/reports/dashboard", http.StatusOK},
 	} {
-		if code, _, _ := g.get(g.token(g.user(c.role, nil), c.role), c.path); code != c.want {
+		if code, _, _ := g.get(g.token(g.user(c.role, callEntity(c.role, tigo)), c.role), c.path); code != c.want {
 			t.Errorf("%s como %s con la matriz cambiada: respondió %d, se esperaba %d", c.path, c.role, code, c.want)
 		}
 	}
@@ -405,13 +457,13 @@ func (f *fixture) testEntities() (idA, idB int64, labelA, labelB string) {
 	return idA, idB, labelA, labelB
 }
 
-// Informes: filtro por entidad y conteo de la cola por entidad. La prueba usa
-// dos entidades propias; las variables se llaman tigo y coltel para leerla
-// como el caso real.
+// Informes del Coordinador, que ve todas las entidades: filtro por entidad y
+// conteo de la cola por entidad. La prueba usa dos entidades propias; las
+// variables se llaman tigo y coltel para leerla como el caso real.
 func TestInformesPorEntidad(t *testing.T) {
 	f := newFixture(t, nil)
 	tigo, coltel, labelTigo, labelColtel := f.testEntities()
-	sup := f.token(f.user(auth.RoleSupervisorCall, nil), auth.RoleSupervisorCall)
+	sup := f.token(f.user(auth.RoleCoordinador, nil), auth.RoleCoordinador)
 
 	type queue struct {
 		entidad                                     string
@@ -442,7 +494,8 @@ func TestInformesPorEntidad(t *testing.T) {
 	}
 
 	// 3 pendientes de Tigo; 1 pendiente, 1 en gestión y 1 por retomar de
-	// Coltel; un asesor de Tigo, uno de Coltel y uno Mixto.
+	// Coltel; un asesor de Tigo, uno de Coltel y uno sin entidad (lo que era
+	// Mixto), que tiene una gestión de Coltel de antes.
 	creator := f.user(auth.RoleAsesorTienda, nil)
 	deTigo := f.user(auth.RoleAsesorCall, &tigo)
 	deColtel := f.user(auth.RoleAsesorCall, &coltel)
@@ -462,11 +515,13 @@ func TestInformesPorEntidad(t *testing.T) {
 	if got, want := colas[coltel], (queue{labelColtel, 1, 1, 1, 1, colas[coltel].masAntigua}); got != want || got.masAntigua == nil {
 		t.Fatalf("cola de Coltel: %+v, se esperaba %+v", got, want)
 	}
-	if all["asesores_mixto"].(float64) < 1 {
-		t.Fatalf("debía contarse al menos el asesor Mixto de la prueba: %v", all["asesores_mixto"])
+	if all["asesores_mixto"].(float64) < 1 || all["mixto_enabled"] != false {
+		t.Fatalf("debía contarse al menos el asesor sin entidad de la prueba: %v", all["asesores_mixto"])
 	}
-	// Sin filtro el informe cuenta todas las entidades.
-	if general(all, "pendientes") < 4 || general(all, "creadas_en_rango") < 6 || all["entidad_id"] != nil || all["entidad"] != nil {
+	// Sin filtro el informe cuenta todas las entidades, y el Coordinador puede
+	// cambiar el filtro.
+	if general(all, "pendientes") < 4 || general(all, "creadas_en_rango") < 6 || all["entidad_id"] != nil || all["entidad"] != nil ||
+		all["entidad_fija"] != false || all["regional_scope_id"] != nil || all["tienda_scope_id"] != nil {
 		t.Fatalf("informe sin filtro: %v", all["general"])
 	}
 
@@ -502,8 +557,8 @@ func TestInformesPorEntidad(t *testing.T) {
 	}
 
 	// Gestiones por agente: cada asesor sale con su entidad. Con el filtro
-	// salen los que atienden esa entidad (los suyos y los Mixto) y los que
-	// tengan gestiones en ella.
+	// salen los que atienden esa entidad y los que tengan gestiones en ella.
+	// El asesor sin entidad no atiende ninguna mientras Mixto esté desactivado.
 	type agent struct {
 		entidad               string
 		enGestion, porRetomar float64
@@ -517,22 +572,32 @@ func TestInformesPorEntidad(t *testing.T) {
 		return got
 	}
 	todos := agents(all)
-	if todos[deTigo] != (agent{labelTigo, 0, 0}) || todos[deColtel] != (agent{labelColtel, 0, 1}) || todos[mixto] != (agent{"Mixto", 1, 0}) {
+	if todos[deTigo] != (agent{labelTigo, 0, 0}) || todos[deColtel] != (agent{labelColtel, 0, 1}) || todos[mixto] != (agent{"Sin entidad", 1, 0}) {
 		t.Fatalf("cada asesor debía salir con su entidad y sus gestiones: %v %v %v", todos[deTigo], todos[deColtel], todos[mixto])
 	}
 	enTigo := agents(soloTigo)
-	if enTigo[deTigo] != (agent{labelTigo, 0, 0}) || enTigo[mixto] != (agent{"Mixto", 0, 0}) {
-		t.Fatalf("con el filtro por Tigo debían salir su asesor y el Mixto, sin gestiones de otra entidad: %v %v", enTigo[deTigo], enTigo[mixto])
+	if enTigo[deTigo] != (agent{labelTigo, 0, 0}) {
+		t.Fatalf("con el filtro por Tigo debía salir su asesor, sin gestiones de otra entidad: %v", enTigo[deTigo])
 	}
-	if _, ok := enTigo[deColtel]; ok {
-		t.Fatal("con el filtro por Tigo no debía salir un asesor de Coltel sin gestiones en Tigo")
+	for name, id := range map[string]int64{"un asesor de Coltel": deColtel, "un asesor sin entidad": mixto} {
+		if _, ok := enTigo[id]; ok {
+			t.Fatalf("con el filtro por Tigo no debía salir %s sin gestiones en Tigo", name)
+		}
 	}
 	enColtel := agents(soloColtel)
-	if enColtel[deColtel] != (agent{labelColtel, 0, 1}) || enColtel[mixto] != (agent{"Mixto", 1, 0}) {
+	if enColtel[deColtel] != (agent{labelColtel, 0, 1}) || enColtel[mixto] != (agent{"Sin entidad", 1, 0}) {
 		t.Fatalf("filtro por Coltel: %v %v", enColtel[deColtel], enColtel[mixto])
 	}
 	if _, ok := enColtel[deTigo]; ok {
 		t.Fatal("con el filtro por Coltel no debía salir el asesor de Tigo")
+	}
+	// Con Mixto activado por configuración, el asesor sin entidad vuelve a
+	// atender todas las colas: sale en el filtro de cada entidad, como Mixto.
+	f.a.mixto = true
+	conMixto, _ := read(fmt.Sprint(tigo))
+	f.a.mixto = false
+	if got := agents(conMixto); got[mixto] != (agent{"Mixto", 0, 0}) || got[deTigo] != (agent{labelTigo, 0, 0}) || conMixto["mixto_enabled"] != true {
+		t.Fatalf("con Mixto activado, el filtro por Tigo debía incluir al asesor Mixto: %v", got)
 	}
 
 	// Una entidad que no es una operación del catálogo se rechaza.

@@ -21,6 +21,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 type userView struct {
@@ -30,8 +31,11 @@ type userView struct {
 	Role     string  `json:"role"`
 	TiendaID *int64  `json:"tienda_id"`
 	Tienda   *string `json:"tienda"`
-	// Entidad: la operación cuyas solicitudes atiende en Gestión. Sin entidad
-	// (null) es Mixto: atiende todas.
+	// Regional: la de la tienda asignada.
+	RegionalID *int64  `json:"regional_id"`
+	Regional   *string `json:"regional"`
+	// Entidad: la operación a la que queda limitado un usuario de Call Center.
+	// Sin entidad (null) es Mixto, que está desactivado: queda por asignar.
 	EntidadID          *int64     `json:"entidad_id"`
 	Entidad            *string    `json:"entidad"`
 	IsActive           bool       `json:"is_active"`
@@ -42,17 +46,18 @@ type userView struct {
 }
 
 const userViewSelect = `
-SELECT u.id, u.username, u.full_name, u.role, u.tienda_id, t.label, u.entidad_id, e.label,
-       u.is_active, u.must_change_password,
+SELECT u.id, u.username, u.full_name, u.role, u.tienda_id, t.label, t.parent_id, r.label,
+       u.entidad_id, e.label, u.is_active, u.must_change_password,
        (u.locked_until IS NOT NULL AND u.locked_until > now()), u.last_login_at, u.created_at
   FROM users u
   LEFT JOIN catalog_items t ON t.id = u.tienda_id
+  LEFT JOIN catalog_items r ON r.id = t.parent_id
   LEFT JOIN catalog_items e ON e.id = u.entidad_id `
 
 func scanUserView(row pgx.Row) (userView, error) {
 	var v userView
-	err := row.Scan(&v.ID, &v.Username, &v.FullName, &v.Role, &v.TiendaID, &v.Tienda, &v.EntidadID, &v.Entidad,
-		&v.IsActive, &v.MustChangePassword, &v.Locked, &v.LastLoginAt, &v.CreatedAt)
+	err := row.Scan(&v.ID, &v.Username, &v.FullName, &v.Role, &v.TiendaID, &v.Tienda, &v.RegionalID, &v.Regional,
+		&v.EntidadID, &v.Entidad, &v.IsActive, &v.MustChangePassword, &v.Locked, &v.LastLoginAt, &v.CreatedAt)
 	return v, err
 }
 
@@ -78,36 +83,135 @@ func (o *optionalID) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// entidadMixto es el valor del filtro del listado para los usuarios sin
-// entidad, que atienden todas las operaciones.
+// entidadMixto es el valor del filtro del listado para los usuarios de Call
+// Center sin entidad: los que siguen en Mixto y hay que reasignar.
 const entidadMixto = "mixto"
 
-// resolveEntidad valida la entidad pedida: debe ser una operación del catálogo
-// activo. nil es Mixto y siempre es válido.
-func (a *app) resolveEntidad(ctx context.Context, requested *int64) (string, error) {
+// Mensajes de alcance. Se responden con 403: el intento sale de lo que el
+// supervisor puede administrar, aunque la petición esté bien formada.
+const (
+	msgOtherEntity   = "Solo puedes crear y administrar usuarios de tu misma entidad."
+	msgOtherRegional = "Solo puedes crear y administrar usuarios de tu misma regional."
+	msgOtherStore    = "Solo puedes crear y administrar usuarios de tu misma tienda."
+)
+
+// assignment es el resultado de resolver un dato de alcance (la entidad o la
+// tienda) de un usuario que se crea o se edita. Como mucho trae uno de los dos
+// mensajes: forbidden cuando el valor pedido está fuera del alcance de quien
+// lo pide (403) y field cuando el valor no es válido (422).
+type assignment struct {
+	id        *int64
+	field     string
+	forbidden string
+}
+
+// forbiddenScope responde 403 a un intento de crear o editar fuera del
+// alcance permitido.
+func forbiddenScope(w http.ResponseWriter, msg string) {
+	httpx.Error(w, http.StatusForbidden, "forbidden_scope", msg)
+}
+
+// resolveEntidad aplica las reglas de entidad para un usuario con rol role:
+//
+//   - La entidad solo aplica a los roles de Call Center.
+//   - Un Supervisor Call solo administra usuarios de su misma entidad: se
+//     asigna sola y pedir otra es un intento fuera de su alcance.
+//   - Para quien elige (Coordinador y Administrador) debe ser una operación del
+//     catálogo activo. Sin entidad es Mixto, que solo se acepta si está
+//     activado.
+func (a *app) resolveEntidad(ctx context.Context, uf scope.UserFilter, role string, requested *int64) (assignment, error) {
+	if !auth.RoleUsesEntidad(role) {
+		if requested != nil {
+			return assignment{field: "La entidad solo aplica a los roles de Call Center."}, nil
+		}
+		return assignment{}, nil
+	}
+	if uf.EntidadID != nil {
+		if requested != nil && *requested != *uf.EntidadID {
+			return assignment{forbidden: msgOtherEntity}, nil
+		}
+		return assignment{id: uf.EntidadID}, nil
+	}
 	if requested == nil {
-		return "", nil
+		if a.mixto {
+			return assignment{}, nil
+		}
+		return assignment{field: "Selecciona la entidad del usuario."}, nil
 	}
 	var ok bool
 	err := a.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM catalog_items
 		                WHERE id = $1::bigint AND catalog_type = 'OPERACION' AND is_active)`, *requested).Scan(&ok)
 	if err != nil {
-		return "", err
+		return assignment{}, err
 	}
 	if !ok {
-		return "La entidad no está en el catálogo activo de operaciones.", nil
+		return assignment{field: "La entidad no está en el catálogo activo de operaciones."}, nil
 	}
-	return "", nil
+	return assignment{id: requested}, nil
 }
 
-// scopeTienda devuelve la tienda a la que queda limitado el actor, si aplica:
-// un Supervisor Tienda solo administra asesores de su propia tienda.
-func scopeTienda(c *auth.Claims) *int64 {
-	if c.Role == auth.RoleSupervisorTienda {
-		return c.TiendaID
+// resolveTienda aplica las reglas de tienda y regional para un usuario con rol
+// role. tienda y regional son lo que pide la petición:
+//
+//   - La tienda solo aplica a los roles de tienda, y su regional es la de la
+//     tienda en el catálogo.
+//   - Un Supervisor Tienda solo administra usuarios de su misma regional: la
+//     regional se asigna sola y pedir otra, o una tienda de otra, es un intento
+//     fuera de su alcance.
+//   - Si no se pide tienda y la regional tiene una sola tienda activa, se
+//     asigna esa.
+func (a *app) resolveTienda(ctx context.Context, uf scope.UserFilter, role string, tienda, regional *int64) (assignment, error) {
+	if !auth.RoleNeedsTienda(role) {
+		return assignment{}, nil
 	}
-	return nil
+	if uf.TiendaID != nil {
+		// Supervisor cuya tienda no tiene regional: solo su propia tienda.
+		if tienda != nil && *tienda != *uf.TiendaID {
+			return assignment{forbidden: msgOtherStore}, nil
+		}
+		return assignment{id: uf.TiendaID}, nil
+	}
+	if uf.RegionalID != nil {
+		if regional != nil && *regional != *uf.RegionalID {
+			return assignment{forbidden: msgOtherRegional}, nil
+		}
+		regional = uf.RegionalID
+	}
+	if tienda == nil {
+		if regional == nil {
+			return assignment{field: "Selecciona la tienda del usuario."}, nil
+		}
+		var ids []int64
+		if err := a.pool.QueryRow(ctx, `
+			SELECT COALESCE(array_agg(id), '{}') FROM (
+				SELECT id FROM catalog_items
+				 WHERE catalog_type = 'TIENDA' AND is_active AND parent_id = $1::bigint
+				 ORDER BY id LIMIT 2) t`, *regional).Scan(&ids); err != nil {
+			return assignment{}, err
+		}
+		if len(ids) != 1 {
+			return assignment{field: "Selecciona la tienda del usuario."}, nil
+		}
+		return assignment{id: &ids[0]}, nil
+	}
+	var parent *int64
+	err := a.pool.QueryRow(ctx, `
+		SELECT parent_id FROM catalog_items
+		 WHERE id = $1::bigint AND catalog_type = 'TIENDA' AND is_active`, *tienda).Scan(&parent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return assignment{field: "La tienda no está en el catálogo activo."}, nil
+	}
+	if err != nil {
+		return assignment{}, err
+	}
+	if regional != nil && (parent == nil || *parent != *regional) {
+		if uf.RegionalID != nil {
+			return assignment{forbidden: msgOtherRegional}, nil
+		}
+		return assignment{field: "La tienda no pertenece a la regional seleccionada."}, nil
+	}
+	return assignment{id: tienda}, nil
 }
 
 // tempPassword genera una contraseña temporal legible que cumple la política.
@@ -198,21 +302,37 @@ func queryInt(r *http.Request, name string, def int) int {
 	return n
 }
 
-// handleListUsers entrega una página de los usuarios que el actor administra.
-// Parámetros opcionales: q (nombre o cédula), role, estado (activos o
-// inactivos), entidad (el id de la operación o "mixto"), page y page_size.
+// handleListUsers entrega una página de los usuarios que el actor administra:
+// los de los roles que puede crear y, si es supervisor, solo los de su entidad
+// o de su regional. Parámetros opcionales: q (nombre o cédula), role, estado
+// (activos o inactivos), entidad (el id de la operación, o "mixto" para los de
+// Call Center que siguen sin entidad), page y page_size.
 func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	query := r.URL.Query()
 	page := queryInt(r, "page", 1)
 	pageSize := min(queryInt(r, "page_size", usersPageSizeDefault), usersPageSizeMax)
+	sc, err := scope.Load(r.Context(), a.pool, c, a.mixto)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	uf := sc.Users()
 	respond := func(users []userView, total int64) {
-		httpx.JSON(w, http.StatusOK, map[string]any{
-			"users": users, "total": total, "page": page, "page_size": pageSize,
-		})
+		out := map[string]any{"users": users, "total": total, "page": page, "page_size": pageSize}
+		// Un supervisor sin entidad o sin tienda no administra a nadie: se le
+		// explica por qué la lista sale vacía.
+		if msg := sc.UsersUnassigned(); msg != "" {
+			out["aviso"] = msg
+		}
+		httpx.JSON(w, http.StatusOK, out)
+	}
+	if uf.None {
+		respond([]userView{}, 0)
+		return
 	}
 
-	roles := auth.CreatableRoles(c.Role)
+	roles := uf.Roles
 	if want := query.Get("role"); want != "" {
 		if !slices.Contains(roles, want) {
 			respond([]userView{}, 0)
@@ -228,7 +348,7 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	case "inactivos":
 		active = new(bool)
 	}
-	// Entidad: "mixto" (sin entidad) o el id de la operación.
+	// Entidad: "mixto" (de Call Center y sin entidad) o el id de la operación.
 	var entidad *int64
 	soloMixto := false
 	if want := query.Get("entidad"); want == entidadMixto {
@@ -242,16 +362,22 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		entidad = &id
 	}
 
+	// Las tres últimas condiciones son el alcance de quien consulta: se aplican
+	// siempre en la base, no dependen de lo que pida la petición.
 	const where = `
 		 WHERE u.role = ANY($1::text[]) AND u.id <> $2::bigint
-		   AND ($3::bigint IS NULL OR u.tienda_id = $3::bigint)
-		   AND ($4::boolean IS NULL OR u.is_active = $4::boolean)
+		   AND ($3::boolean IS NULL OR u.is_active = $3::boolean)
 		   AND NOT EXISTS (
-		         SELECT 1 FROM unnest($5::text[]) AS term
+		         SELECT 1 FROM unnest($4::text[]) AS term
 		          WHERE NOT (u.username LIKE term ESCAPE '\' OR ` + foldNameSQL + ` LIKE term ESCAPE '\'))
-		   AND ($6::bigint IS NULL OR u.entidad_id = $6::bigint)
-		   AND (NOT $7::boolean OR u.entidad_id IS NULL)`
-	args := []any{roles, c.UserID, scopeTienda(c), active, searchTerms(query.Get("q")), entidad, soloMixto}
+		   AND ($5::bigint IS NULL OR (u.entidad_id = $5::bigint AND u.role = ANY($7::text[])))
+		   AND (NOT $6::boolean OR (u.entidad_id IS NULL AND u.role = ANY($7::text[])))
+		   AND ($8::bigint IS NULL OR u.entidad_id = $8::bigint)
+		   AND ($9::bigint IS NULL OR u.tienda_id = $9::bigint)
+		   AND ($10::bigint IS NULL OR EXISTS (
+		         SELECT 1 FROM catalog_items st WHERE st.id = u.tienda_id AND st.parent_id = $10::bigint))`
+	args := []any{roles, c.UserID, active, searchTerms(query.Get("q")), entidad, soloMixto, auth.RolesWithEntidad,
+		uf.EntidadID, uf.TiendaID, uf.RegionalID}
 
 	var total int64
 	if err := a.pool.QueryRow(r.Context(), `SELECT count(*) FROM users u`+where, args...).Scan(&total); err != nil {
@@ -266,7 +392,7 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := a.pool.Query(r.Context(), userViewSelect+where+`
 		 ORDER BY u.is_active DESC, u.full_name ASC, u.id ASC
-		 LIMIT $8::int OFFSET $9::bigint`, append(args, pageSize, offset)...)
+		 LIMIT $11::int OFFSET $12::bigint`, append(args, pageSize, offset)...)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -287,34 +413,16 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	respond(users, total)
 }
 
-// resolveTienda aplica las reglas de tienda para el rol destino y devuelve la
-// tienda final o un mensaje de error.
-func (a *app) resolveTienda(ctx context.Context, c *auth.Claims, role string, requested *int64) (*int64, string, error) {
-	if !auth.RoleNeedsTienda(role) {
-		return nil, "", nil
-	}
-	if scope := scopeTienda(c); scope != nil {
-		if requested != nil && *requested != *scope {
-			return nil, "Solo puedes asignar tu propia tienda.", nil
-		}
-		requested = scope
-	}
-	if requested == nil {
-		return nil, "Selecciona la tienda del usuario.", nil
-	}
-	var ok bool
-	err := a.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM catalog_items
-		                WHERE id = $1::bigint AND catalog_type = 'TIENDA' AND is_active)`, *requested).Scan(&ok)
-	if err != nil {
-		return nil, "", err
-	}
-	if !ok {
-		return nil, "La tienda no está en el catálogo activo.", nil
-	}
-	return requested, "", nil
-}
-
+// handleCreateUser crea un usuario dentro del alcance de quien lo crea. El
+// alcance se valida aquí, en el servidor, aunque la petición venga manipulada:
+// crear un rol, una entidad o una regional fuera de lo permitido responde 403.
+//
+//   - Coordinador (y Administrador): elige la entidad de un usuario de Call
+//     Center y la tienda, y con ella la regional, de uno de tienda.
+//   - Supervisor Call: solo Asesores Call Center, y de su misma entidad, que se
+//     asigna sola.
+//   - Supervisor Tienda: solo Asesores Tienda, y de su misma regional, que se
+//     asigna sola; elige la tienda dentro de ella.
 func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	var in struct {
@@ -322,7 +430,10 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		FullName string `json:"full_name"`
 		Role     string `json:"role"`
 		TiendaID *int64 `json:"tienda_id"`
-		// Entidad del usuario: el id de una operación, o null para Mixto.
+		// Regional elegida en el formulario. No se guarda (la regional es la
+		// de la tienda): sirve para comprobar que la tienda le pertenece.
+		RegionalID *int64 `json:"regional_id"`
+		// Entidad del usuario: el id de una operación.
 		EntidadID *int64 `json:"entidad_id"`
 	}
 	if !httpx.Decode(w, r, &in) {
@@ -334,6 +445,34 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusForbidden, "forbidden_role", "Tu rol no puede crear usuarios con ese rol.")
 		return
 	}
+	sc, err := scope.Load(r.Context(), a.pool, c, a.mixto)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	uf := sc.Users()
+	if uf.None {
+		forbiddenScope(w, sc.UsersUnassigned())
+		return
+	}
+	entidad, err := a.resolveEntidad(r.Context(), uf, in.Role, in.EntidadID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	tienda, err := a.resolveTienda(r.Context(), uf, in.Role, in.TiendaID, in.RegionalID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	// Fuera del alcance manda sobre cualquier otro error del formulario.
+	for _, as := range []assignment{entidad, tienda} {
+		if as.forbidden != "" {
+			slog.Warn("intento de crear un usuario fuera del alcance", "por", c.UserID, "rol", c.Role, "motivo", as.forbidden)
+			forbiddenScope(w, as.forbidden)
+			return
+		}
+	}
 	errs := map[string]string{}
 	// El usuario de ingreso es la cédula del empleado.
 	username := governance.NormalizeUsername(in.Username)
@@ -344,21 +483,11 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if n := len([]rune(fullName)); n < 3 || n > 80 {
 		errs["full_name"] = "Escribe el nombre completo (3 a 80 caracteres)."
 	}
-	tienda, msg, err := a.resolveTienda(r.Context(), c, in.Role, in.TiendaID)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
+	if tienda.field != "" {
+		errs["tienda_id"] = tienda.field
 	}
-	if msg != "" {
-		errs["tienda_id"] = msg
-	}
-	msg, err = a.resolveEntidad(r.Context(), in.EntidadID)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	if msg != "" {
-		errs["entidad_id"] = msg
+	if entidad.field != "" {
+		errs["entidad_id"] = entidad.field
 	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, errs)
@@ -379,7 +508,7 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO users (username, password_hash, full_name, role, tienda_id, entidad_id,
 		                   must_change_password, created_by_user_id)
 		VALUES ($1, $2, $3, $4, $5::bigint, $6::bigint, TRUE, $7::bigint) RETURNING id`,
-		username, string(hash), fullName, in.Role, tienda, in.EntidadID, c.UserID).Scan(&id)
+		username, string(hash), fullName, in.Role, tienda.id, entidad.id, c.UserID).Scan(&id)
 	if _, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
 		return
@@ -397,34 +526,41 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]any{"user": v, "temporary_password": password})
 }
 
-// loadManaged carga el usuario destino y verifica que esté dentro del alcance del actor.
-func (a *app) loadManaged(w http.ResponseWriter, r *http.Request) (userView, bool) {
+// loadManaged carga el usuario destino y verifica que esté dentro del alcance
+// del actor: un rol que puede administrar y, si el actor es supervisor, de su
+// misma entidad o de su misma regional. Fuera del alcance responde 403, sea
+// para verlo, editarlo, activarlo, desactivarlo o restablecer su contraseña.
+func (a *app) loadManaged(w http.ResponseWriter, r *http.Request) (userView, scope.UserFilter, bool) {
 	c := auth.From(r.Context())
 	id, ok := httpx.PathID(w, r, "id")
 	if !ok {
-		return userView{}, false
+		return userView{}, scope.UserFilter{}, false
 	}
+	sc, err := scope.Load(r.Context(), a.pool, c, a.mixto)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return userView{}, scope.UserFilter{}, false
+	}
+	uf := sc.Users()
 	v, err := scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.Error(w, http.StatusNotFound, "not_found", "El usuario no existe.")
-		return userView{}, false
+		return userView{}, uf, false
 	}
 	if err != nil {
 		httpx.Internal(w, r, err)
-		return userView{}, false
+		return userView{}, uf, false
 	}
-	scope := scopeTienda(c)
-	outOfScope := scope != nil && (v.TiendaID == nil || *v.TiendaID != *scope)
-	if v.ID == c.UserID || !auth.CanManageRole(c.Role, v.Role) || outOfScope {
+	if v.ID == c.UserID || !uf.Covers(v.Role, v.EntidadID, v.RegionalID, v.TiendaID) {
 		httpx.Error(w, http.StatusForbidden, "forbidden", "No puedes administrar este usuario.")
-		return userView{}, false
+		return userView{}, uf, false
 	}
-	return v, true
+	return v, uf, true
 }
 
 func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
-	target, ok := a.loadManaged(w, r)
+	target, uf, ok := a.loadManaged(w, r)
 	if !ok {
 		return
 	}
@@ -433,14 +569,54 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		FullName *string `json:"full_name"`
 		IsActive *bool   `json:"is_active"`
 		TiendaID *int64  `json:"tienda_id"`
-		// Entidad: el id de una operación, null para pasar al usuario a Mixto,
-		// o ausente para no cambiarla.
+		// Regional elegida junto con la tienda; ver handleCreateUser.
+		RegionalID *int64 `json:"regional_id"`
+		// Entidad: el id de una operación, o ausente para no cambiarla. null
+		// es Mixto, que solo se acepta si está activado.
 		EntidadID optionalID `json:"entidad_id"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
+	// Alcance: el usuario destino ya está dentro (loadManaged); aquí se impide
+	// sacarlo de él. Un supervisor no puede pasar a nadie a otra entidad ni a
+	// otra regional, aunque manipule la petición.
+	tienda, entidad := assignment{id: target.TiendaID}, assignment{id: target.EntidadID}
+	if in.TiendaID != nil || in.RegionalID != nil {
+		t, err := a.resolveTienda(r.Context(), uf, target.Role, in.TiendaID, in.RegionalID)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		tienda = t
+	}
+	if in.EntidadID.Set {
+		e, err := a.resolveEntidad(r.Context(), uf, target.Role, in.EntidadID.Value)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		// Quitarle la entidad a alguien es sacarlo de la del supervisor.
+		if in.EntidadID.Value == nil && uf.EntidadID != nil && auth.RoleUsesEntidad(target.Role) {
+			e = assignment{forbidden: msgOtherEntity}
+		}
+		entidad = e
+	}
+	for _, as := range []assignment{entidad, tienda} {
+		if as.forbidden != "" {
+			slog.Warn("intento de editar un usuario fuera del alcance", "por", c.UserID, "rol", c.Role,
+				"usuario", target.ID, "motivo", as.forbidden)
+			forbiddenScope(w, as.forbidden)
+			return
+		}
+	}
 	errs := map[string]string{}
+	if tienda.field != "" {
+		errs["tienda_id"] = tienda.field
+	}
+	if entidad.field != "" {
+		errs["entidad_id"] = entidad.field
+	}
 	// Corregir la cédula, que es el usuario de ingreso.
 	username := target.Username
 	if in.Username != nil {
@@ -456,33 +632,6 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			errs["full_name"] = "Escribe el nombre completo (3 a 80 caracteres)."
 		}
 	}
-	tienda := target.TiendaID
-	if in.TiendaID != nil {
-		t, msg, err := a.resolveTienda(r.Context(), c, target.Role, in.TiendaID)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		if msg != "" {
-			errs["tienda_id"] = msg
-		}
-		tienda = t
-	}
-	// La entidad se puede cambiar en cualquier momento, por ejemplo para pasar
-	// a un asesor a Mixto y apoyar una cola represada. Aplica de inmediato: la
-	// cola la consulta en cada petición.
-	entidad := target.EntidadID
-	if in.EntidadID.Set {
-		msg, err := a.resolveEntidad(r.Context(), in.EntidadID.Value)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		if msg != "" {
-			errs["entidad_id"] = msg
-		}
-		entidad = in.EntidadID.Value
-	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, errs)
 		return
@@ -491,7 +640,9 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if in.IsActive != nil {
 		isActive = *in.IsActive
 	}
-	// Al desactivar se revocan las sesiones abiertas del usuario.
+	// Al desactivar se revocan las sesiones abiertas del usuario. El cambio de
+	// entidad o de tienda aplica de inmediato: cada servicio lee el alcance de
+	// la base en cada petición.
 	_, err := a.pool.Exec(r.Context(), `
 		WITH upd AS (
 			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint, username = $5,
@@ -499,7 +650,7 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			 WHERE id = $1::bigint)
 		UPDATE user_sessions SET revoked_at = now()
 		 WHERE user_id = $1::bigint AND revoked_at IS NULL AND NOT $3::boolean`,
-		target.ID, fullName, isActive, tienda, username, entidad)
+		target.ID, fullName, isActive, tienda.id, username, entidad.id)
 	if _, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
 		return
@@ -515,7 +666,12 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if !sameID(target.EntidadID, v.EntidadID) {
 		slog.Info("entidad de usuario cambiada", "por", c.UserID, "usuario", target.ID,
-			"antes", entidadLabel(target.Entidad), "ahora", entidadLabel(v.Entidad))
+			"antes", a.entidadLabel(target.Entidad), "ahora", a.entidadLabel(v.Entidad))
+	}
+	if !sameID(target.TiendaID, v.TiendaID) {
+		slog.Info("tienda de usuario cambiada", "por", c.UserID, "usuario", target.ID,
+			"antes", labelOr(target.Tienda, "ninguna"), "ahora", labelOr(v.Tienda, "ninguna"),
+			"regional", labelOr(v.Regional, "ninguna"))
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"user": v})
 }
@@ -524,15 +680,20 @@ func sameID(a, b *int64) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
-func entidadLabel(label *string) string {
+func (a *app) entidadLabel(label *string) string {
+	return labelOr(label, scope.NoEntityLabel(a.mixto))
+}
+
+// labelOr devuelve la etiqueta o, si no hay, el texto por defecto.
+func labelOr(label *string, def string) string {
 	if label == nil {
-		return "Mixto"
+		return def
 	}
 	return *label
 }
 
 func (a *app) handleResetPassword(w http.ResponseWriter, r *http.Request) {
-	target, ok := a.loadManaged(w, r)
+	target, _, ok := a.loadManaged(w, r)
 	if !ok {
 		return
 	}

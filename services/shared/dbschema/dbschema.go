@@ -194,8 +194,8 @@ $$`,
 // RolePermissions crea la matriz de permisos por rol (qué módulos usa cada
 // rol) y el historial de sus cambios, con la matriz inicial. El Administrador
 // no tiene filas: siempre conserva acceso total y la base ni siquiera admite
-// restringirlo. Solo Supervisor Call, Coordinador y Administrador administran
-// usuarios; el Supervisor Tienda ya no.
+// restringirlo. Administran usuarios el Administrador, el Coordinador y los dos
+// supervisores, cada uno dentro de su alcance.
 var RolePermissions = Step{
 	Name: "permisos por rol",
 	SQL: `DO $$
@@ -236,7 +236,7 @@ BEGIN
     ('SUPERVISOR_CALL',   'USUARIOS',   TRUE),  ('SUPERVISOR_CALL',   'CATALOGOS', FALSE),
     ('SUPERVISOR_TIENDA', 'FORMULARIO', FALSE), ('SUPERVISOR_TIENDA', 'GESTION',   FALSE),
     ('SUPERVISOR_TIENDA', 'BUSQUEDA',   TRUE),  ('SUPERVISOR_TIENDA', 'INFORMES',  TRUE),
-    ('SUPERVISOR_TIENDA', 'USUARIOS',   FALSE), ('SUPERVISOR_TIENDA', 'CATALOGOS', FALSE),
+    ('SUPERVISOR_TIENDA', 'USUARIOS',   TRUE),  ('SUPERVISOR_TIENDA', 'CATALOGOS', FALSE),
     ('ASESOR_CALL',       'FORMULARIO', FALSE), ('ASESOR_CALL',       'GESTION',   TRUE),
     ('ASESOR_CALL',       'BUSQUEDA',   TRUE),  ('ASESOR_CALL',       'INFORMES',  FALSE),
     ('ASESOR_CALL',       'USUARIOS',   FALSE), ('ASESOR_CALL',       'CATALOGOS', FALSE),
@@ -346,12 +346,78 @@ $$`,
 	                   AND pg_get_constraintdef(oid) LIKE '%enc:v1:%')`,
 }
 
+// SupervisorTiendaUsers le devuelve el módulo Usuarios al Supervisor Tienda en
+// una base que venía de la versión anterior, donde la matriz inicial se lo
+// había quitado: ahora crea y administra a los asesores de tienda de su
+// regional. Se aplica una sola vez (queda anotado en schema_marks, la tabla de
+// los ajustes de datos que no se repiten) y solo si el Administrador nunca
+// cambió esa casilla: si después la desmarca, o si ya la había decidido él, su
+// decisión se respeta.
+var SupervisorTiendaUsers = Step{
+	Name: "usuarios para el supervisor tienda",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE TABLE IF NOT EXISTS schema_marks (
+    name       TEXT        NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT schema_marks_pkey PRIMARY KEY (name)
+  );
+  ALTER TABLE schema_marks ENABLE ROW LEVEL SECURITY;
+  IF NOT EXISTS (SELECT 1 FROM schema_marks WHERE name = 'supervisor_tienda_usuarios') THEN
+    UPDATE role_permissions SET allowed = TRUE, updated_at = now()
+     WHERE role = 'SUPERVISOR_TIENDA' AND module = 'USUARIOS'
+       AND NOT allowed AND updated_by_user_id IS NULL;
+    INSERT INTO schema_marks (name) VALUES ('supervisor_tienda_usuarios');
+  END IF;
+END
+$$`,
+	// La tabla nace con su marca en la misma transacción: si existe, el paso
+	// ya se aplicó. (La marca no se puede consultar aquí directamente, porque
+	// la consulta fallaría mientras la tabla no exista.)
+	Done: `SELECT to_regclass('schema_marks') IS NOT NULL`,
+}
+
+// ScopeIndexes completa los índices que sostienen los filtros por alcance.
+//
+// Por entidad no hace falta ninguno nuevo: la cola, la toma y lo abierto de
+// una entidad ya salen de solicitudes_cola_entidad_idx (estado, operación,
+// antigüedad), y la cola sin límite de entidad de solicitudes_cola_fifo_idx.
+// La cola FIFO no cambia.
+//
+// Por regional se agrega uno, el equivalente para quien está limitado a una
+// regional: (regional_id, estado_gestion, created_at) solo de las solicitudes
+// abiertas. De él salen lo pendiente, en gestión y por retomar de una regional
+// y su pendiente más antigua. Es parcial para que se mantenga pequeño y no le
+// pese a la cola: una solicitud cerrada sale de él.
+//
+// Los filtros por rango de fechas (lo creado o lo gestionado en el periodo,
+// dentro de una entidad o de una regional) se resuelven con los índices por
+// fecha que ya existían. Se probaron índices compuestos (operacion_id,
+// created_at) y (regional_id, created_at) con un volumen realista y la base no
+// los elegía: habrían sido solo costo de escritura sobre la tabla de la cola.
+// La prueba TestLaColaYLosFiltrosPorAlcanceUsanIndices lo comprueba.
+var ScopeIndexes = Step{
+	Name: "índice de solicitudes abiertas por regional",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE INDEX IF NOT EXISTS solicitudes_abiertas_regional_idx
+    ON solicitudes_cancelacion (regional_id, estado_gestion, created_at)
+    WHERE estado_gestion <> 'GESTIONADO';
+END
+$$`,
+	Done: `SELECT to_regclass('solicitudes_abiertas_regional_idx') IS NOT NULL`,
+}
+
 // Common son los ajustes que necesitan todos los servicios: los permisos por
-// rol se validan en cada uno, y la entidad y el cifrado los usan los que leen
-// o escriben solicitudes. Cada servicio los aplica al arrancar; el candado
-// común evita que se pisen.
+// rol se validan en cada uno, y la entidad, el cifrado y los índices por
+// alcance los usan los que leen o escriben solicitudes. Cada servicio los
+// aplica al arrancar; el candado común evita que se pisen.
 func Common() []Step {
-	return []Step{RolePermissions, UserEntity, EncryptedData}
+	return []Step{RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes}
 }
 
 // Names devuelve los nombres de los pasos, para mensajes y registros.

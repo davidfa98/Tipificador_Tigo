@@ -18,6 +18,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 const serviceName = "leads-queue-service"
@@ -39,6 +40,9 @@ type app struct {
 	// lookupLimiter, las consultas de "¿este cliente ya tiene una solicitud?".
 	formLimiter   *ratelimit.Limiter
 	lookupLimiter *ratelimit.Limiter
+	// mixto indica si la entidad Mixto está activada (ENTIDAD_MIXTO_ENABLED).
+	// Desactivada, un asesor sin entidad no alcanza ninguna solicitud.
+	mixto bool
 }
 
 func main() {
@@ -90,6 +94,7 @@ func run() error {
 		queueMaxItems: config.Int("QUEUE_PAGE_SIZE", 50),
 		formLimiter:   ratelimit.New(config.Int("FORM_RATE_PER_MINUTE", 10), time.Minute),
 		lookupLimiter: ratelimit.New(config.Int("FORM_LOOKUP_RATE_PER_MINUTE", 30), time.Minute),
+		mixto:         scope.MixtoEnabled(),
 	}
 	// Una base creada con una versión anterior se actualiza sola, sin ejecutar
 	// SQL a mano al desplegar.
@@ -131,7 +136,7 @@ func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	mux.Handle("POST /api/gestion/{id}/reopen", guard.RequireModule(g, a.handleReopen))
 
 	// Resumen rápido por agente (solo lectura): lo ve quien gestiona y quien
-	// supervisa desde Informes.
+	// supervisa desde Informes, cada uno dentro de su alcance.
 	mux.Handle("GET /api/gestion/agents-summary",
 		guard.RequireAnyModule([]string{auth.ModuleGestion, auth.ModuleInformes}, a.handleAgentsSummary))
 	return mux

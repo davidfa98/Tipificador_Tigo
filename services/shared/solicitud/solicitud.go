@@ -33,37 +33,42 @@ type Querier interface {
 
 // Solicitud es la vista de lectura de un lead.
 type Solicitud struct {
-	ID                   int64      `json:"id"`
-	RegionalID           int64      `json:"regional_id"`
-	Regional             string     `json:"regional"`
-	TiendaID             int64      `json:"tienda_id"`
-	Tienda               string     `json:"tienda"`
-	OperacionID          int64      `json:"operacion_id"`
-	Operacion            string     `json:"operacion"`
-	ProductoID           int64      `json:"producto_id"`
-	Producto             string     `json:"producto"`
-	NombreCliente        string     `json:"nombre_cliente"`
-	TipoDocumentoID      int64      `json:"tipo_documento_id"`
-	TipoDocumento        string     `json:"tipo_documento"`
-	NumeroDocumento      string     `json:"numero_documento"`
-	NumeroContacto1      string     `json:"numero_contacto_1"`
-	NumeroContacto2      *string    `json:"numero_contacto_2"`
-	NumeroQR             string     `json:"numero_qr"`
-	EstadoGestion        string     `json:"estado_gestion"`
-	AssignedAgentID      *int64     `json:"assigned_agent_id"`
-	AssignedAgent        *string    `json:"assigned_agent"`
-	AssignedAgentActive  *bool      `json:"assigned_agent_active"`
-	AssignedAt           *time.Time `json:"assigned_at"`
-	ManagedAt            *time.Time `json:"managed_at"`
-	ResultadoID          *int64     `json:"resultado_id"`
-	Resultado            *string    `json:"resultado"`
-	MotivoID             *int64     `json:"motivo_id"`
-	Motivo               *string    `json:"motivo"`
-	ObservacionesGestion *string    `json:"observaciones_gestion"`
-	CreatedByUserID      int64      `json:"created_by_user_id"`
-	CreatedBy            string     `json:"created_by"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	ID                  int64   `json:"id"`
+	RegionalID          int64   `json:"regional_id"`
+	Regional            string  `json:"regional"`
+	TiendaID            int64   `json:"tienda_id"`
+	Tienda              string  `json:"tienda"`
+	OperacionID         int64   `json:"operacion_id"`
+	Operacion           string  `json:"operacion"`
+	ProductoID          int64   `json:"producto_id"`
+	Producto            string  `json:"producto"`
+	NombreCliente       string  `json:"nombre_cliente"`
+	TipoDocumentoID     int64   `json:"tipo_documento_id"`
+	TipoDocumento       string  `json:"tipo_documento"`
+	NumeroDocumento     string  `json:"numero_documento"`
+	NumeroContacto1     string  `json:"numero_contacto_1"`
+	NumeroContacto2     *string `json:"numero_contacto_2"`
+	NumeroQR            string  `json:"numero_qr"`
+	EstadoGestion       string  `json:"estado_gestion"`
+	AssignedAgentID     *int64  `json:"assigned_agent_id"`
+	AssignedAgent       *string `json:"assigned_agent"`
+	AssignedAgentActive *bool   `json:"assigned_agent_active"`
+	// AssignedAgentRole y AssignedAgentEntidadID: el rol y la entidad de quien
+	// la tiene asignada. Con ellos la interfaz sabe si ese asesor todavía
+	// atiende la entidad de la solicitud o si otro la puede asumir.
+	AssignedAgentRole      *string    `json:"assigned_agent_role"`
+	AssignedAgentEntidadID *int64     `json:"assigned_agent_entidad_id"`
+	AssignedAt             *time.Time `json:"assigned_at"`
+	ManagedAt              *time.Time `json:"managed_at"`
+	ResultadoID            *int64     `json:"resultado_id"`
+	Resultado              *string    `json:"resultado"`
+	MotivoID               *int64     `json:"motivo_id"`
+	Motivo                 *string    `json:"motivo"`
+	ObservacionesGestion   *string    `json:"observaciones_gestion"`
+	CreatedByUserID        int64      `json:"created_by_user_id"`
+	CreatedBy              string     `json:"created_by"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
 	// DatosOcultos es true cuando el nombre, el documento y los teléfonos van
 	// ocultos (ver Masked): la interfaz no los ofrece para llamar.
 	DatosOcultos bool `json:"datos_ocultos"`
@@ -98,7 +103,7 @@ const selectSQL = `
 SELECT s.id, s.regional_id, cr.label, s.tienda_id, ct.label, s.operacion_id, co.label,
        s.producto_id, cp.label, s.nombre_cliente, s.tipo_documento_id, cd.label,
        s.numero_documento, s.numero_contacto_1, s.numero_contacto_2, s.numero_qr,
-       s.estado_gestion, s.assigned_agent_id, ua.full_name, ua.is_active, s.assigned_at,
+       s.estado_gestion, s.assigned_agent_id, ua.full_name, ua.is_active, ua.role, ua.entidad_id, s.assigned_at,
        s.managed_at, s.resultado_id, cres.label, s.motivo_id, cmot.label,
        s.observaciones_gestion, s.created_by_user_id, uc.full_name, s.created_at, s.updated_at
   FROM solicitudes_cancelacion s
@@ -118,7 +123,8 @@ func scan(row pgx.Row, c *pii.Cipher) (Solicitud, error) {
 	err := row.Scan(&s.ID, &s.RegionalID, &s.Regional, &s.TiendaID, &s.Tienda, &s.OperacionID, &s.Operacion,
 		&s.ProductoID, &s.Producto, &s.NombreCliente, &s.TipoDocumentoID, &s.TipoDocumento,
 		&s.NumeroDocumento, &s.NumeroContacto1, &s.NumeroContacto2, &s.NumeroQR,
-		&s.EstadoGestion, &s.AssignedAgentID, &s.AssignedAgent, &s.AssignedAgentActive, &s.AssignedAt,
+		&s.EstadoGestion, &s.AssignedAgentID, &s.AssignedAgent, &s.AssignedAgentActive,
+		&s.AssignedAgentRole, &s.AssignedAgentEntidadID, &s.AssignedAt,
 		&s.ManagedAt, &s.ResultadoID, &s.Resultado, &s.MotivoID, &s.Motivo,
 		&s.ObservacionesGestion, &s.CreatedByUserID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
