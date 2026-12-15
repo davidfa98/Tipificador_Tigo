@@ -583,15 +583,6 @@ func Common() []Step {
 		DropUnusedNameIndex}
 }
 
-// Names devuelve los nombres de los pasos, para mensajes y registros.
-func Names(steps []Step) []string {
-	out := make([]string, len(steps))
-	for i, st := range steps {
-		out[i] = st.Name
-	}
-	return out
-}
-
 // Al arrancar, un paso que falla se intenta hasta startupAttempts veces con
 // una pausa entre intentos. Lo habitual es que falle por una tabla ocupada,
 // que se libera en segundos.

@@ -360,10 +360,3 @@ func (c *SnapshotCache) Len() int {
 	defer c.mu.Unlock()
 	return len(c.items)
 }
-
-// Clear vacía la caché.
-func (c *SnapshotCache) Clear() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.items = map[string]*snapshot{}
-}

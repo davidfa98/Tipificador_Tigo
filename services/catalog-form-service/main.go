@@ -78,7 +78,6 @@ func (a *app) routes(guard *auth.Guard) *http.ServeMux {
 	// Lectura: cualquier usuario autenticado (el formulario y los filtros los usan).
 	mux.Handle("GET /api/catalogs", guard.RequireAuth(a.handleActiveCatalogs))
 	mux.Handle("GET /api/form/rules", guard.RequireAuth(a.handleFormRules))
-	mux.Handle("POST /api/form/validate", guard.RequireModule(auth.ModuleFormulario, a.handleValidateForm))
 
 	// Administración: quien tenga el módulo Catálogos en la matriz de permisos
 	// (al inicio, solo el Líder y el Administrador).

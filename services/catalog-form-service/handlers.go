@@ -11,7 +11,6 @@ import (
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
-	"github.com/davidfa98/Tipificador_Tigo/services/shared/formrules"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
@@ -299,23 +298,4 @@ func (a *app) handleFormRules(w http.ResponseWriter, r *http.Request) {
 		"observation_min_length":   governance.ObservationMinLen,
 		"observation_max_length":   governance.ObservationMaxLen,
 	}, httpx.CacheRevalidate)
-}
-
-// handleValidateForm valida y normaliza el formulario sin guardarlo.
-func (a *app) handleValidateForm(w http.ResponseWriter, r *http.Request) {
-	c := auth.From(r.Context())
-	var in formrules.Input
-	if !httpx.Decode(w, r, &in) {
-		return
-	}
-	norm, errs, err := formrules.Validate(r.Context(), a.pool, in, c.TiendaID)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	if len(errs) > 0 {
-		httpx.FieldErrors(w, errs)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"valid": true, "normalized": norm})
 }
