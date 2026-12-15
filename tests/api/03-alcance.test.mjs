@@ -128,29 +128,35 @@ test('el Supervisor Tienda solo recibe informes de su regional', async () => {
   assert.equal(res.body.general.creadas_en_rango, deSusTiendas, 'el total general cuenta solicitudes de fuera de su regional');
 });
 
-test('cada supervisor solo lista a los usuarios de su alcance', async () => {
-  const supCall = await as('supCallTigo');
-  const call = await supCall.get('/api/users?page_size=100');
-  assert.equal(call.status, 200);
-  assert.ok(call.body.users.length > 0);
-  for (const u of call.body.users) {
-    assert.equal(u.role, 'ASESOR_CALL');
-    assert.equal(u.entidad_id, tigo, `supCallTigo ve al usuario ${u.id} de otra entidad`);
-  }
-  const supTienda = await as('supTiendaBogota');
-  const tienda = await supTienda.get('/api/users?page_size=100');
-  for (const u of tienda.body.users) {
-    assert.equal(u.role, 'ASESOR_TIENDA');
-    assert.equal(u.regional_id, supTienda.user.regional_id);
-  }
-  // Pedir por filtro lo que no le corresponde no lo trae.
-  for (const filtro of ['role=ADMINISTRADOR', 'role=LIDER', `entidad=${coltel}`, 'role=SUPERVISOR_CALL']) {
-    const res = await supCall.get(`/api/users?${filtro}`);
-    assert.ok(res.status === 200 || res.status === 400 || res.status === 403);
-    for (const u of res.body.users || []) {
-      assert.equal(u.role, 'ASESOR_CALL');
-      assert.equal(u.entidad_id, tigo);
+test('la lista de usuarios solo la ven quienes administran los accesos, completa', async () => {
+  const operativos = ['SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'];
+  // Los supervisores y los asesores no listan usuarios, ni los de su alcance.
+  for (const quien of ['supCallTigo', 'supCallColtel', 'supTiendaBogota', 'asesorCallTigo', 'asesorTiendaBogota']) {
+    const s = await as(quien);
+    for (const filtro of ['page_size=100', 'role=ASESOR_CALL', `entidad=${tigo}`, 'q=asesor']) {
+      const res = await s.get(`/api/users?${filtro}`);
+      assert.equal(res.status, 403, `${quien} listó usuarios con ${filtro}`);
+      assert.equal(res.body.users, undefined);
     }
+  }
+  // El Líder y el Back de Accesos ven a supervisores y asesores de todas las
+  // entidades y regionales, y a nadie que administre usuarios.
+  for (const quien of ['lider', 'back']) {
+    const s = await as(quien);
+    const entidades = new Set();
+    const regionales = new Set();
+    for (const filtro of [`entidad=${tigo}`, `entidad=${coltel}`, 'role=ASESOR_TIENDA', 'role=SUPERVISOR_TIENDA']) {
+      const res = await s.get(`/api/users?page_size=100&${filtro}`);
+      assert.equal(res.status, 200, `${quien} ${filtro}: ${res.status}`);
+      assert.ok(res.body.users.length > 0, `${quien} no ve usuarios con ${filtro}`);
+      for (const u of res.body.users) {
+        assert.ok(operativos.includes(u.role), `${quien} ve a un ${u.role}`);
+        if (u.entidad_id != null) entidades.add(u.entidad_id);
+        if (u.regional_id != null) regionales.add(u.regional_id);
+      }
+    }
+    assert.ok(entidades.has(tigo) && entidades.has(coltel), `${quien} ve las dos entidades`);
+    assert.ok(regionales.size > 1, `${quien} ve más de una regional`);
   }
 });
 

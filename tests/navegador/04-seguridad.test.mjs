@@ -32,16 +32,56 @@ test('el asesor de tienda no ve Gestión, ni por el menú ni por la dirección',
   await context.close();
 });
 
-test('el supervisor de tienda consulta e informa, pero no gestiona ni ve catálogos', async () => {
-  const context = await contexto(browser, { userKey: 'supTiendaBogota' });
-  const { page } = await pagina(context);
-  await page.goto(`${BASE}/informes`);
-  await page.getByText('Informes de supervisión').waitFor();
-  assert.deepEqual(await enlaces(page), ['/busqueda', '/informes', '/usuarios']);
-  for (const ruta of ['/gestion', '/catalogos']) {
-    await page.goto(BASE + ruta);
-    await page.waitForURL('**/informes');
+test('los supervisores consultan e informan, pero no gestionan usuarios ni catálogos', async () => {
+  for (const userKey of ['supTiendaBogota', 'supCallTigo']) {
+    const context = await contexto(browser, { userKey });
+    const { page } = await pagina(context);
+    const usuarios = [];
+    page.on('request', (r) => /\/api\/users/.test(r.url()) && usuarios.push(r.url()));
+    await page.goto(`${BASE}/informes`);
+    await page.getByText('Informes de supervisión').waitFor();
+    assert.deepEqual(await enlaces(page), ['/busqueda', '/informes'], `menú de ${userKey}`);
+    for (const ruta of ['/usuarios', '/gestion', '/catalogos']) {
+      await page.goto(BASE + ruta);
+      await page.waitForURL('**/informes');
+    }
+    await reposo(page);
+    assert.equal(await page.getByText('Nuevo usuario').count(), 0);
+    assert.deepEqual(usuarios, [], `la pantalla de ${userKey} no llama a la lista de usuarios`);
+    await context.close();
   }
+});
+
+test('el Back de Accesos solo ve Usuarios, y desde ahí crea supervisores y asesores', async () => {
+  const context = await contexto(browser, { userKey: 'back' });
+  const { page } = await pagina(context);
+  const ajenas = [];
+  page.on('request', (r) => /\/api\/(queue|gestion|search|reports|permissions|mfa\/(settings|users|audit))/.test(r.url()) && ajenas.push(r.url()));
+  await page.goto(`${BASE}/`);
+  await page.waitForURL('**/usuarios');
+  await page.getByRole('button', { name: 'Nuevo usuario' }).waitFor();
+  assert.deepEqual(await enlaces(page), ['/usuarios']);
+  for (const ruta of ['/formulario', '/gestion', '/busqueda', '/informes', '/catalogos']) {
+    await page.goto(BASE + ruta);
+    await page.waitForURL('**/usuarios');
+  }
+  // Solo la lista de usuarios: sin Roles y permisos ni Verificación en dos pasos.
+  await page.getByRole('button', { name: 'Nuevo usuario' }).waitFor();
+  assert.equal(await page.getByRole('tab').count(), 0);
+  // El formulario ofrece los cuatro roles de la operación y deja elegir entidad o regional.
+  await page.getByRole('button', { name: 'Nuevo usuario' }).click();
+  await page.locator('#tt-usuarios-rol').click();
+  const roles = await page.locator('#tt-usuarios-rol [role="option"]').allInnerTexts();
+  assert.deepEqual(roles.map((r) => r.trim()).sort(), ['Asesor Call Center', 'Asesor Tienda', 'Supervisor Call', 'Supervisor Tienda']);
+  await page.locator('#tt-usuarios-rol [role="option"]', { hasText: 'Asesor Call Center' }).click();
+  await page.locator('#tt-usuarios-entidad').waitFor();
+  assert.equal(await page.locator('#tt-usuarios-entidad.disabled').count(), 0, 'la entidad se puede elegir');
+  await page.locator('#tt-usuarios-rol').click();
+  await page.locator('#tt-usuarios-rol [role="option"]', { hasText: 'Asesor Tienda' }).click();
+  await page.locator('#tt-usuarios-regional').waitFor();
+  assert.equal(await page.locator('#tt-usuarios-regional.disabled').count(), 0, 'la regional se puede elegir');
+  await reposo(page);
+  assert.deepEqual(ajenas, [], 'la pantalla del Back de Accesos no llama a otros módulos');
   await context.close();
 });
 

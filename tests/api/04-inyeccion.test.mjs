@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
-import { BASE, as, byCode, call, catalogs, cedulaNueva, createSolicitud, desactivar, nuevoUsuario, uniqueDocument } from '../lib/api.mjs';
+import { ACCESOS, BASE, as, byCode, call, catalogs, cedulaNueva, createSolicitud, desactivar, nuevoAsesorCall, uniqueDocument } from '../lib/api.mjs';
 
 const SQLI = [
   `' OR '1'='1`,
@@ -30,9 +30,9 @@ let cat;
 let gestor;
 before(async () => {
   cat = await catalogs();
-  gestor = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  gestor = await nuevoAsesorCall('TIGO');
 });
-after(() => desactivar('supCallTigo', gestor.id));
+after(() => desactivar(ACCESOS, gestor.id));
 
 test('inyección SQL en parámetros de búsqueda, informes, usuarios y catálogos', async () => {
   const lider = await as('lider');

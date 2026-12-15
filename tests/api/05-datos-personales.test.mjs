@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
-import { USERS, as, byCode, call, catalogs, createSolicitud, desactivar, nuevoUsuario, uniqueDocument } from '../lib/api.mjs';
+import { ACCESOS, USERS, as, byCode, call, catalogs, createSolicitud, desactivar, nuevoAsesorCall, uniqueDocument } from '../lib/api.mjs';
 
 const DOCUMENTO = uniqueDocument();
 const TELEFONO = '3001234567';
@@ -17,9 +17,9 @@ let gestor;
 before(async () => {
   cat = await catalogs();
   id = await createSolicitud({ userKey: 'asesorTiendaBogota', operacion: 'TIGO', documento: DOCUMENTO, nombre: 'Persona Con Datos Reservados' });
-  gestor = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  gestor = await nuevoAsesorCall('TIGO');
 });
-after(() => desactivar('supCallTigo', gestor.id));
+after(() => desactivar(ACCESOS, gestor.id));
 
 /** Falla si el texto trae la cédula o un teléfono completos. */
 function sinDatosCompletos(texto, donde) {

@@ -100,8 +100,9 @@ Matriz inicial:
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
 | Administrador | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí |
 | Líder | | | Sí | Sí | Sí | Sí |
-| Supervisor Call | | | Sí | Sí | Sí | |
-| Supervisor Tienda | | Fijo: no | Sí | Sí | Sí | |
+| Back de Accesos | Fijo: no | Fijo: no | Fijo: no | Fijo: no | Fijo: sí | Fijo: no |
+| Supervisor Call | | | Sí | Sí | Fijo: no | |
+| Supervisor Tienda | | Fijo: no | Sí | Sí | Fijo: no | |
 | Asesor Call Center | | Sí | Sí | | Fijo: no | |
 | Asesor Tienda | Sí | Fijo: no | Sí | | Fijo: no | |
 
@@ -109,19 +110,21 @@ Las casillas marcadas como fijas no se pueden cambiar, ni desde la pantalla ni l
 
 - **El Administrador siempre conserva acceso total**, para no quedar bloqueado. "Roles y permisos" es exclusivo del Administrador.
 - **Bloqueo duro de gestión:** Asesor Tienda y Supervisor Tienda nunca pueden tomar, actualizar, cerrar, retomar ni reabrir una solicitud. Reciben `403` del backend aunque llamen a la API directamente.
-- **Los asesores no administran usuarios.**
+- **Control de accesos centralizado:** los supervisores y los asesores no administran usuarios. No crean, no editan, no activan ni desactivan y no restablecen contraseñas; reciben `403` del backend aunque llamen a la API directamente.
+- **El Back de Accesos solo administra usuarios.** Es el rol puntual del equipo que atiende las solicitudes de acceso: no ve solicitudes de clientes, informes ni catálogos.
 
 Además:
 
-- **Quién crea usuarios.** Regla inicial: Supervisor Call, Supervisor Tienda, Líder y Administrador. El Administrador puede quitarle el módulo Usuarios a un rol desmarcando la casilla.
-- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos; el Líder, supervisores y asesores; el Supervisor Call, solo Asesor Call Center de su entidad; el Supervisor Tienda, solo Asesor Tienda de su regional. El backend rechaza cualquier otro caso con `403`. El detalle está en [Alcance por entidad y por regional](#alcance-por-entidad-y-por-regional).
+- **Quién crea usuarios.** Solo el Administrador, el Líder y el Back de Accesos. El Administrador puede quitarle el módulo Usuarios al Líder desmarcando la casilla; a nadie más se le puede dar.
+- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos los roles. El Líder y el Back de Accesos crean y administran supervisores y asesores, de cualquier entidad y regional, pero no a Administradores, Líderes ni otros Back de Accesos: a quienes administran usuarios solo los crea el Administrador. Nadie se administra a sí mismo. El backend rechaza cualquier otro caso con `403`.
+- **Cómo se pide un usuario.** Las altas, los cambios, los retiros y los restablecimientos de contraseña se piden al equipo de accesos con el formato de solicitud de accesos (documento de operación, fuera del repositorio), que también fija las políticas de acceso y los tiempos de respuesta (ANS).
 - **El Administrador usa todos los módulos.** Como no pertenece a una tienda, en el Formulario elige la regional y la tienda. Lo que gestione o registre aparece a su nombre en los informes.
 - Un cambio de permisos aplica en el backend en segundos (`PERMISSIONS_CACHE_SECONDS`, 5 por defecto), sin que nadie tenga que salir y volver a entrar. El menú de quien ya está dentro se ajusta solo: de inmediato si intenta usar un módulo que ya no tiene, o en la siguiente renovación de su sesión (máximo 10 minutos).
 - La matriz inicial y las casillas fijas están en `services/shared/auth`.
 
 ### Alcance por entidad y por regional
 
-Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve y a qué usuarios administra. Lo define su rol junto con su entidad o su regional, y lo aplica el servidor en cada consulta (no solo la pantalla).
+Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve. Lo define su rol junto con su entidad o su regional, y lo aplica el servidor en cada consulta (no solo la pantalla). La administración de usuarios no tiene alcance: quien administra usuarios lo hace para todas las entidades y regionales.
 
 - **Entidad:** una operación del catálogo (`OPERACION`): Tigo o Coltel. Solo aplica a los roles de Call Center (Asesor Call Center y Supervisor Call).
 - **Regional:** la de la tienda del usuario (en el catálogo, cada `TIENDA` pertenece a una `REGIONAL`). Solo aplica a los roles de tienda (Asesor Tienda y Supervisor Tienda).
@@ -130,14 +133,15 @@ Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve y a 
 | --- | --- | --- |
 | Administrador | Todas | Todos los roles |
 | Líder | Todas | Supervisores y asesores; elige la entidad o la regional de cada uno |
-| Supervisor Call | Solo las de su entidad (Búsqueda e Informes) | Solo Asesores Call Center de su entidad |
+| Back de Accesos | Ninguna | Supervisores y asesores; elige la entidad o la regional de cada uno |
+| Supervisor Call | Solo las de su entidad (Búsqueda e Informes) | Nadie |
 | Asesor Call Center | Solo las de su entidad (cola, toma manual y automática, retoma y Búsqueda) | Nadie |
-| Supervisor Tienda | Solo las de su regional (Búsqueda e Informes) | Solo Asesores Tienda de su regional |
+| Supervisor Tienda | Solo las de su regional (Búsqueda e Informes) | Nadie |
 | Asesor Tienda | Solo las de su regional (Búsqueda). Registra solicitudes de cualquier operación | Nadie |
 
 **Solicitudes.** El filtro va en todas las consultas: la cola, las tomas, la retoma, la reapertura, la búsqueda por documento, teléfono, nombre o ID, el detalle con su historial y los informes. Una solicitud fuera del alcance se responde como si no existiera (`404 not_found`), con el mismo mensaje que un número inexistente, para que no se pueda averiguar qué hay en otra entidad o regional probando números.
 
-**Usuarios.** Un supervisor solo ve, edita, activa, desactiva o restablece la contraseña de usuarios de su alcance. Al crear, la entidad (Supervisor Call) o la regional (Supervisor Tienda) se asigna sola y el formulario no deja cambiarla. Cualquier intento de crear o editar fuera del rol, la entidad o la regional permitidos responde `403`, aunque se manipule la petición.
+**Usuarios.** El Líder y el Back de Accesos ven, crean, editan, activan, desactivan y restablecen la contraseña de supervisores y asesores de todas las entidades y regionales. Al crear eligen la entidad (roles de Call Center) o la regional y la tienda (roles de tienda). Un supervisor o un asesor que llame a `/api/users` recibe `403`, aunque se manipule la petición o alguien le marque la casilla directamente en la base.
 
 **Cambio inmediato.** El alcance se lee de la base en cada petición. Si a un asesor le cambian la entidad, aplica en su siguiente consulta, sin volver a entrar: deja de ver las solicitudes de la entidad anterior, incluidas las que tenía por retomar, que puede asumir otro asesor de esa entidad buscándolas en **Búsqueda**. La gestión que tenga en curso en ese momento sí la puede terminar.
 
@@ -147,7 +151,7 @@ Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve y a 
 
 Mixto era la entidad "todas las operaciones": un usuario de Call Center sin entidad (`users.entidad_id` en `NULL`). Está **desactivada**: no aparece en las listas ni se puede asignar. La lógica se conserva en el código y en la base, y se vuelve a activar con `ENTIDAD_MIXTO_ENABLED=true` en `gateway-auth-service`, `leads-queue-service` y `search-reporting-service` (el mismo valor en los tres).
 
-Mientras esté desactivada, un Asesor Call Center o un Supervisor Call que siga sin entidad no ve solicitudes ni informes, y el supervisor no administra usuarios: la pantalla le avisa que le falta la entidad. Nada se reasigna solo. `database/usuarios_en_mixto.sql` lista esos usuarios, con lo que ha gestionado cada uno por entidad, y trae las plantillas para pasarlos a Tigo o a Coltel. También se puede hacer en **Usuarios**, con el filtro "Sin entidad".
+Mientras esté desactivada, un Asesor Call Center o un Supervisor Call que siga sin entidad no ve solicitudes ni informes: la pantalla le avisa que le falta la entidad. Nada se reasigna solo. `database/usuarios_en_mixto.sql` lista esos usuarios, con lo que ha gestionado cada uno por entidad, y trae las plantillas para pasarlos a Tigo o a Coltel. También se puede hacer en **Usuarios**, con el filtro "Sin entidad".
 
 ## Verificación en dos pasos
 
@@ -166,6 +170,7 @@ Además de la cédula y la contraseña, la plataforma puede pedir un código de 
 | --- | --- |
 | Administrador | Obligatoria. No se puede apagar |
 | Líder | Obligatoria |
+| Back de Accesos | Obligatoria |
 | Supervisor Call, Supervisor Tienda, Asesor Call Center, Asesor Tienda | Apagada |
 
 - **Interruptor por rol.** Encenderlo hace que todos los usuarios de ese rol enrolen su celular en su siguiente ingreso. Apagarlo no borra lo que ya enrolaron: si se vuelve a encender, siguen usando la misma app.
@@ -216,6 +221,7 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 | --- | --- |
 | `1000000001` | Administrador |
 | `1000000002` | Líder |
+| `1000000010` | Back de Accesos |
 | `1000000003` | Supervisor Call, entidad Tigo |
 | `1000000009` | Supervisor Call, entidad Coltel |
 | `1000000004` | Supervisor Tienda (Bogota, regional Bogota) |
@@ -226,7 +232,7 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 
 Son cédulas inventadas, solo para desarrollo.
 
-El Administrador y el Líder tienen la [verificación en dos pasos](#verificación-en-dos-pasos) obligatoria: en su primer ingreso piden escanear un QR con Google Authenticator o Microsoft Authenticator. Los demás usuarios de prueba entran solo con la contraseña.
+El Administrador, el Líder y el Back de Accesos tienen la [verificación en dos pasos](#verificación-en-dos-pasos) obligatoria: en su primer ingreso piden escanear un QR con Google Authenticator o Microsoft Authenticator. Los demás usuarios de prueba entran solo con la contraseña.
 
 Para empezar de cero: `docker compose down -v`.
 
@@ -279,7 +285,7 @@ Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprue
 
 En producción los servicios llegan a la base por un pool de conexiones en modo transacción (PgBouncer), que no admite funciones de sesión. Por eso GitHub Actions repite las pruebas de integración de los cuatro servicios a través de un PgBouncer real.
 
-**Pruebas por fuera.** `tests/api` (51 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que cada supervisor solo crea su rol dentro de su alcance, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (23 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
+**Pruebas por fuera.** `tests/api` (52 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que solo el Administrador, el Líder y el Back de Accesos administran usuarios, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (24 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
 
 **Prueba de carga.** `services/loadtest` simula asesores de tienda, asesores de call y supervisores conectados a la vez, y mide tiempos y fallos. Se corre desde un computador o, sin instalar nada, desde la pestaña Actions de GitHub. Nunca con la plataforma en operación. Ver [services/loadtest/README.md](services/loadtest/README.md).
 
@@ -324,7 +330,7 @@ El despliegue falla a propósito mientras esas variables tengan el texto `REEMPL
 ### Primer ingreso
 
 1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. Ten a mano el celular con Google Authenticator o Microsoft Authenticator: la plataforma te pide escanear el QR, confirmar un código y guardar tus 10 códigos de respaldo, y después te obliga a cambiar la contraseña. Esa variable debe ser una cédula (solo números): con otro valor el servicio no arranca mientras no exista un Administrador.
-2. Crea al Líder. El Líder crea a los supervisores y cada supervisor crea a sus asesores. El Líder también enrola su celular en su primer ingreso.
+2. Crea al Líder y al usuario Back de Accesos. Ellos crean a los supervisores y a los asesores con las solicitudes que lleguen por el formato de accesos. Ambos también enrolan su celular en su primer ingreso.
 3. Cuando el Administrador ya exista puedes borrar `BOOTSTRAP_ADMIN_PASSWORD` en DigitalOcean; solo se usa si no hay ningún Administrador.
 
 ### Actualizar la versión
@@ -338,6 +344,13 @@ Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base
 3. Revisa que cada Supervisor Tienda y cada Asesor Tienda tenga tienda, y que cada tienda del catálogo tenga su regional (**Catálogos**): la regional del usuario es la de su tienda.
 4. No hay variables nuevas obligatorias. `ENTIDAD_MIXTO_ENABLED` vale `false` si no existe. `REPORT_SCOPE_SUPERVISOR_TIENDA` ahora acepta `REGIONAL` (por defecto) o `TIENDA`; el valor anterior `ALL` se trata como `REGIONAL`.
 5. Fusiona. Al arrancar, los servicios crean el índice `solicitudes_abiertas_regional_idx` y le dan el módulo Usuarios al Supervisor Tienda una sola vez, salvo que el Administrador ya hubiera cambiado esa casilla.
+
+**Si la base viene de una versión anterior al control de accesos centralizado** (los supervisores creaban a sus asesores):
+
+1. No hay SQL manual ni variables nuevas. Al arrancar, `gateway-auth-service` agrega el rol `BACK` a los roles que admite la base y le deja la verificación en dos pasos obligatoria. No cambia usuarios, contraseñas ni la matriz de permisos.
+2. Avisa antes a los supervisores: al desplegar dejan de ver el módulo Usuarios y ya no crean asesores ni restablecen contraseñas. Desde ese momento todo se pide con el formato de solicitud de accesos.
+3. Después de desplegar, el Administrador crea al usuario (o los usuarios) **Back de Accesos** en **Usuarios**. Mientras no exista, las solicitudes las atienden el Administrador y el Líder.
+4. Para volver a la versión anterior: desactiva primero a los usuarios Back de Accesos (la versión anterior no conoce el rol y los dejaría sin módulos) y despliega la versión anterior. No hay SQL que revertir: las casillas de Usuarios de los supervisores siguen guardadas en `role_permissions` como estaban y la versión anterior las vuelve a usar.
 
 **Si la base viene de una versión anterior a la verificación en dos pasos** (rol Coordinador):
 
@@ -370,7 +383,7 @@ Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cl
 
 **Cambiar permisos de un rol.** El Administrador entra a **Usuarios > Roles y permisos**, marca o desmarca las casillas y guarda. La pantalla muestra los cambios antes de confirmarlos y el historial queda al final de la misma página.
 
-**Apoyar una cola represada.** En **Informes**, la tarjeta "Cola por entidad" muestra cuánto hay pendiente en cada operación. Para mover asesores, el Líder entra a **Usuarios**, edita al asesor y le cambia la entidad. Aplica de inmediato.
+**Apoyar una cola represada.** En **Informes**, la tarjeta "Cola por entidad" muestra cuánto hay pendiente en cada operación. Para mover asesores, el Líder (o el Back de Accesos, con la solicitud del Líder) entra a **Usuarios**, edita al asesor y le cambia la entidad. Aplica de inmediato.
 
 **Informes del Supervisor Tienda.** Ve las tiendas de su regional. Para limitarlo solo a su tienda, pon `REPORT_SCOPE_SUPERVISOR_TIENDA=TIENDA` en `search-reporting-service`.
 
@@ -404,7 +417,7 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 ## Seguridad
 
 - Contraseñas con bcrypt (costo 12). Las contraseñas temporales se muestran una sola vez y nunca se guardan en claro.
-- **Verificación en dos pasos** con app autenticadora (TOTP), obligatoria para Administrador y Líder y configurable para los demás roles. Ver [Verificación en dos pasos](#verificación-en-dos-pasos).
+- **Verificación en dos pasos** con app autenticadora (TOTP), obligatoria para quienes administran usuarios (Administrador, Líder y Back de Accesos) y configurable para los demás roles. Ver [Verificación en dos pasos](#verificación-en-dos-pasos).
 - Token de acceso de 10 minutos que vive solo en la memoria del navegador. La sesión se renueva con una cookie `HttpOnly`, `Secure` y `SameSite=Strict` que JavaScript no puede leer.
 - Cierre de sesión a los 30 minutos de inactividad y tope de 8 horas por sesión. Desactivar un usuario o restablecer su contraseña cierra sus sesiones.
 - **Un token no sobrevive a su sesión:** al cerrar sesión, desactivar a un usuario, cambiarle el rol o restablecer su contraseña o su verificación en dos pasos, el token que tenía deja de servir de inmediato en el ingreso y en máximo 10 segundos en los demás servicios (`SESSION_CHECK_SECONDS`), aunque le quedaran minutos de vigencia.

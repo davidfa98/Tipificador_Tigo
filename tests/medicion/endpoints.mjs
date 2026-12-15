@@ -62,6 +62,7 @@ const callTigo = await as('asesorCallTigo');
 const supCall = await as('supCallTigo');
 const supTienda = await as('supTiendaBogota');
 const lider = await as('lider');
+const back = await as('back');
 const admin = await as('admin');
 
 // ---- Ingreso ----------------------------------------------------------------
@@ -149,7 +150,7 @@ await measure('Informes', 'GET /api/gestion/agents-summary (Supervisor Call)', (
 // ---- Usuarios -----------------------------------------------------------------
 await measure('Usuarios', 'GET /api/users (primera página)', () => admin.get('/api/users'));
 await measure('Usuarios', 'GET /api/users?q= (por nombre)', () => admin.get('/api/users?q=carga%20call%2012'));
-await measure('Usuarios', 'GET /api/users (Supervisor Call, su entidad)', () => supCall.get('/api/users'));
+await measure('Usuarios', 'GET /api/users (Back de Accesos)', () => back.get('/api/users'));
 await measure('Usuarios', 'GET /api/permissions', () => admin.get('/api/permissions'));
 await measure('Usuarios', 'GET /api/permissions/audit', () => admin.get('/api/permissions/audit'));
 await measure('Usuarios', 'GET /api/mfa/settings', () => admin.get('/api/mfa/settings'));
