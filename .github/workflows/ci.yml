@@ -109,6 +109,8 @@ jobs:
   docker:
     name: Docker Compose (arranque completo)
     runs-on: ubuntu-latest
+    # Completo tarda unos 6 minutos: si algo se cuelga, falla en vez de esperar horas.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Construir y levantar toda la plataforma
@@ -146,11 +148,13 @@ jobs:
           cache-dependency-path: tests/package-lock.json
       - name: Pruebas de API (permisos por rol, alcance, seguridad y caché)
         working-directory: tests
+        timeout-minutes: 10
         env:
           E2E_URL: http://localhost:8080
         run: npm run api
       - name: Pruebas de navegador (ingreso, pantallas, refresco de la cola y celular)
         working-directory: tests
+        timeout-minutes: 12
         env:
           E2E_URL: http://localhost:8080
           # El límite de 300 ms se mide en un entorno dedicado; aquí solo se

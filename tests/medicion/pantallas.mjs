@@ -11,7 +11,7 @@
 import { writeFileSync } from 'node:fs';
 
 import { BASE, PASSWORD, USERS } from '../lib/api.mjs';
-import { chromium, contexto, mediana, menu, pagina, reposo, ultimoCambio } from '../lib/navegador.mjs';
+import { chromium, conTope, contexto, mediana, menu, pagina, reposo, ultimoCambio } from '../lib/navegador.mjs';
 
 const flag = (name) => process.argv.includes(`--${name}`);
 const arg = (name, def) => {
@@ -35,7 +35,7 @@ const PANTALLAS = [
 /** La respuesta que trae los datos de la pantalla, ya descargada completa. */
 const respuesta = async (page, api) => {
   const r = await page.waitForResponse((x) => new URL(x.url()).pathname.startsWith(api) && x.status() < 400, { timeout: 30000 });
-  await r.finished();
+  await conTope(r.finished(), 15000, `la respuesta de ${api}`);
 };
 
 /** Carga inicial sin nada en caché: tiempo hasta ver el ingreso y peso por tipo. */

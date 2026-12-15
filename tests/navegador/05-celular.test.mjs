@@ -10,7 +10,7 @@ import { chromium, contexto, pagina, reposo } from '../lib/navegador.mjs';
 let browser;
 before(async () => {
   browser = await chromium.launch();
-});
+}, { timeout: 60_000 });
 after(() => browser?.close());
 
 const CASOS = [

@@ -48,8 +48,12 @@ export async function pagina(context, { celular = false } = {}) {
     w.__cambio = 0;
     w.__pintado = 0;
     w.__pintando = false;
-    new MutationObserver(() => {
+    new MutationObserver((cambios) => {
       w.__cambio = performance.now();
+      // Qué fue lo último que cambió, para decirlo si la pantalla no se aquieta.
+      const c = cambios[cambios.length - 1];
+      const el = c.target.nodeType === 1 ? c.target : c.target.parentElement;
+      w.__ultimo = `${c.type}${c.attributeName ? ` ${c.attributeName}` : ''} en <${el?.tagName?.toLowerCase() ?? '?'} class="${el?.className ?? ''}">`;
       if (w.__pintando) return;
       w.__pintando = true;
       requestAnimationFrame(() =>
@@ -74,19 +78,36 @@ export async function pagina(context, { celular = false } = {}) {
  * Espera a que la pantalla deje de cambiar (`quieto` ms sin tocar el DOM) y
  * devuelve el instante, en el reloj de la página, en que quedó pintado el
  * último cambio. Sirve para medir "hasta que la pantalla está completa" sin
- * depender de qué muestra cada una.
+ * depender de qué muestra cada una. Si en `max` ms no se aquieta, falla
+ * diciendo por qué.
  */
-export function ultimoCambio(page, quieto = 150) {
-  return page.evaluate(
-    (q) =>
+export async function ultimoCambio(page, quieto = 150, max = 15000) {
+  const estado = page.evaluate(
+    ({ q, tope }) =>
       new Promise((resolve) => {
         const w = window;
-        const revisar = () =>
-          !w.__pintando && performance.now() - w.__cambio >= q ? resolve(w.__pintado) : setTimeout(revisar, 16);
+        const t0 = performance.now();
+        const revisar = () => {
+          const ahora = performance.now();
+          if (!w.__pintando && ahora - w.__cambio >= q) return resolve({ pintado: w.__pintado });
+          // Nunca se espera para siempre: se dice qué la mantiene cambiando.
+          if (ahora - t0 >= tope) {
+            return resolve({
+              motivo: w.__pintando
+                ? `el navegador no pinta cuadros (pestaña ${document.visibilityState})`
+                : `lo último que cambió, hace ${Math.round(ahora - w.__cambio)} ms: ${w.__ultimo}`,
+            });
+          }
+          setTimeout(revisar, 16);
+        };
         revisar();
       }),
-    quieto,
+    { q: quieto, tope: max },
   );
+  // Si la página dejó de responder, la consulta de arriba tampoco vuelve.
+  const r = await conTope(estado, max + 5000, `la pantalla ${new URL(page.url()).pathname} dejó de responder: consultar su estado`);
+  if (r.motivo) throw new Error(`la pantalla ${new URL(page.url()).pathname} no se aquietó en ${max} ms: ${r.motivo}`);
+  return r.pintado;
 }
 
 /**
@@ -118,6 +139,15 @@ export function reposo(page, ms = 400, max = 15000) {
     page.on('requestfailed', alResponder);
     armar();
   });
+}
+
+/** Espera lo que tarde la promesa, pero nunca más de `ms`: pasado ese tiempo falla diciendo qué no terminó. */
+export function conTope(promesa, ms, que) {
+  let timer;
+  const tope = new Promise((_, rechazar) => {
+    timer = setTimeout(() => rechazar(new Error(`${que} no terminó en ${ms} ms`)), ms);
+  });
+  return Promise.race([promesa, tope]).finally(() => clearTimeout(timer));
 }
 
 /** Enlace del menú visible (arriba en escritorio, abajo en celular). */

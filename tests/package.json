@@ -7,8 +7,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "api": "node --test --test-concurrency=1 \"api/*.test.mjs\"",
-    "navegador": "node --test --test-concurrency=1 \"navegador/*.test.mjs\"",
+    "api": "node --test --test-concurrency=1 --test-timeout=120000 \"api/*.test.mjs\"",
+    "navegador": "node --test --test-concurrency=1 --test-timeout=180000 \"navegador/*.test.mjs\"",
     "medir:endpoints": "node medicion/endpoints.mjs",
     "medir:pantallas": "node medicion/pantallas.mjs",
     "medir:memoria": "node medicion/memoria.mjs"

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
 import { BASE } from '../lib/api.mjs';
-import { chromium, contexto, mediana, menu, pagina, reposo, ultimoCambio } from '../lib/navegador.mjs';
+import { chromium, conTope, contexto, mediana, menu, pagina, reposo, ultimoCambio } from '../lib/navegador.mjs';
 
 /** Tiempo máximo de una pantalla, del clic en el menú a quedar completa. */
 const LIMITE_MS = Number(process.env.E2E_LIMITE_MS || 300);
@@ -22,12 +22,12 @@ const PANTALLAS = [
 let browser;
 before(async () => {
   browser = await chromium.launch();
-});
+}, { timeout: 60_000 });
 after(() => browser?.close());
 
 const datos = async (page, api) => {
   const r = await page.waitForResponse((x) => new URL(x.url()).pathname.startsWith(api) && x.status() < 400);
-  await r.finished();
+  await conTope(r.finished(), 15000, `la respuesta de ${api}`);
 };
 
 for (const p of PANTALLAS) {
@@ -54,7 +54,7 @@ for (const p of PANTALLAS) {
     const tiempos = [];
     for (let i = 0; i < 3; i++) {
       const llegaron = datos(page, p.api);
-      const t0 = await page.evaluate(() => performance.now());
+      const t0 = await conTope(page.evaluate(() => performance.now()), 15000, `${p.nombre}: leer el reloj de la página`);
       await menu(page, p.path).click();
       await abrir();
       await llegaron;
