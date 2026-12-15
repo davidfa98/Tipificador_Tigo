@@ -10,6 +10,7 @@ No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herr
 - [Arquitectura](#arquitectura)
 - [Roles y permisos](#roles-y-permisos)
 - [Verificación en dos pasos](#verificación-en-dos-pasos)
+- [Mesa de ayuda](#mesa-de-ayuda)
 - [Reglas de negocio](#reglas-de-negocio)
 - [Ejecutar en local](#ejecutar-en-local)
 - [Pruebas](#pruebas)
@@ -173,6 +174,48 @@ Además de la cédula y la contraseña, la plataforma puede pedir un código de 
 - **Reiniciar verificación** (celular perdido o cambiado). Borra el secreto y los códigos de respaldo del usuario, le quita el bloqueo por intentos y cierra sus sesiones. En su siguiente ingreso enrola el celular de nuevo. Un Líder no puede reiniciar la de un Administrador.
 - **Historial.** Al final de la misma pantalla queda quién, cuándo y qué: cambios de los interruptores, altas y bajas en la lista de exclusión, reinicios, enrolamientos y uso de códigos de respaldo (tabla `mfa_audit`).
 
+## Mesa de ayuda
+
+En la pantalla de ingreso, debajo del botón **Ingresar**, está el botón **Mesa de ayuda**. Abre un formulario corto para quien no puede entrar: motivo, cédula, nombre, celular de contacto y una descripción. También aparece en el paso del código de la verificación en dos pasos. No necesita sesión.
+
+| Motivo | Descripción |
+| --- | --- |
+| Olvidé mi contraseña | Opcional |
+| Mi usuario está bloqueado | Opcional. El formulario recuerda que el bloqueo se quita solo a los 15 minutos |
+| Problema con el código de dos pasos | Opcional. El formulario recuerda revisar la hora del celular y los códigos de respaldo |
+| La aplicación muestra un error | Obligatoria |
+| Otro motivo | Obligatoria |
+
+Para agregar o cambiar un motivo se edita la lista `helpDeskReasons` de `services/gateway-auth-service/mesa_ayuda.go`; la interfaz y la base no cambian.
+
+**Dónde quedan los casos.** Cada envío es una fila de la tabla `mesa_ayuda_casos`, en estado `ABIERTO`. Los estados `EN_PROCESO`, `RESUELTO` y `DESCARTADO` y las columnas de quién lo atendió, cuándo y con qué nota quedan listos para el flujo interno de gestión, que todavía no tiene pantalla. Mientras tanto se consultan por SQL:
+
+```sql
+-- Casos abiertos, del más antiguo al más reciente, con el usuario de esa cédula si existe
+SELECT c.id, c.created_at, c.motivo, c.cedula, c.nombre, c.telefono_contacto, c.detalle, c.reintentos,
+       u.full_name AS usuario, u.role, u.is_active
+  FROM mesa_ayuda_casos c
+  LEFT JOIN users u ON u.username = c.cedula
+ WHERE c.estado = 'ABIERTO'
+ ORDER BY c.created_at, c.id;
+
+-- Cerrar un caso
+UPDATE mesa_ayuda_casos
+   SET estado = 'RESUELTO', atendido_at = now(), nota_atencion = 'Contraseña restablecida'
+ WHERE id = 123;
+```
+
+**Lo que el formulario no hace, a propósito.** No restablece contraseñas, no desbloquea cuentas y no reinicia la verificación en dos pasos: solo guarda el caso. Sus datos los escribe cualquiera que abra la pantalla de ingreso, sin verificar. **Quien atienda un caso debe confirmar la identidad de la persona** (por ejemplo, con su supervisor) antes de cambiarle algo, y no entregar una contraseña temporal al celular del formulario sin esa confirmación.
+
+**Protecciones.**
+
+- **No revela si una cédula tiene cuenta.** No consulta la tabla de usuarios, responde siempre lo mismo y no entrega número de caso ni avisa si ya había uno.
+- **Límite por dirección IP:** `HELPDESK_RATE_PER_HOUR` (20) envíos por hora, por copia del servicio. Una sede completa sale a internet por una sola dirección: súbelo si su gente llega al tope.
+- **Tope diario:** `HELPDESK_MAX_PER_DAY` (1000) casos nuevos en 24 horas entre todas las direcciones.
+- **Un caso abierto por cédula y motivo.** Insistir no crea otro ni cambia el celular del primero (así nadie desvía un caso ajeno a su número); suma un reintento en `reintentos` y `ultimo_intento_at`.
+- La misma verificación anti-bot del ingreso (Turnstile), si está activa.
+- Solo acepta el envío desde la propia interfaz, valida y limpia cada campo, y no escribe la cédula ni el celular en los registros del servicio.
+
 ## Reglas de negocio
 
 - **Cola FIFO:** las solicitudes pendientes se atienden de la más antigua a la más reciente (`created_at`, luego `id`).
@@ -279,7 +322,7 @@ Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprue
 
 En producción los servicios llegan a la base por un pool de conexiones en modo transacción (PgBouncer), que no admite funciones de sesión. Por eso GitHub Actions repite las pruebas de integración de los cuatro servicios a través de un PgBouncer real.
 
-**Pruebas por fuera.** `tests/api` (51 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que cada supervisor solo crea su rol dentro de su alcance, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (23 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
+**Pruebas por fuera.** `tests/api` (56 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que cada supervisor solo crea su rol dentro de su alcance, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (24 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
 
 **Prueba de carga.** `services/loadtest` simula asesores de tienda, asesores de call y supervisores conectados a la vez, y mide tiempos y fallos. Se corre desde un computador o, sin instalar nada, desde la pestaña Actions de GitHub. Nunca con la plataforma en operación. Ver [services/loadtest/README.md](services/loadtest/README.md).
 
@@ -412,6 +455,7 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Cabeceras de seguridad** en toda respuesta de la API (`nosniff`, `X-Frame-Options: DENY`, política de contenido que no permite cargar nada ni mostrarse en un marco, `Cross-Origin-Resource-Policy`). La interfaz no pide nada a terceros y se niega a mostrarse dentro de un marco de otra página.
 - **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de intentos por minuto por dirección IP (20 por defecto, 120 por copia en producción); bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
 - **Límite de envíos:** cada usuario puede registrar hasta 10 solicitudes por minuto en el formulario y hacer hasta 30 búsquedas por minuto. Al pasarse recibe `429` y un aviso para esperar.
+- **Mesa de ayuda sin abrir huecos en el ingreso:** el formulario público solo guarda un caso. No dice si una cédula tiene cuenta, no cambia ninguna cuenta y tiene límite de envíos por dirección IP, tope diario y un solo caso abierto por persona y motivo. Ver [Mesa de ayuda](#mesa-de-ayuda).
 - **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
 - **Datos ocultos según el caso:** la cédula y los teléfonos salen del servidor ya ocultos (solo los últimos 3 dígitos) en Búsqueda, en la cola y en los listados, para todos los roles. Solo el asesor que tiene tomada una solicitud recibe sus datos completos.
 - **Cifrado en la base de datos:** la cédula y los teléfonos (contacto 1, contacto 2 y número del QR) se guardan cifrados con AES-256-GCM. Para buscar y evitar duplicados se guarda aparte una huella HMAC que no permite reconstruir el dato. Quien obtenga una copia de la base sin la llave `DATA_ENCRYPTION_KEY` no puede leerlos. El nombre del cliente no se cifra, para poder buscar por nombre.
@@ -433,3 +477,4 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Límites en memoria:** los límites de intentos y el turno de ingreso se cuentan en cada copia. Con dos copias, el tope efectivo por dirección IP es el doble.
 - **Retención de datos:** no hay archivado automático de solicitudes antiguas. Conviene definir una política antes de que la base crezca.
 - **Informes:** no hay exportación a Excel, por decisión del proyecto, para no cargar la base de datos.
+- **Mesa de ayuda:** los casos se guardan, pero todavía no hay pantalla interna para gestionarlos ni aviso cuando llega uno: se consultan por SQL. El celular de contacto del caso se guarda sin cifrar, para poder leerlo así; conviene cifrarlo cuando exista la pantalla. No hay borrado automático de casos antiguos.
