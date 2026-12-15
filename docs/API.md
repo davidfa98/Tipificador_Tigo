@@ -37,7 +37,7 @@ El rol que antes se llamaba `COORDINADOR` ahora es `LIDER`. Un token emitido con
 
 | HTTP | `code` habitual | Significado |
 | --- | --- | --- |
-| 400 | `invalid_json`, `invalid_query` | Solicitud mal formada |
+| 400 | `invalid_json`, `invalid_query`, `invalid_request` | Solicitud mal formada |
 | 401 | `unauthorized`, `invalid_credentials`, `session_expired`, `invalid_mfa_code`, `mfa_code_used`, `mfa_challenge_expired` | Sin sesión válida, código de verificación errado o ya usado, o el reto del segundo paso venció (hay que volver a poner la contraseña) |
 | 403 | `forbidden`, `forbidden_role`, `forbidden_scope`, `scope_unassigned`, `bot_check_failed`, `password_change_required`, `user_inactive` | El rol no tiene permiso, el usuario o el informe pedido está fuera del alcance, al usuario le falta su entidad o falló la verificación anti-bot |
 | 404 | `not_found`, `queue_empty` | No existe, está fuera del alcance de quien consulta o la cola está vacía |
@@ -45,7 +45,7 @@ El rol que antes se llamaba `COORDINADOR` ahora es `LIDER`. Un token emitido con
 | 422 | `validation_error`, `invalid_matrix`, `locked_permission`, `locked_mfa`, `mfa_admin_not_excludable` | Errores por campo en `fields`, una matriz de permisos inválida o con una casilla fija, o un intento de apagar o excluir la verificación del Administrador |
 | 423 | `account_locked` | Cuenta bloqueada por intentos fallidos de contraseña o de código de verificación |
 | 429 | `too_many_requests`, `too_many_failures` | Demasiados intentos de ingreso, o demasiados envíos o búsquedas por minuto. Trae la cabecera `Retry-After` |
-| 503 | `bot_check_unavailable`, `login_busy` | No se pudo consultar la verificación anti-bot, o hay demasiadas personas ingresando en ese instante. `login_busy` trae `Retry-After: 5`, no cuenta como intento fallido y basta con reintentar |
+| 503 | `bot_check_unavailable`, `login_busy`, `helpdesk_unavailable` | No se pudo consultar la verificación anti-bot, o hay demasiadas personas ingresando en ese instante. `login_busy` trae `Retry-After: 5`, no cuenta como intento fallido y basta con reintentar. `helpdesk_unavailable`: la mesa de ayuda llegó a su tope de casos nuevos en 24 horas |
 
 ## gateway-auth-service
 
@@ -100,6 +100,22 @@ TOTP estándar (RFC 6238): código de 6 dígitos cada 30 segundos, compatible co
 | `DELETE /api/mfa/exclusions/{id}` | Quita al usuario de la lista. Devuelve `{user}`. |
 | `POST /api/mfa/users/{id}/reset` | Reinicia la verificación (celular perdido): borra el secreto y los códigos de respaldo, quita el bloqueo y cierra las sesiones del usuario. Un Líder que intenta reiniciar a un Administrador recibe `403 forbidden`. Devuelve `{user}`. |
 | `GET /api/mfa/audit?page=&page_size=` | Historial, del más reciente al más antiguo: `{items: [{id, accion, role, detalle, ip, created_at, actor_id, actor, actor_username, target_id, target, target_username}], total, page, page_size}`. `accion`: `ROL_ACTIVADO`, `ROL_DESACTIVADO`, `EXCLUSION_AGREGADA`, `EXCLUSION_QUITADA`, `REINICIO`, `ENROLAMIENTO` o `CODIGO_RESPALDO`. |
+
+### Mesa de ayuda
+
+Formulario de la pantalla de ingreso para quien no puede entrar. Las dos rutas son públicas: no piden token. Solo guardan un caso en `mesa_ayuda_casos`; no consultan ni cambian ninguna cuenta. Los casos no se pueden leer, cambiar ni borrar por la API.
+
+| Método y ruta | Módulo | Descripción |
+| --- | --- | --- |
+| `GET /api/mesa-ayuda/motivos` | Público | `{motivos: [{code, label, ayuda?, detalle_obligatorio}], detalle_min, detalle_max}`. Los motivos que ofrece el formulario, en orden. `ayuda` es un consejo que puede resolver el problema sin enviar el caso. |
+| `POST /api/mesa-ayuda/casos` | Público | `{motivo, cedula, nombre, telefono, detalle?, turnstile_token?}`. `motivo` es un `code` de la lista; `cedula`, 5 a 12 dígitos (se aceptan puntos y espacios, que se quitan); `nombre`, 3 a 80 letras; `telefono`, 10 dígitos; `detalle`, hasta 500 caracteres, obligatorio (mínimo 10) si el motivo trae `detalle_obligatorio`. Responde `201 {recibido: true}`. |
+
+- **No revela si la cédula tiene cuenta.** La respuesta es la misma con una cédula registrada, bloqueada o inexistente. Tampoco trae número de caso ni dice si ya había uno.
+- **Un caso abierto por cédula y motivo.** Si ya hay uno `ABIERTO` o `EN_PROCESO`, el envío responde igual (`201`), no crea otro ni cambia sus datos de contacto, y le suma un reintento.
+- **Solo desde la interfaz.** Exige la cabecera `X-TT-Client`; sin ella responde `400 invalid_request`. Otro sitio no puede hacer que el navegador de un visitante envíe casos.
+- **Límites.** Más de `HELPDESK_RATE_PER_HOUR` (20) envíos por hora desde una dirección IP, contando los inválidos: `429 too_many_requests` con `Retry-After`. Más de `HELPDESK_MAX_PER_DAY` (1000) casos nuevos en 24 horas entre todas las direcciones: `503 helpdesk_unavailable`.
+- **Verificación anti-bot.** Si está activa, `turnstile_token` es obligatorio, igual que en el login: `403 bot_check_failed` o `503 bot_check_unavailable`.
+- Los campos inválidos responden `422 validation_error` con `fields` (`motivo`, `cedula`, `nombre`, `telefono`, `detalle`).
 
 ## catalog-form-service
 
