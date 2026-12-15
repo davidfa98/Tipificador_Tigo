@@ -151,7 +151,8 @@ export default function RolesPermisos() {
             <p className="tt-hint tt-perms-note">
               <Icon name="lock" />
               Las casillas con candado son fijas: el Administrador siempre conserva acceso total, los roles de tienda
-              nunca gestionan solicitudes y los asesores no administran usuarios.
+              nunca gestionan solicitudes y el control de accesos está centralizado: solo el Administrador, el Líder y
+              el Back de Accesos administran usuarios.
             </p>
 
             <div className="tt-form-actions tt-perms-actions">

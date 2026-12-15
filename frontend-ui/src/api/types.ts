@@ -1,6 +1,7 @@
 export type Role =
   | 'ADMINISTRADOR'
   | 'LIDER'
+  | 'BACK'
   | 'SUPERVISOR_CALL'
   | 'SUPERVISOR_TIENDA'
   | 'ASESOR_CALL'
@@ -30,6 +31,11 @@ export interface Profile {
   /** true: la entidad Mixto está activada en la configuración del servidor. */
   mixto_enabled: boolean;
   must_change_password: boolean;
+  /**
+   * Roles que puede crear y administrar en Usuarios. Solo traen alguno el
+   * Administrador, el Líder y el Back de Accesos: el control de accesos está
+   * centralizado.
+   */
   creatable_roles: Role[];
   /** Módulos que la matriz de permisos vigente le da a su rol. */
   modules: Module[];
@@ -275,8 +281,6 @@ export interface UsersPage {
   total: number;
   page: number;
   page_size: number;
-  /** Por qué la lista sale vacía: al supervisor le falta su entidad o su tienda. */
-  aviso?: string;
 }
 
 export interface Dashboard {

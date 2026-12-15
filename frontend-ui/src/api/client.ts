@@ -37,7 +37,7 @@ export function setSessionLostHandler(handler: (() => void) | null) {
 /**
  * Se llama cada vez que la sesión se renueva. La sesión renovada trae el perfil
  * al día: los módulos que la matriz de permisos le da al rol y la entidad del
- * usuario, que un administrador o un supervisor pueden haber cambiado.
+ * usuario, que quien administra los accesos puede haber cambiado.
  */
 export function setSessionRefreshedHandler(handler: ((session: Session) => void) | null) {
   onSessionRefreshed = handler;

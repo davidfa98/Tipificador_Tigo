@@ -182,8 +182,9 @@ export default function Gestion() {
   const myRow = useMemo(() => agents.find((a) => a.agent_id === user.id), [agents, user.id]);
   const filasAgentes = useRowLimit(agents);
   const hasActive = actual != null;
-  // La entidad del asesor llega con la cola: si un supervisor la cambia, la
-  // pantalla lo refleja en la siguiente actualización, sin volver a ingresar.
+  // La entidad del asesor llega con la cola: si quien administra los accesos
+  // la cambia, la pantalla lo refleja en la siguiente actualización, sin volver
+  // a ingresar.
   const entidad = queue?.entidad ?? mine?.entidad ?? null;
   // Sin entidad asignada (y con Mixto desactivado) no le llega ninguna solicitud.
   const sinEntidad = queue?.aviso ?? mine?.aviso ?? null;
@@ -198,7 +199,7 @@ export default function Gestion() {
         subtitle="La cola se atiende de la solicitud más antigua a la más reciente."
       >
         {entidad && (
-          <span className="tt-entidad-chip" title="Las solicitudes que te llegan dependen de tu entidad. La asigna tu supervisor.">
+          <span className="tt-entidad-chip" title="Las solicitudes que te llegan dependen de tu entidad. La asigna el equipo de accesos.">
             <Icon name="building outline" />
             {sinEntidad
               ? 'Sin entidad asignada'
