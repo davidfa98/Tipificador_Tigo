@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { errorMessage, get } from '../api/client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorMessage, getRevalidated } from '../api/client';
 import type { Catalogs } from '../api/types';
 
 /** Carga los catálogos activos desde la base de datos. */
@@ -9,7 +9,7 @@ export function useCatalogs() {
 
   const reload = useCallback(async () => {
     try {
-      const res = await get<{ catalogs: Catalogs }>('/api/catalogs');
+      const res = await getRevalidated<{ catalogs: Catalogs }>('/api/catalogs');
       setCatalogs(res.catalogs);
       setError(null);
     } catch (e) {
@@ -38,4 +38,41 @@ export function usePolling(fn: () => void, intervalMs: number, enabled = true) {
       document.removeEventListener('visibilitychange', tick);
     };
   }, [fn, intervalMs, enabled]);
+}
+
+/**
+ * Carga una lectura que se refresca sola. Devuelve la función que la pide:
+ *
+ *  - Solo se aplica la respuesta de la última petición: una que llega tarde
+ *    no pisa datos más nuevos (por ejemplo, la cola después de tomar una
+ *    solicitud).
+ *  - Con { poll: true } no lanza otra petición si la anterior no ha vuelto:
+ *    con la red lenta, el refresco automático no acumula peticiones.
+ *  - Lo que no cambió no se descarga ni se vuelve a pintar (getRevalidated).
+ */
+export function useLatest<T>(path: string, apply: (data: T) => void, onError?: (e: unknown) => void) {
+  const seq = useRef(0);
+  const pending = useRef(0);
+  const handlers = useRef({ apply, onError });
+  handlers.current = { apply, onError };
+  // Al cambiar de consulta (otro rango, otro filtro) lo anterior ya no cuenta.
+  useEffect(() => () => { seq.current += 1; }, [path]);
+  return useCallback(
+    (opts?: { poll?: boolean }) => {
+      if (opts?.poll && pending.current > 0) return Promise.resolve();
+      const mine = ++seq.current;
+      pending.current += 1;
+      return getRevalidated<T>(path)
+        .then((data) => {
+          if (mine === seq.current) handlers.current.apply(data);
+        })
+        .catch((e) => {
+          if (mine === seq.current) handlers.current.onError?.(e);
+        })
+        .finally(() => {
+          pending.current -= 1;
+        });
+    },
+    [path],
+  );
 }

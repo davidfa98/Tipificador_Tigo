@@ -15,7 +15,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -146,6 +145,27 @@ func (s *statusWriter) Flush() {
 // cuanto la base vuelve.
 const LivenessPath = "/livez"
 
+// SecurityHeaders son las cabeceras de seguridad que lleva toda respuesta.
+var SecurityHeaders = []string{
+	"X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy",
+	"Content-Security-Policy", "Cross-Origin-Resource-Policy",
+}
+
+// setSecurityHeaders pone las cabeceras de seguridad de una API que solo
+// entrega JSON: nada de lo que responde se puede interpretar como una página,
+// incrustar en otra, ni leer desde otro sitio.
+func setSecurityHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+}
+
+// requestTimeout es el tiempo máximo de una petición (REQUEST_TIMEOUT_SECONDS).
+// Queda por debajo del tiempo de escritura del servidor (30 s).
+var requestTimeout = config.Seconds("REQUEST_TIMEOUT_SECONDS", 25)
+
 // Wrap aplica los middlewares comunes: comprobación de vida, recuperación de
 // pánicos, identificador de solicitud, cabeceras de seguridad y registro de
 // acceso.
@@ -164,9 +184,17 @@ func Wrap(next http.Handler) http.Handler {
 			r.Header.Set("X-Request-Id", reqID)
 		}
 		w.Header().Set("X-Request-Id", reqID)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		setSecurityHeaders(w.Header())
+
+		// Ninguna petición ocupa una conexión de la base más de este tiempo:
+		// al vencer se cancela su consulta. Evita que una consulta atascada
+		// (un bloqueo, una red lenta) retenga conexiones del pool, que es
+		// pequeño, y deje esperando a los demás.
+		if requestTimeout > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		defer func() {
@@ -234,53 +262,4 @@ func Run(service string, defaultPort int, handler http.Handler) error {
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	}
-}
-
-// TTLCache es una caché mínima en memoria para respuestas de lectura frecuente.
-type TTLCache[T any] struct {
-	ttl   time.Duration
-	mu    sync.Mutex
-	items map[string]cacheItem[T]
-}
-
-type cacheItem[T any] struct {
-	value   T
-	expires time.Time
-}
-
-// NewTTLCache crea una caché con el tiempo de vida indicado.
-func NewTTLCache[T any](ttl time.Duration) *TTLCache[T] {
-	return &TTLCache[T]{ttl: ttl, items: map[string]cacheItem[T]{}}
-}
-
-// Get devuelve el valor si existe y no ha vencido.
-func (c *TTLCache[T]) Get(key string) (T, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	it, ok := c.items[key]
-	if !ok || time.Now().After(it.expires) {
-		var zero T
-		return zero, false
-	}
-	return it.value, true
-}
-
-// Set guarda el valor y descarta las entradas vencidas.
-func (c *TTLCache[T]) Set(key string, v T) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now()
-	for k, it := range c.items {
-		if now.After(it.expires) {
-			delete(c.items, k)
-		}
-	}
-	c.items[key] = cacheItem[T]{value: v, expires: now.Add(c.ttl)}
-}
-
-// Clear vacía la caché.
-func (c *TTLCache[T]) Clear() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.items = map[string]cacheItem[T]{}
 }

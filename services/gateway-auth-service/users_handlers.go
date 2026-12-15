@@ -659,6 +659,9 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	if !isActive {
+		a.sessions.Forget()
+	}
 	v, err := scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", target.ID))
 	if err != nil {
 		httpx.Internal(w, r, err)
@@ -717,6 +720,7 @@ func (a *app) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	a.sessions.Forget()
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"username": target.Username, "temporary_password": password,
 	})

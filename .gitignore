@@ -15,3 +15,8 @@ dist/
 .idea/
 .vscode/
 *.log
+
+# Estado local de las pruebas (secretos de la verificación en dos pasos de los
+# usuarios de prueba) y resultados de las mediciones
+tests/.estado/
+tests/resultados/

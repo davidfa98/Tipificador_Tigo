@@ -42,11 +42,22 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{"agentes": []agentSummary{}, "aviso": sc.Unassigned()})
 		return
 	}
-	cacheKey := "hoy:" + f.Key()
-	if cached, ok := a.summaryCache.Get(cacheKey); ok {
-		httpx.JSON(w, http.StatusOK, map[string]any{"agentes": cached})
+	enc, err := a.summaryCache.Load(r.Context(), "hoy:"+f.Key(), func(ctx context.Context) (httpx.Encoded, error) {
+		out, err := a.agentsSummary(ctx, f)
+		if err != nil {
+			return httpx.Encoded{}, err
+		}
+		return httpx.Encode(map[string]any{"agentes": out})
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
 		return
 	}
+	httpx.WriteEncoded(w, r, enc, httpx.CacheNoStore)
+}
+
+// agentsSummary consulta el resumen de hoy dentro del alcance dado.
+func (a *app) agentsSummary(ctx context.Context, f scope.Filter) ([]agentSummary, error) {
 	// $1 inicio del día, $2 nombre para el asesor sin entidad; desde $3, el
 	// alcance. Sin límite se lee solo el historial; con límite se cruza con la
 	// solicitud para contar únicamente las del alcance.
@@ -68,7 +79,7 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 		}
 		args = append(args, *f.OperacionID)
 	}
-	rows, err := a.pool.Query(r.Context(), `
+	rows, err := a.pool.Query(ctx, `
 		SELECT u.id, u.full_name,
 		       CASE WHEN u.role = 'ASESOR_CALL' THEN u.entidad_id END,
 		       CASE WHEN u.role = 'ASESOR_CALL' THEN COALESCE(e.label, $2::text) ELSE '`+scope.AllEntitiesLabel+`' END,
@@ -97,8 +108,7 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 		 ORDER BY COALESCE(h.cierres, 0) DESC, u.full_name ASC
 		 LIMIT 500`, append([]any{a.startOfToday(), scope.NoEntityLabel(a.mixto)}, args...)...)
 	if err != nil {
-		httpx.Internal(w, r, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	out := []agentSummary{}
@@ -106,17 +116,11 @@ func (a *app) handleAgentsSummary(w http.ResponseWriter, r *http.Request) {
 		var s agentSummary
 		if err := rows.Scan(&s.AgentID, &s.FullName, &s.EntidadID, &s.Entidad, &s.Cerradas, &s.Seguimientos,
 			&s.EnGestion, &s.PorRetomar); err != nil {
-			httpx.Internal(w, r, err)
-			return
+			return nil, err
 		}
 		out = append(out, s)
 	}
-	if err := rows.Err(); err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	a.summaryCache.Set(cacheKey, out)
-	httpx.JSON(w, http.StatusOK, map[string]any{"agentes": out})
+	return out, rows.Err()
 }
 
 // releaseAbandoned libera las solicitudes EN_GESTION sin actividad. Una tomada

@@ -37,7 +37,7 @@ type app struct {
 	// mixto indica si la entidad Mixto está activada (ENTIDAD_MIXTO_ENABLED).
 	// Desactivada, un usuario de Call Center sin entidad no alcanza nada.
 	mixto bool
-	cache *httpx.TTLCache[*dashboard]
+	cache *httpx.SnapshotCache
 	// searchLimiter y detailLimiter limitan las búsquedas y las consultas de
 	// detalle por usuario y por minuto, para que la búsqueda no sirva para
 	// recorrer la base cliente por cliente.
@@ -82,6 +82,10 @@ func run() error {
 	defer pool.Close()
 	// Los permisos por rol se leen de la base en cada petición.
 	guard.WithPermissions(auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5)))
+	// Un token solo vale mientras su sesión siga viva: cerrar sesión,
+	// desactivar al usuario o restablecer su contraseña lo dejan sin efecto en
+	// segundos, sin esperar a que venza.
+	guard.WithSessions(auth.NewDBSessions(pool, config.Seconds("SESSION_CHECK_SECONDS", 10)))
 
 	// La búsqueda usa las huellas del documento y los teléfonos, y los
 	// informes la entidad de cada usuario: sin esas columnas no se arranca.
@@ -96,10 +100,13 @@ func run() error {
 		loc:                      loc,
 		supervisorTiendaOwnStore: strings.EqualFold(config.Get("REPORT_SCOPE_SUPERVISOR_TIENDA", "REGIONAL"), "TIENDA"),
 		mixto:                    scope.MixtoEnabled(),
-		cache:                    httpx.NewTTLCache[*dashboard](config.Seconds("REPORT_CACHE_SECONDS", 30)),
+		cache:                    httpx.NewSnapshotCache(config.Seconds("REPORT_CACHE_SECONDS", 30)),
 		searchLimiter:            ratelimit.New(config.Int("SEARCH_RATE_PER_MINUTE", 30), time.Minute),
 		detailLimiter:            ratelimit.New(config.Int("SEARCH_DETAIL_RATE_PER_MINUTE", 60), time.Minute),
 	}
+	// Los informes en uso se recalculan en segundo plano: nadie espera ese
+	// cálculo al abrir o refrescar el tablero.
+	go a.cache.Run(ctx)
 	return httpx.Run(serviceName, 8084, a.routes(guard))
 }
 

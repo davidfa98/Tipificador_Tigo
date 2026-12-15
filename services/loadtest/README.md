@@ -63,6 +63,36 @@ intentar, y lo cuenta aparte en la fila "Ingreso: espera y reintenta". Para que
 no pase, usa una rampa de al menos un minuto por cada 100 usuarios. La
 verificación anti-bot (Turnstile) debe estar desactivada durante la prueba.
 
+## Volumen simulado
+
+Para saber cómo responde la plataforma cuando los datos crezcan, `volumen`
+llena una base **local o de pruebas** con solicitudes ya gestionadas y su
+historial, repartidas entre las operaciones, regionales, tiendas y productos
+activos del catálogo y a lo largo de varios meses. Los datos son inventados y
+se guardan como los reales (documento y teléfonos cifrados, con su huella).
+
+```bash
+cd services
+# Conexión directa a la base (no por el pool) y la misma llave de cifrado de los servicios.
+export DATABASE_URL='postgres://tipificador:tipificador@localhost:5432/tipificador?sslmode=disable'
+export DATA_ENCRYPTION_KEY='la del .env'
+go run ./loadtest/volumen -sin-operacion
+```
+
+| Opción | Por defecto | Para qué |
+| --- | --- | --- |
+| `-solicitudes` | 200000 | Solicitudes que crea. |
+| `-historial` | 1000000 | Filas de historial, repartidas entre esas solicitudes. |
+| `-dias` | 180 | Días hacia atrás entre los que reparte las fechas. |
+| `-pendientes`, `-retomar` | 0.03, 0.015 | Parte de las solicitudes que deja en la cola y por retomar. |
+| `-lote` | 10000 | Filas por lote. |
+| `-sin-operacion` | | Obligatoria: confirma que la base no es la de la operación. |
+
+Necesita los usuarios de carga del paso 1. Todo lo que crea queda a nombre de
+ellos, así que `limpiar.sql` lo borra completo. Después se mide con
+`tests/medicion` (ver [tests/README.md](../../tests/README.md)) o con la prueba
+de carga de arriba.
+
 ## Cómo leer el resultado
 
 ```

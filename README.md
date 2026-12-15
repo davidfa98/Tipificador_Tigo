@@ -83,9 +83,11 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 ├── services/                 Microservicios en Go
 │   └── loadtest/             Herramienta de prueba de carga
 ├── frontend-ui/              React + Semantic UI
+├── tests/                    Pruebas por fuera (API y navegador) y mediciones
 └── docs/
     ├── API.md                Contratos REST
-    └── DIGITALOCEAN.md       Guía de despliegue paso a paso
+    ├── DIGITALOCEAN.md       Guía de despliegue paso a paso
+    └── AUDITORIA_RENDIMIENTO_SEGURIDAD.md   Mediciones antes y después, y hallazgos de seguridad
 ```
 
 ## Roles y permisos
@@ -266,11 +268,18 @@ TEST_DATABASE_URL="postgres://usuario:clave@localhost:5432/tipificador?sslmode=d
 
 # Interfaz: verificación de tipos y compilación
 cd frontend-ui && npm run build
+
+# Por fuera, contra la plataforma levantada (nunca contra la operación real):
+# la API como la llamaría un atacante y la interfaz en un navegador real
+cd tests && npm run api
+cd tests && npm ci && npx playwright install chromium && npm run navegador
 ```
 
 Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprueban que nadie recibe una solicitud repetida, que se respeta el orden FIFO y que una solicitud abandonada vuelve a su lugar. También hay pruebas por rol de la matriz de permisos (incluidas las casillas fijas y el historial), del alcance por entidad y por regional (que ningún rol puede ver, buscar, tomar, retomar ni crear fuera del suyo, y que la cola y los filtros usan sus índices), de los datos ocultos, del cifrado de lo que ya existía, del bloqueo de intentos de ingreso y de los límites de envío. GitHub Actions ejecuta todo en cada pull request y además levanta la plataforma completa con Docker Compose.
 
 En producción los servicios llegan a la base por un pool de conexiones en modo transacción (PgBouncer), que no admite funciones de sesión. Por eso GitHub Actions repite las pruebas de integración de los cuatro servicios a través de un PgBouncer real.
+
+**Pruebas por fuera.** `tests/api` (51 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que cada supervisor solo crea su rol dentro de su alcance, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (23 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
 
 **Prueba de carga.** `services/loadtest` simula asesores de tienda, asesores de call y supervisores conectados a la vez, y mide tiempos y fallos. Se corre desde un computador o, sin instalar nada, desde la pestaña Actions de GitHub. Nunca con la plataforma en operación. Ver [services/loadtest/README.md](services/loadtest/README.md).
 
@@ -380,11 +389,15 @@ Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cl
 La meta es atender 200 usuarios conectados y 10 solicitudes por segundo, con cerca de 8000 solicitudes al día, sin que la plataforma se caiga.
 
 - **Backend.** Cada servicio en Go usa pocos megabytes de memoria y no guarda estado, así que escala agregando copias. En producción hay dos de cada uno: si una falla o se reinicia en un despliegue, la otra sigue atendiendo.
-- **Base de datos.** Las consultas frecuentes usan índices y las lecturas repetidas se sirven desde cachés cortas (cola 3 s, resumen por agente 15 s, catálogos 30 s e informes 60 s en producción, con `REPORT_CACHE_SECONDS`). Los informes no recorren el histórico completo: cuentan estados abiertos y rangos de fechas.
+- **Base de datos.** Las consultas frecuentes usan índices y las lecturas repetidas se sirven desde cachés cortas (cola 3 s, resumen por agente 15 s y catálogos 30 s). Cuando varias personas piden lo mismo a la vez, la consulta corre una sola vez y todas reciben esa respuesta. Los informes no recorren el histórico completo ni se calculan en cada clic: cada alcance y rango se sirve de una copia en memoria que el servicio recalcula solo, en segundo plano, cada `REPORT_CACHE_SECONDS` (60 en producción) mientras alguien la consulte.
+- **Lo que no cambió no viaja.** La cola, "mis gestiones", el resumen por agente, los informes y los catálogos responden `304` sin cuerpo cuando no hay nada nuevo, y la interfaz no vuelve a pintar. En un turno de 8 horas un asesor descarga cerca de 2,8 MB en refrescos, en vez de 13 MB.
+- **Interfaz.** Se sirve completa desde la plataforma, sin pedir nada a terceros: solo los componentes de Semantic UI que se usan y la fuente empaquetada. Las pantallas de supervisión (Informes, Usuarios y Catálogos) se descargan aparte, así que el ingreso y los asesores no las bajan. Las tablas largas pintan 100 filas y el resto bajo pedido.
 - **Conexiones.** Cada copia abre como máximo `DB_MAX_CONNS` conexiones contra el pool en modo transacción (5 en ingreso, 4 en catálogos, 10 en cola y 6 en búsqueda). El pool reparte 50 de las 97 conexiones que da la base de 4 GB.
 - **Disco.** Medido con 400 000 solicitudes de prueba: cada solicitud ocupa cerca de 2 KB con su historial y sus índices. Con 8000 diarias son unos 17 MB por día, cerca de 6 GB al año.
 
 **Medición.** En una réplica local de esta arquitectura, 200 usuarios y 10 registros por segundo durante 3 minutos dieron 0 fallos y respuestas por debajo de 25 ms en el 99 % de las peticiones; con el cuádruple de carga (800 usuarios y 40 registros por segundo) tampoco hubo fallos. La base reiniciada en plena prueba causó unos 15 segundos de errores y la plataforma se recuperó sola. Los detalles y la forma de repetir la prueba contra el despliegue real están en [services/loadtest/README.md](services/loadtest/README.md).
+
+**Con 100 veces el volumen.** En diciembre de 2026 se midió con 200 000 solicitudes y un millón de registros de historial: ningún endpoint ni pantalla pasó de 300 ms, la prueba de 200 usuarios terminó sin fallos, hubo 7 951 tomas sin una sola colisión y la memoria de los servicios y de la pestaña se mantuvo estable. Las tablas de antes y después están en [docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md](docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md).
 
 Para crecer: más copias del servicio que lo necesite (`instance_count` en el App Spec, 12 USD por copia), empezando por `leads-queue-service` y `gateway-auth-service`, por el que pasan todas las peticiones. El escalado automático queda preparado y comentado en `.do/app.yaml`; exige copias de procesador dedicado. La base Standard llega hasta 4 GB; el paso siguiente, igual que el nodo en espera, exige la edición Advanced. Ver [docs/DIGITALOCEAN.md](docs/DIGITALOCEAN.md#cómo-crecer-cuando-haga-falta).
 
@@ -394,6 +407,9 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Verificación en dos pasos** con app autenticadora (TOTP), obligatoria para Administrador y Líder y configurable para los demás roles. Ver [Verificación en dos pasos](#verificación-en-dos-pasos).
 - Token de acceso de 10 minutos que vive solo en la memoria del navegador. La sesión se renueva con una cookie `HttpOnly`, `Secure` y `SameSite=Strict` que JavaScript no puede leer.
 - Cierre de sesión a los 30 minutos de inactividad y tope de 8 horas por sesión. Desactivar un usuario o restablecer su contraseña cierra sus sesiones.
+- **Un token no sobrevive a su sesión:** al cerrar sesión, desactivar a un usuario, cambiarle el rol o restablecer su contraseña o su verificación en dos pasos, el token que tenía deja de servir de inmediato en el ingreso y en máximo 10 segundos en los demás servicios (`SESSION_CHECK_SECONDS`), aunque le quedaran minutos de vigencia.
+- **El ingreso no revela quién tiene cuenta:** una cédula que no existe responde igual que una que sí, incluido el bloqueo tras los intentos fallidos. Los registros de los servicios identifican a las personas por su id interno, no por la cédula.
+- **Cabeceras de seguridad** en toda respuesta de la API (`nosniff`, `X-Frame-Options: DENY`, política de contenido que no permite cargar nada ni mostrarse en un marco, `Cross-Origin-Resource-Policy`). La interfaz no pide nada a terceros y se niega a mostrarse dentro de un marco de otra página.
 - **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de intentos por minuto por dirección IP (20 por defecto, 120 por copia en producción); bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
 - **Límite de envíos:** cada usuario puede registrar hasta 10 solicitudes por minuto en el formulario y hacer hasta 30 búsquedas por minuto. Al pasarse recibe `429` y un aviso para esperar.
 - **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
@@ -401,7 +417,7 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Cifrado en la base de datos:** la cédula y los teléfonos (contacto 1, contacto 2 y número del QR) se guardan cifrados con AES-256-GCM. Para buscar y evitar duplicados se guarda aparte una huella HMAC que no permite reconstruir el dato. Quien obtenga una copia de la base sin la llave `DATA_ENCRYPTION_KEY` no puede leerlos. El nombre del cliente no se cifra, para poder buscar por nombre.
 - **Todo el tráfico por HTTPS:** certificado y redirección en el borde de App Platform, cabecera HSTS, cookie `Secure` y conexión cifrada con la base de datos (forzada con `DB_REQUIRE_TLS=true`). La base solo acepta conexiones de la app y de las direcciones autorizadas (fuentes de confianza).
 - Cambio de contraseña obligatorio en el primer ingreso; hasta hacerlo, el backend no permite usar ningún módulo.
-- Todas las consultas SQL usan parámetros. El cuerpo de las solicitudes se limita a 1 MB y se rechazan campos desconocidos.
+- Todas las consultas SQL usan parámetros. El cuerpo de las solicitudes se limita a 1 MB y se rechazan campos desconocidos. Los textos se limpian de caracteres de control antes de guardarse, y la interfaz los muestra siempre como texto. Cada petición tiene un tiempo máximo de 25 segundos.
 - Ningún secreto está en el repositorio. `.env` está excluido por `.gitignore`.
 
 ## Pendientes y límites conocidos

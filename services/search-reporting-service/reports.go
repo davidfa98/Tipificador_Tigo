@@ -173,16 +173,16 @@ func (l limits) key() string {
 //   - Líder y Administrador: todo, con el filtro opcional ?entidad=<id>.
 //
 // Todas las consultas están acotadas por rango de fechas o por estados
-// abiertos (conjuntos pequeños) y el resultado se guarda en caché, una copia
-// por alcance, para no cargar la base de datos.
+// abiertos (conjuntos pequeños). El resultado no se calcula en cada clic: se
+// guarda en memoria, una copia por rango y alcance, y se refresca en segundo
+// plano cada REPORT_CACHE_SECONDS.
 func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	c := auth.From(r.Context())
 	rng := r.URL.Query().Get("range")
 	if rng == "" {
 		rng = "today"
 	}
-	since, ok := a.rangeStart(rng)
-	if !ok {
+	if _, ok := a.rangeStart(rng); !ok {
 		httpx.Error(w, http.StatusBadRequest, "invalid_range", "Rango inválido. Usa today, 7d o 30d.")
 		return
 	}
@@ -216,19 +216,24 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		lim.entidad, lim.entidadFija, entidad = f.OperacionID, true, sc.Entidad
 	}
-	key := rng + "|" + lim.key()
-	if cached, ok := a.cache.Get(key); ok {
-		httpx.JSON(w, http.StatusOK, cached)
-		return
-	}
-	d, err := a.buildDashboard(r.Context(), rng, since, lim)
+	// El informe sale de memoria: una copia por rango y alcance, que se
+	// recalcula en segundo plano mientras alguien la consulte. El cálculo no
+	// usa nada de esta petición (el inicio del rango se vuelve a leer en cada
+	// refresco, porque cambia a medianoche).
+	enc, err := a.cache.Get(r.Context(), rng+"|"+lim.key(), func(ctx context.Context) (httpx.Encoded, error) {
+		from, _ := a.rangeStart(rng)
+		d, err := a.buildDashboard(ctx, rng, from, lim)
+		if err != nil {
+			return httpx.Encoded{}, err
+		}
+		d.Entidad = entidad
+		return httpx.Encode(d)
+	})
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	d.Entidad = entidad
-	a.cache.Set(key, d)
-	httpx.JSON(w, http.StatusOK, d)
+	httpx.WriteEncoded(w, r, enc, httpx.CacheNoStore)
 }
 
 // buildDashboard arma el informe dentro de los límites dados. Los parámetros

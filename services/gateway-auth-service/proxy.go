@@ -56,6 +56,17 @@ func registerProxies(mux *http.ServeMux, guard *auth.Guard) error {
 					pr.SetXForwarded()
 					pr.Out.Header.Set("X-Request-Id", pr.In.Header.Get("X-Request-Id"))
 				},
+				// El gateway ya puso sus cabeceras de seguridad y el
+				// identificador de la solicitud. Las mismas cabeceras del
+				// microservicio se quitan para que no salgan repetidas
+				// ("DENY, DENY"), que algunos navegadores leen como inválidas.
+				ModifyResponse: func(res *http.Response) error {
+					for _, h := range httpx.SecurityHeaders {
+						res.Header.Del(h)
+					}
+					res.Header.Del("X-Request-Id")
+					return nil
+				},
 				ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 					slog.Error("microservicio no disponible", "err", err, "path", r.URL.Path)
 					httpx.Error(w, http.StatusBadGateway, "service_unavailable",

@@ -102,7 +102,9 @@ func (a *app) handleMine(w http.ResponseWriter, r *http.Request) {
 	if msg := sc.Unassigned(); msg != "" {
 		out["aviso"] = msg
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	// La interfaz la consulta cada 30 segundos: si nada cambió responde 304 y
+	// no viajan otra vez los datos del cliente.
+	httpx.JSONRevalidated(w, r, out, httpx.CacheNoStore)
 }
 
 // handleHeartbeat marca actividad en la gestión abierta para que no se libere

@@ -98,24 +98,36 @@ func MaskAll(items []Solicitud) []Solicitud {
 	return out
 }
 
-// selectSQL resuelve las etiquetas con JOIN a tablas pequeñas (catálogos y usuarios).
+// selectSQL resuelve las etiquetas de catálogo y el nombre de quien la creó
+// con subconsultas escalares por llave primaria, no con JOIN.
+//
+// La plataforma habla con PostgreSQL a través de PgBouncer en modo transacción
+// (DB_EXEC_MODE=exec), así que cada consulta se planifica de nuevo. Con nueve
+// JOIN el planificador tardaba entre 12 y 25 ms en cada llamada para una
+// consulta que se ejecuta en menos de 1 ms: explora todos los órdenes de unión
+// posibles. Con subconsultas el orden es uno solo, el plan sale en menos de
+// 1 ms y usa los mismos índices de solicitudes_cancelacion. Las llaves
+// foráneas garantizan que cada subconsulta de un campo obligatorio encuentre
+// su fila. El único JOIN que queda es el del asesor asignado, del que se leen
+// cuatro columnas.
 const selectSQL = `
-SELECT s.id, s.regional_id, cr.label, s.tienda_id, ct.label, s.operacion_id, co.label,
-       s.producto_id, cp.label, s.nombre_cliente, s.tipo_documento_id, cd.label,
+SELECT s.id,
+       s.regional_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.regional_id),
+       s.tienda_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.tienda_id),
+       s.operacion_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.operacion_id),
+       s.producto_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.producto_id),
+       s.nombre_cliente,
+       s.tipo_documento_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.tipo_documento_id),
        s.numero_documento, s.numero_contacto_1, s.numero_contacto_2, s.numero_qr,
        s.estado_gestion, s.assigned_agent_id, ua.full_name, ua.is_active, ua.role, ua.entidad_id, s.assigned_at,
-       s.managed_at, s.resultado_id, cres.label, s.motivo_id, cmot.label,
-       s.observaciones_gestion, s.created_by_user_id, uc.full_name, s.created_at, s.updated_at
+       s.managed_at,
+       s.resultado_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.resultado_id),
+       s.motivo_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.motivo_id),
+       s.observaciones_gestion, s.created_by_user_id,
+       (SELECT u.full_name FROM users u WHERE u.id = s.created_by_user_id),
+       s.created_at, s.updated_at
   FROM solicitudes_cancelacion s
-  JOIN catalog_items cr ON cr.id = s.regional_id
-  JOIN catalog_items ct ON ct.id = s.tienda_id
-  JOIN catalog_items co ON co.id = s.operacion_id
-  JOIN catalog_items cp ON cp.id = s.producto_id
-  JOIN catalog_items cd ON cd.id = s.tipo_documento_id
-  JOIN users uc ON uc.id = s.created_by_user_id
   LEFT JOIN users ua ON ua.id = s.assigned_agent_id
-  LEFT JOIN catalog_items cres ON cres.id = s.resultado_id
-  LEFT JOIN catalog_items cmot ON cmot.id = s.motivo_id
 `
 
 func scan(row pgx.Row, c *pii.Cipher) (Solicitud, error) {
