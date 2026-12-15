@@ -27,12 +27,17 @@ after(() => browser?.close());
 
 const datos = async (page, api) => {
   const r = await page.waitForResponse((x) => new URL(x.url()).pathname.startsWith(api) && x.status() < 400);
-  await conTope(r.finished(), 15000, `la respuesta de ${api}`);
+  // Un 304 no trae cuerpo: con las cabeceras ya llegó completa. Además, hay
+  // máquinas (los ejecutores de GitHub) donde el navegador nunca avisa que esa
+  // descarga terminó, aunque la página la recibe y sigue trabajando.
+  if (r.status() !== 304) await conTope(r.finished(), 15000, `la respuesta de ${api}`);
 };
 
 for (const p of PANTALLAS) {
-  test(`${p.nombre}: abre con sus datos, sin errores y en menos de ${LIMITE_MS} ms`, async () => {
+  test(`${p.nombre}: abre con sus datos, sin errores y en menos de ${LIMITE_MS} ms`, async (t) => {
     const context = await contexto(browser, { userKey: p.user });
+    // Pase o falle, la pestaña se cierra: abierta seguiría refrescando la cola.
+    t.after(() => context.close());
     const { page } = await pagina(context);
     const errores = [];
     const terceros = new Set();
@@ -98,7 +103,6 @@ for (const p of PANTALLAS) {
 
     const ms = Math.round(mediana(tiempos));
     assert.ok(ms < LIMITE_MS, `${p.nombre} tardó ${ms} ms (límite ${LIMITE_MS} ms)`);
-    await context.close();
   });
 }
 

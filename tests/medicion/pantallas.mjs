@@ -35,7 +35,8 @@ const PANTALLAS = [
 /** La respuesta que trae los datos de la pantalla, ya descargada completa. */
 const respuesta = async (page, api) => {
   const r = await page.waitForResponse((x) => new URL(x.url()).pathname.startsWith(api) && x.status() < 400, { timeout: 30000 });
-  await conTope(r.finished(), 15000, `la respuesta de ${api}`);
+  // Un 304 no trae cuerpo: con las cabeceras ya llegó completa.
+  if (r.status() !== 304) await conTope(r.finished(), 15000, `la respuesta de ${api}`);
 };
 
 /** Carga inicial sin nada en caché: tiempo hasta ver el ingreso y peso por tipo. */
