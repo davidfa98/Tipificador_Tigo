@@ -187,9 +187,8 @@ CREATE INDEX IF NOT EXISTS solicitudes_cola_agente_idx
 
 -- Búsqueda rápida. El documento y los teléfonos están cifrados: se buscan por
 -- su huella, con los índices solicitudes_*_hash_idx de la sección 5.7 (que
--- también crea el índice de la cola por entidad). El nombre se busca en claro.
-CREATE INDEX IF NOT EXISTS solicitudes_nombre_idx
-  ON solicitudes_cancelacion (nombre_cliente text_pattern_ops);
+-- también crea el índice de la cola por entidad). El nombre se busca en claro,
+-- por cualquier parte del nombre, con el índice de trigramas.
 CREATE INDEX IF NOT EXISTS solicitudes_nombre_trgm_idx
   ON solicitudes_cancelacion USING gin (nombre_cliente gin_trgm_ops);
 
@@ -606,6 +605,19 @@ BEGIN
     ('ADMINISTRADOR', TRUE), ('LIDER', TRUE), ('SUPERVISOR_CALL', FALSE),
     ('SUPERVISOR_TIENDA', FALSE), ('ASESOR_CALL', FALSE), ('ASESOR_TIENDA', FALSE)
   ON CONFLICT (role) DO NOTHING;
+END
+$$;
+
+-- 5.11 Se retira solicitudes_nombre_idx (nombre_cliente text_pattern_ops). Solo
+-- servía para buscar por el comienzo exacto del nombre y la búsqueda es por
+-- cualquier parte del nombre, que resuelve solicitudes_nombre_trgm_idx. Con el
+-- volumen simulado (200 000 solicitudes) ocupaba 13 MB sin haberse usado nunca,
+-- y cada registro, toma y cierre tenía que escribir en él.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  DROP INDEX IF EXISTS solicitudes_nombre_idx;
 END
 $$;
 

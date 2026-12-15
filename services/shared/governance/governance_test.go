@@ -152,3 +152,36 @@ func TestObservation(t *testing.T) {
 		t.Errorf("NormalizeObservation = %q", got)
 	}
 }
+
+// Un byte nulo o un carácter de control nunca llega a la base: PostgreSQL
+// rechaza el nulo dentro de un texto y la petición terminaba en un error 500.
+func TestCleanQuitaLoQueNoEsTexto(t *testing.T) {
+	cases := map[string]string{
+		"Texto normal con ñ y tildes áéí":  "Texto normal con ñ y tildes áéí",
+		"con nulo \x00 en medio":           "con nulo  en medio",
+		"\x00\x00\x00":                     "",
+		"control \x01\x02\x08 raro":        "control  raro",
+		"inválido \xff\xfe utf8":           "inválido  utf8",
+		"conserva\tla tabulación\ny salto": "conserva\tla tabulación\ny salto",
+	}
+	for in, want := range cases {
+		if got := Clean(in); got != want {
+			t.Errorf("Clean(%q) = %q, se esperaba %q", in, got, want)
+		}
+	}
+	if got := NormalizeObservation("Línea uno\x00\r\n  línea   dos\x00  "); got != "Línea uno\nlínea dos" {
+		t.Errorf("NormalizeObservation dejó pasar el nulo: %q", got)
+	}
+	if got := NormalizeName("José\x00  Pérez"); got != "JOSE PEREZ" {
+		t.Errorf("NormalizeName = %q", got)
+	}
+	if got := NormalizeDocument("12\x00345"); got != "12345" {
+		t.Errorf("NormalizeDocument = %q", got)
+	}
+	if got := NormalizePhone("300\x00 123 4567"); got != "3001234567" {
+		t.Errorf("NormalizePhone = %q", got)
+	}
+	if got := NormalizeLabel("  nueva\x00 tienda "); got != "Nueva Tienda" {
+		t.Errorf("NormalizeLabel = %q", got)
+	}
+}

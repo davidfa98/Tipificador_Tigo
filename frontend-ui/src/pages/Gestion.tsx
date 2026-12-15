@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Form, Header, Icon, Label, Message, Modal, Segment, Table } from 'semantic-ui-react';
-import { ApiError, errorMessage, get, patch, post } from '../api/client';
+import { ApiError, errorMessage, patch, post } from '../api/client';
 import type { AgentSummary, MineResponse, QueueSnapshot, SolicitudDetail } from '../api/types';
 import { useUser } from '../auth/AuthContext';
+import { MoreRows, useRowLimit } from '../components/MoreRows';
 import PageHeader from '../components/PageHeader';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
 import { StatTile, StatTiles } from '../components/StatTile';
 import { ago } from '../lib/format';
-import { useCatalogs, usePolling } from '../lib/useCatalogs';
+import { useCatalogs, useLatest, usePolling } from '../lib/useCatalogs';
 
 const OBS_MAX = 2000;
 const OBS_MIN = 5;
@@ -36,27 +37,30 @@ export default function Gestion() {
   const actual = mine?.actual ?? null;
   const actualId = actual?.id ?? null;
 
-  const loadQueue = useCallback(() => {
-    get<QueueSnapshot>('/api/queue').then(setQueue).catch(() => undefined);
-    setNow(Date.now());
-  }, []);
-  const loadMine = useCallback(() => {
-    get<MineResponse>('/api/gestion/mine').then(setMine).catch(() => undefined);
-  }, []);
-  const loadAgents = useCallback(() => {
-    get<{ agentes: AgentSummary[] }>('/api/gestion/agents-summary')
-      .then((r) => setAgents(r.agentes))
-      .catch(() => undefined);
-  }, []);
+  const applyAgents = useCallback((r: { agentes: AgentSummary[] }) => setAgents(r.agentes), []);
+  const fetchQueue = useLatest<QueueSnapshot>('/api/queue', setQueue);
+  const loadMine = useLatest<MineResponse>('/api/gestion/mine', setMine);
+  const loadAgents = useLatest<{ agentes: AgentSummary[] }>('/api/gestion/agents-summary', applyAgents);
+  const loadQueue = useCallback(
+    (opts?: { poll?: boolean }) => {
+      void fetchQueue(opts);
+      setNow(Date.now());
+    },
+    [fetchQueue],
+  );
 
   useEffect(() => {
     loadQueue();
-    loadMine();
-    loadAgents();
+    void loadMine();
+    void loadAgents();
   }, [loadQueue, loadMine, loadAgents]);
-  usePolling(loadQueue, 10_000);
-  usePolling(loadMine, 30_000);
-  usePolling(loadAgents, 60_000);
+  // El refresco automático no acumula peticiones si la red va lenta.
+  const pollQueue = useCallback(() => loadQueue({ poll: true }), [loadQueue]);
+  const pollMine = useCallback(() => void loadMine({ poll: true }), [loadMine]);
+  const pollAgents = useCallback(() => void loadAgents({ poll: true }), [loadAgents]);
+  usePolling(pollQueue, 10_000);
+  usePolling(pollMine, 30_000);
+  usePolling(pollAgents, 60_000);
 
   // Al cambiar de solicitud se reinicia el formulario con lo ya guardado.
   useEffect(() => {
@@ -73,7 +77,7 @@ export default function Gestion() {
     post<void>(`/api/gestion/${actualId}/heartbeat`).catch((e) => {
       if (e instanceof ApiError && e.status === 409) {
         setNotice({ kind: 'warning', text: 'La solicitud se liberó por inactividad y volvió a la cola.' });
-        loadMine();
+        void loadMine();
         loadQueue();
       }
     });
@@ -82,8 +86,8 @@ export default function Gestion() {
 
   const refreshAll = () => {
     loadQueue();
-    loadMine();
-    loadAgents();
+    void loadMine();
+    void loadAgents();
   };
 
   /** Ejecuta una acción de gestión y actualiza el tablero con la respuesta. */
@@ -176,6 +180,7 @@ export default function Gestion() {
   const obsLen = [...observacion.trim()].length;
   const obsOk = obsLen >= OBS_MIN && obsLen <= OBS_MAX;
   const myRow = useMemo(() => agents.find((a) => a.agent_id === user.id), [agents, user.id]);
+  const filasAgentes = useRowLimit(agents);
   const hasActive = actual != null;
   // La entidad del asesor llega con la cola: si un supervisor la cambia, la
   // pantalla lo refleja en la siguiente actualización, sin volver a ingresar.
@@ -410,7 +415,7 @@ export default function Gestion() {
                 </Table.Row>
               </Table.Header>
               <Table.Body>
-                {agents.map((a) => (
+                {filasAgentes.visible.map((a) => (
                   <Table.Row key={a.agent_id} active={a.agent_id === myRow?.agent_id}>
                     <Table.Cell>
                       {a.full_name}
@@ -422,6 +427,7 @@ export default function Gestion() {
                     <Table.Cell textAlign="right">{a.por_retomar}</Table.Cell>
                   </Table.Row>
                 ))}
+                <MoreRows hidden={filasAgentes.hidden} colSpan={4} onMore={filasAgentes.showMore} />
               </Table.Body>
             </Table>
           </Segment>

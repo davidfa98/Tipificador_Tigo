@@ -6,6 +6,8 @@ package governance
 import (
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -39,9 +41,32 @@ var accentMap = map[rune]rune{
 }
 
 // CollapseSpaces recorta los extremos y reduce cualquier secuencia de espacios
-// en blanco a un solo espacio.
+// en blanco a un solo espacio. También quita lo que no es texto (ver Clean).
 func CollapseSpaces(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	return strings.Join(strings.Fields(Clean(s)), " ")
+}
+
+// Clean quita de un texto lo que nunca es un dato válido y la base de datos
+// rechaza o guarda mal: bytes que no son UTF-8 y caracteres de control (entre
+// ellos el byte nulo, que PostgreSQL no admite en un texto). Conserva los
+// espacios en blanco, incluidos el salto de línea y la tabulación.
+func Clean(s string) string {
+	clean := true
+	for _, r := range s {
+		if r == utf8.RuneError || (unicode.IsControl(r) && !unicode.IsSpace(r)) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || (unicode.IsControl(r) && !unicode.IsSpace(r)) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // stripAccents quita tildes y diéresis de un texto en mayúsculas; conserva la Ñ.
@@ -69,7 +94,7 @@ func ValidName(s string) bool {
 // NormalizeLabel deja una etiqueta de catálogo con capitalización consistente:
 // primera letra de cada palabra en mayúscula y el resto en minúscula.
 func NormalizeLabel(s string) string {
-	words := strings.Fields(s)
+	words := strings.Fields(Clean(s))
 	for i, w := range words {
 		r := []rune(strings.ToLower(w))
 		r[0] = unicode.ToUpper(r[0])
@@ -113,7 +138,7 @@ func NormalizePhone(s string) string {
 			return -1
 		}
 		return r
-	}, strings.TrimSpace(s))
+	}, strings.TrimSpace(Clean(s)))
 }
 
 // ValidPhone exige exactamente 10 dígitos.
@@ -127,7 +152,7 @@ func NormalizeDocument(s string) string {
 			return -1
 		}
 		return r
-	}, strings.TrimSpace(s)))
+	}, strings.TrimSpace(Clean(s))))
 }
 
 // ValidDocument valida el documento normalizado contra la regla de su tipo.
@@ -136,11 +161,34 @@ func ValidDocument(doc, pattern string) bool {
 	if strings.TrimSpace(pattern) == "" {
 		pattern = DefaultDocPattern
 	}
+	re := compiled(pattern)
+	return re != nil && re.MatchString(doc)
+}
+
+// patterns guarda las reglas de documento ya compiladas: son las pocas del
+// catálogo de tipos de documento y se usan en cada registro del formulario.
+var patterns sync.Map
+
+// maxPatterns acota esa memoria. Las reglas salen del catálogo, así que el
+// tope solo se alcanzaría editando el catálogo cientos de veces.
+const maxPatterns = 256
+
+var patternCount atomic.Int32
+
+// compiled devuelve la expresión compilada, o nil si no es válida.
+func compiled(pattern string) *regexp.Regexp {
+	if v, ok := patterns.Load(pattern); ok {
+		re, _ := v.(*regexp.Regexp)
+		return re
+	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return false
+		re = nil
 	}
-	return re.MatchString(doc)
+	if patternCount.Add(1) <= maxPatterns {
+		patterns.Store(pattern, re)
+	}
+	return re
 }
 
 // ValidPattern indica si la expresión regular es utilizable como regla.

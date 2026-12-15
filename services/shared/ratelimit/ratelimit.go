@@ -19,6 +19,8 @@ type Limiter struct {
 	window time.Duration
 	hits   map[string]*bucket
 	now    func() time.Time
+	// swept es la última vez que se sacaron los contadores vencidos.
+	swept time.Time
 }
 
 type bucket struct {
@@ -33,7 +35,11 @@ func New(max int, window time.Duration) *Limiter {
 
 // current devuelve el contador vigente de la clave, o nil si no tiene.
 func (l *Limiter) current(key string, now time.Time) *bucket {
-	if len(l.hits) > 10000 {
+	// La limpieza recorre todo el mapa: se hace como mucho una vez por
+	// segundo, para que un ataque con muchas claves distintas no convierta
+	// cada petición en un recorrido completo.
+	if len(l.hits) > 10000 && now.Sub(l.swept) >= time.Second {
+		l.swept = now
 		for k, b := range l.hits {
 			if now.After(b.reset) {
 				delete(l.hits, k)

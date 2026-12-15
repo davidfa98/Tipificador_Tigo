@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Header, Icon, Message, Segment, Table } from 'semantic-ui-react';
-import { errorMessage, get } from '../api/client';
+import { errorMessage } from '../api/client';
 import type { Dashboard } from '../api/types';
 import { useUser } from '../auth/AuthContext';
+import { MoreRows, useRowLimit } from '../components/MoreRows';
 import PageHeader from '../components/PageHeader';
 import { StatTile, StatTiles } from '../components/StatTile';
 import { ago, formatDateTime, formatDuration } from '../lib/format';
-import { usePolling } from '../lib/useCatalogs';
+import { useLatest, usePolling } from '../lib/useCatalogs';
 
 const RANGES = [
   { value: 'today', label: 'Hoy' },
@@ -23,21 +24,30 @@ export default function Informes() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    get<Dashboard>(`/api/reports/dashboard?range=${range}${entidad != null ? `&entidad=${entidad}` : ''}`)
-      .then((d) => {
-        setData(d);
-        setError(null);
-      })
-      .catch((e) => setError(errorMessage(e)))
-      .finally(() => setLoading(false));
-  }, [range, entidad]);
+  const path = `/api/reports/dashboard?range=${range}${entidad != null ? `&entidad=${entidad}` : ''}`;
+  const applyData = useCallback((d: Dashboard) => {
+    setData(d);
+    setError(null);
+    setLoading(false);
+  }, []);
+  const applyError = useCallback((e: unknown) => {
+    setError(errorMessage(e));
+    setLoading(false);
+  }, []);
+  const load = useLatest<Dashboard>(path, applyData, applyError);
 
   useEffect(() => {
     setLoading(true);
-    load();
+    void load();
   }, [load]);
-  usePolling(load, 60_000);
+  // El refresco automático no acumula peticiones si la red va lenta.
+  const poll = useCallback(() => void load({ poll: true }), [load]);
+  usePolling(poll, 60_000);
+
+  // Tablas con un renglón por asesor o por tienda: pueden tener cientos.
+  const filasAgentes = useRowLimit(data?.agentes);
+  const filasTiendas = useRowLimit(data?.tiendas);
+  const filasAsesoresTienda = useRowLimit(data?.asesores_tienda);
 
   const g = data?.general;
   const rangeLabel = RANGES.find((r) => r.value === range)?.label.toLowerCase() ?? '';
@@ -85,7 +95,7 @@ export default function Informes() {
               <Table.Cell colSpan={7} className="tt-hint tt-rt-title">No hay asesores Call Center activos.</Table.Cell>
             </Table.Row>
           )}
-          {data?.agentes.map((a) => (
+          {filasAgentes.visible.map((a) => (
             <Table.Row key={a.agent_id}>
               <Table.Cell className="tt-rt-title">
                 {a.full_name}
@@ -100,6 +110,7 @@ export default function Informes() {
               <Table.Cell textAlign="right" data-label="Tiempo promedio">{formatDuration(a.promedio_gestion_segundos)}</Table.Cell>
             </Table.Row>
           ))}
+          <MoreRows hidden={filasAgentes.hidden} colSpan={7} onMore={filasAgentes.showMore} />
         </Table.Body>
       </Table>
     </Segment>
@@ -126,7 +137,7 @@ export default function Informes() {
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {data?.tiendas.map((t) => (
+          {filasTiendas.visible.map((t) => (
             <Table.Row key={t.tienda_id}>
               <Table.Cell className="tt-rt-title">
                 {t.tienda}
@@ -139,6 +150,7 @@ export default function Informes() {
               <Table.Cell textAlign="right" data-label="Por retomar">{t.por_retomar}</Table.Cell>
             </Table.Row>
           ))}
+          <MoreRows hidden={filasTiendas.hidden} colSpan={6} onMore={filasTiendas.showMore} />
         </Table.Body>
       </Table>
     </Segment>
@@ -168,7 +180,7 @@ export default function Informes() {
               <Table.Cell colSpan={4} className="tt-hint tt-rt-title">No hay asesores de tienda activos.</Table.Cell>
             </Table.Row>
           )}
-          {data?.asesores_tienda.map((a) => (
+          {filasAsesoresTienda.visible.map((a) => (
             <Table.Row key={a.user_id}>
               <Table.Cell className="tt-rt-title">{a.full_name}</Table.Cell>
               <Table.Cell data-label="Tienda">{a.tienda ?? '—'}</Table.Cell>
@@ -176,6 +188,7 @@ export default function Informes() {
               <Table.Cell textAlign="right" data-label="Ya gestionadas">{a.gestionadas}</Table.Cell>
             </Table.Row>
           ))}
+          <MoreRows hidden={filasAsesoresTienda.hidden} colSpan={4} onMore={filasAsesoresTienda.showMore} />
         </Table.Body>
       </Table>
     </Segment>
@@ -313,7 +326,7 @@ export default function Informes() {
             </button>
           ))}
         </div>
-        <Button className="tt-hero-button" icon="refresh" aria-label="Actualizar" loading={loading} onClick={load} />
+        <Button className="tt-hero-button" icon="refresh" aria-label="Actualizar" loading={loading} onClick={() => void load()} />
       </PageHeader>
 
       {error && <Message negative content={error} />}

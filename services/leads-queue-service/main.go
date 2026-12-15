@@ -33,8 +33,8 @@ type app struct {
 	// returnSkip: tiempo durante el que la toma automática evita darle a un
 	// asesor una solicitud que él mismo devolvió a la cola.
 	returnSkip    time.Duration
-	summaryCache  *httpx.TTLCache[[]agentSummary]
-	queueCache    *httpx.TTLCache[queueSnapshot]
+	summaryCache  *httpx.TTLCache[httpx.Encoded]
+	queueCache    *httpx.TTLCache[httpx.Encoded]
 	queueMaxItems int
 	// formLimiter limita los registros del formulario por usuario y por minuto;
 	// lookupLimiter, las consultas de "¿este cliente ya tiene una solicitud?".
@@ -82,6 +82,10 @@ func run() error {
 	defer pool.Close()
 	// Los permisos por rol se leen de la base en cada petición.
 	guard.WithPermissions(auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5)))
+	// Un token solo vale mientras su sesión siga viva: cerrar sesión,
+	// desactivar al usuario o restablecer su contraseña lo dejan sin efecto en
+	// segundos, sin esperar a que venza.
+	guard.WithSessions(auth.NewDBSessions(pool, config.Seconds("SESSION_CHECK_SECONDS", 10)))
 
 	a := &app{
 		pool:          pool,
@@ -89,8 +93,8 @@ func run() error {
 		loc:           loc,
 		abandonAfter:  config.Minutes("LEAD_ABANDON_MINUTES", 30),
 		returnSkip:    config.Minutes("LEAD_RETURN_SKIP_MINUTES", 30),
-		summaryCache:  httpx.NewTTLCache[[]agentSummary](config.Seconds("AGENT_SUMMARY_CACHE_SECONDS", 15)),
-		queueCache:    httpx.NewTTLCache[queueSnapshot](config.Seconds("QUEUE_CACHE_SECONDS", 3)),
+		summaryCache:  httpx.NewTTLCache[httpx.Encoded](config.Seconds("AGENT_SUMMARY_CACHE_SECONDS", 15)),
+		queueCache:    httpx.NewTTLCache[httpx.Encoded](config.Seconds("QUEUE_CACHE_SECONDS", 3)),
 		queueMaxItems: config.Int("QUEUE_PAGE_SIZE", 50),
 		formLimiter:   ratelimit.New(config.Int("FORM_RATE_PER_MINUTE", 10), time.Minute),
 		lookupLimiter: ratelimit.New(config.Int("FORM_LOOKUP_RATE_PER_MINUTE", 30), time.Minute),

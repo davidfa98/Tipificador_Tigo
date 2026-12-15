@@ -8,6 +8,7 @@ Todas las rutas se consumen a través del gateway bajo `/api`. Las respuestas so
 2. Si al usuario se le exige la verificación en dos pasos, el login no abre sesión: responde `{mfa_required: true, mfa: {...}}` con un reto, y la sesión se abre en `POST /api/auth/mfa/verify` (código de la app o de respaldo) o, la primera vez, en `POST /api/auth/mfa/enroll` (código que confirma el QR). Ver [Verificación en dos pasos](#verificación-en-dos-pasos).
 3. Cada llamada envía `Authorization: Bearer <access_token>`.
 4. Cuando el token vence, `POST /api/auth/refresh` (con la cookie y la cabecera `X-TT-Client: web`) entrega uno nuevo mientras la sesión siga viva.
+5. Un token solo sirve mientras su sesión siga viva. Cerrar sesión, desactivar al usuario, cambiarle el rol o restablecer su contraseña o su verificación en dos pasos lo invalida aunque no haya vencido: de inmediato en el gateway y, como máximo, en `SESSION_CHECK_SECONDS` (10 por defecto) en los demás servicios. Responde `401 unauthorized`.
 
 El rol que antes se llamaba `COORDINADOR` ahora es `LIDER`. Un token emitido con el nombre anterior se acepta como `LIDER` hasta que vence.
 
@@ -22,6 +23,25 @@ El rol que antes se llamaba `COORDINADOR` ahora es `LIDER`. Un token emitido con
   - Crear o editar un usuario fuera del rol, la entidad o la regional permitidos responde `403` (`forbidden_role`, `forbidden_scope` o `forbidden`), aunque el resto del cuerpo sea válido.
   - **Mixto** (un usuario de Call Center con `entidad_id: null`, que atiende todas) está desactivado mientras `ENTIDAD_MIXTO_ENABLED` no sea `true`. Desactivado, no se puede asignar y quien siga sin entidad no alcanza nada: las acciones responden `403 scope_unassigned`, y la cola, sus gestiones y la lista de usuarios salen vacías con un campo `aviso` que lo explica. El perfil trae `mixto_enabled`.
 - **Datos ocultos.** Una solicitud con `"datos_ocultos": true` trae `numero_documento`, `numero_contacto_1`, `numero_contacto_2` y `numero_qr` con solo los últimos 3 dígitos (`******789`) y `nombre_cliente` parcial. Los datos completos solo van en la solicitud que el asesor tiene tomada (`EN_GESTION` a su nombre).
+
+## Lecturas que se repiten: ETag y 304
+
+Las lecturas que la interfaz consulta una y otra vez llevan la cabecera `ETag`. Si la siguiente petición envía ese valor en `If-None-Match` y nada cambió, el servidor responde `304 Not Modified` sin cuerpo.
+
+| Ruta | `Cache-Control` | Qué significa |
+| --- | --- | --- |
+| `GET /api/catalogs`, `GET /api/form/rules` | `private, no-cache` | El navegador puede guardar la respuesta, pero pregunta antes de usarla. |
+| `GET /api/queue`, `GET /api/gestion/mine`, `GET /api/gestion/agents-summary`, `GET /api/reports/dashboard` | `no-store` | Traen datos de clientes o de la operación: el navegador no las guarda en disco. La interfaz recuerda el `ETag` en memoria y se borra al salir. |
+
+El `ETag` es débil (`W/"..."`), así que sigue sirviendo cuando el borde de la plataforma comprime la respuesta. Las demás rutas responden `Cache-Control: no-store` y no llevan `ETag`.
+
+Los informes no se calculan en cada petición: cada combinación de alcance, entidad y rango se sirve de una copia en memoria (`generado_en` dice de cuándo es) que el servicio recalcula solo cada `REPORT_CACHE_SECONDS` mientras alguien la siga consultando. La primera consulta de una combinación que nadie ha pedido en los últimos 10 minutos sí espera el cálculo.
+
+## Cabeceras de seguridad
+
+Toda respuesta de la API lleva `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` y `Cross-Origin-Resource-Policy: same-origin`. No hay cabeceras CORS: la API solo se consume desde el mismo origen. Cada petición tiene un tiempo máximo (`REQUEST_TIMEOUT_SECONDS`, 25 por defecto).
+
+Los textos que llegan (nombres, observaciones, búsquedas) se limpian de caracteres de control y de bytes que no son UTF-8 antes de validarse o guardarse.
 
 ## Formato de error
 
@@ -52,7 +72,7 @@ El rol que antes se llamaba `COORDINADOR` ahora es `LIDER`. Un token emitido con
 | Método y ruta | Módulo | Descripción |
 | --- | --- | --- |
 | `GET /api/auth/config` | Público | `{turnstile_site_key}`. Llave pública de Cloudflare Turnstile, o `null` si la verificación anti-bot está desactivada. |
-| `POST /api/auth/login` | Público | `{username, password, turnstile_token?}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). `turnstile_token` es obligatorio cuando la verificación anti-bot está activa. Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`, o `{mfa_required: true, mfa}` si se le exige la verificación en dos pasos. Un usuario que no sea una cédula recibe `401 invalid_credentials`. |
+| `POST /api/auth/login` | Público | `{username, password, turnstile_token?}`. `username` es la cédula (solo dígitos; se aceptan puntos y espacios, que se quitan). `turnstile_token` es obligatorio cuando la verificación anti-bot está activa. Devuelve `{access_token, expires_at, idle_timeout_seconds, user}`, o `{mfa_required: true, mfa}` si se le exige la verificación en dos pasos. Un usuario que no sea una cédula recibe `401 invalid_credentials`. Una cédula que no existe responde igual que una que sí, incluido el bloqueo `423 account_locked` tras los intentos fallidos: la respuesta no permite averiguar qué cédulas tienen cuenta. |
 | `POST /api/auth/mfa/verify` | Público, con reto | `{challenge, code}`. `code` es el de 6 dígitos de la app o un código de respaldo (`XXXXX-XXXXX`). Devuelve la sesión como el login; con un código de respaldo trae además `backup_codes_remaining`. |
 | `POST /api/auth/mfa/enroll` | Público, con reto | `{challenge, code}`. Primer ingreso: confirma con el código de la app el QR recibido. Devuelve la sesión y `backup_codes`, los 10 códigos de respaldo, esta única vez. |
 | `POST /api/auth/refresh` | Sesión | Renueva el token de acceso. Devuelve también el perfil con los módulos vigentes. |
@@ -123,7 +143,6 @@ Formulario de la pantalla de ingreso para quien no puede entrar. Las dos rutas s
 | --- | --- | --- |
 | `GET /api/catalogs` | Sesión | Catálogos activos agrupados por tipo. |
 | `GET /api/form/rules` | Sesión | Reglas de validación del formulario. |
-| `POST /api/form/validate` | Formulario | Valida y normaliza el formulario sin guardarlo. |
 | `GET /api/catalogs/items?type=` | Catálogos | Valores de un tipo, incluidos los inactivos. |
 | `POST /api/catalogs/items` | Catálogos | `{catalog_type, label, parent_id?, validation_pattern?, estado_resultante?, sort_order?}`. |
 | `PATCH /api/catalogs/items/{id}` | Catálogos | `{label?, is_active?, sort_order?, parent_id?, validation_pattern?, estado_resultante?}`. |

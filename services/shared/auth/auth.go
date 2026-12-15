@@ -146,8 +146,9 @@ func From(ctx context.Context) *Claims {
 
 // Guard valida tokens de acceso y permisos en cada microservicio.
 type Guard struct {
-	secret []byte
-	perms  PermissionSource
+	secret   []byte
+	perms    PermissionSource
+	sessions SessionSource
 }
 
 // NewGuard crea el validador. El secreto debe tener al menos 32 caracteres.
@@ -163,6 +164,14 @@ func NewGuard(secret string) (*Guard, error) {
 // WithPermissions define de dónde se lee la matriz de permisos por rol.
 func (g *Guard) WithPermissions(src PermissionSource) *Guard {
 	g.perms = src
+	return g
+}
+
+// WithSessions hace que, además de la firma y la vigencia del token, se
+// compruebe que su sesión siga viva: no revocada (cierre de sesión,
+// contraseña restablecida) y con el usuario activo y en el mismo rol.
+func (g *Guard) WithSessions(src SessionSource) *Guard {
+	g.sessions = src
 	return g
 }
 
@@ -241,6 +250,20 @@ func (g *Guard) require(allow func(http.ResponseWriter, *http.Request, *Claims) 
 		if err != nil {
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized", "Sesión inválida o vencida. Inicia sesión de nuevo.")
 			return
+		}
+		if g.sessions != nil {
+			alive, err := g.sessions.Alive(r.Context(), c)
+			if err != nil {
+				// Sin poder comprobar la sesión no se deja pasar a nadie.
+				slog.Error("no se pudo comprobar la sesión", "err", err, "path", r.URL.Path)
+				httpx.Error(w, http.StatusServiceUnavailable, "session_unavailable",
+					"No se pudo verificar tu sesión. Intenta de nuevo en un momento.")
+				return
+			}
+			if !alive {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized", "Sesión inválida o vencida. Inicia sesión de nuevo.")
+				return
+			}
 		}
 		if c.MustChangePassword && !allowPending {
 			httpx.Error(w, http.StatusForbidden, "password_change_required", "Debes cambiar tu contraseña antes de continuar.")

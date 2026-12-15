@@ -500,7 +500,7 @@ func TestInformesDelSupervisorTiendaSoloSuRegional(t *testing.T) {
 // entidad o una regional nunca se le sirve a otra.
 func TestLaCacheDeInformesEsPorAlcance(t *testing.T) {
 	f := newFixture(t, nil)
-	f.a.cache = httpx.NewTTLCache[*dashboard](time.Minute)
+	f.a.cache = httpx.NewSnapshotCache(time.Minute)
 	tigo, coltel, _, _ := f.testEntities()
 	_, tiendasNorte := f.testRegional("Norte", 1)
 	_, tiendasSur := f.testRegional("Sur", 1)

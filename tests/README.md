@@ -1,0 +1,75 @@
+# Pruebas por fuera y mediciones
+
+Pruebas que usan la plataforma como la usa una persona o un atacante: por la
+API y por el navegador. Complementan las pruebas en Go de `services/`.
+
+**No las corras contra la operación real.** Registran solicitudes de prueba,
+crean y desactivan usuarios, y bloquean a propósito cuentas inventadas. Son
+para un entorno local (`docker compose up`) o de pruebas, con los usuarios de
+`database/seed_dev_users.sql`.
+
+## Qué hay
+
+| Carpeta | Qué comprueba |
+| --- | --- |
+| `api/` | 51 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, y la toma automática con varios asesores a la vez. |
+| `navegador/` | 23 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
+| `medicion/` | Mediciones que no aprueban ni reprueban por sí solas: tiempo de cada endpoint, tiempo y peso de cada pantalla, y memoria de la pestaña en un turno de 8 horas. |
+
+## Cómo correrlas
+
+Necesitan Node 22. Las de API no instalan nada; las de navegador y las
+mediciones de pantalla usan Playwright.
+
+```bash
+cd tests
+npm ci && npx playwright install chromium   # solo para navegador y mediciones de pantalla
+
+export E2E_URL=http://localhost:8080        # la plataforma levantada con Docker
+npm run api
+npm run navegador
+```
+
+| Variable | Por defecto | Para qué |
+| --- | --- | --- |
+| `E2E_URL` | `http://localhost:8080` | Dirección de la plataforma. |
+| `E2E_PASSWORD` | la de `seed_dev_users.sql` | Contraseña de los usuarios de prueba. |
+| `E2E_LIMITE_MS` | `300` | Tiempo máximo de una pantalla en las pruebas de navegador. |
+| `E2E_ENTORNO` | la dirección | Nombre con el que se guardan los secretos de la verificación en dos pasos, cuando la misma plataforma se prueba por dos direcciones. |
+
+El Administrador y el Líder de prueba tienen verificación en dos pasos. La
+primera corrida los enrola y guarda sus secretos en `tests/.estado/` (fuera del
+repositorio). Si esa carpeta se pierde, reinicia la verificación de esos dos
+usuarios o usa una base nueva.
+
+Las pruebas hacen muchos ingresos y búsquedas seguidas. Con los límites por
+minuto de producción esperan y reintentan, y tardan más; para correrlas rápido
+sube `LOGIN_RATE_PER_MINUTE`, `SEARCH_RATE_PER_MINUTE`,
+`SEARCH_DETAIL_RATE_PER_MINUTE`, `FORM_RATE_PER_MINUTE` y
+`FORM_LOOKUP_RATE_PER_MINUTE` en el `.env` local.
+
+## Mediciones
+
+```bash
+npm run medir:endpoints -- --veces 20              # cada endpoint, por pantalla
+npm run medir:pantallas -- --veces 5               # cada pantalla en el navegador
+npm run medir:pantallas -- --veces 5 --celular     # celular de gama media con datos lentos
+npm run medir:memoria                              # turno de 8 horas de un asesor de call
+npm run medir:memoria -- --celular
+```
+
+- `medir:pantallas` mide la carga inicial (tiempo, peticiones y peso de JS,
+  CSS, fuentes y logo), el ingreso, y cada pantalla desde el clic en el menú
+  hasta que queda completa y deja de cambiar.
+- `medir:memoria` adelanta el reloj del navegador 8 horas: dispara los cerca de
+  2 900 refrescos de la cola de un turno, va y vuelve de Búsqueda cada 5
+  minutos, y anota cada hora la memoria que queda viva después de forzar el
+  recolector. Termina con error si la memoria sigue creciendo.
+- `medicion/servidor.mjs` sirve una carpeta `dist` ya compilada, comprimida y
+  con `/api` reenviado al gateway, para medir una compilación sin Docker:
+  `node medicion/servidor.mjs --dist ../frontend-ui/dist --puerto 4173`.
+
+Para medir con un volumen grande de datos, ver "Volumen simulado" en
+[services/loadtest/README.md](../services/loadtest/README.md). Los resultados
+de la última auditoría están en
+[docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md](../docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md).

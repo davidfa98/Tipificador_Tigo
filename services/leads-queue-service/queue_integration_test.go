@@ -55,8 +55,8 @@ func testApp(t *testing.T) (*app, context.Context) {
 	}
 	return &app{
 		pool: pool, cipher: cipher, loc: time.UTC, abandonAfter: 30 * time.Minute, returnSkip: 30 * time.Minute,
-		summaryCache: httpx.NewTTLCache[[]agentSummary](time.Second),
-		queueCache:   httpx.NewTTLCache[queueSnapshot](time.Second), queueMaxItems: 50,
+		summaryCache: httpx.NewTTLCache[httpx.Encoded](time.Second),
+		queueCache:   httpx.NewTTLCache[httpx.Encoded](time.Second), queueMaxItems: 50,
 		formLimiter: ratelimit.New(1000, time.Minute), lookupLimiter: ratelimit.New(1000, time.Minute),
 	}, ctx
 }

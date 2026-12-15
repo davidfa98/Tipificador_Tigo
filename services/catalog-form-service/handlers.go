@@ -11,7 +11,6 @@ import (
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
-	"github.com/davidfa98/Tipificador_Tigo/services/shared/formrules"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
@@ -63,25 +62,34 @@ func (a *app) queryItems(ctx context.Context, clause string, args ...any) ([]ite
 }
 
 // handleActiveCatalogs entrega todos los catálogos activos agrupados por tipo.
-// Es la consulta más frecuente del sistema, por eso se sirve desde caché.
+// Es la consulta más frecuente del sistema: se sirve desde caché, ya
+// serializada, y con ETag. Los catálogos casi nunca cambian, así que el
+// navegador que ya los tiene recibe un 304 sin cuerpo.
 func (a *app) handleActiveCatalogs(w http.ResponseWriter, r *http.Request) {
-	grouped, ok := a.cache.Get("active")
-	if !ok {
-		items, err := a.queryItems(r.Context(), "WHERE is_active ORDER BY catalog_type, sort_order, label")
+	enc, err := a.cache.Load(r.Context(), "active", func(ctx context.Context) (httpx.Encoded, error) {
+		items, err := a.queryItems(ctx, "WHERE is_active ORDER BY catalog_type, sort_order, label")
 		if err != nil {
-			httpx.Internal(w, r, err)
-			return
+			return httpx.Encoded{}, err
 		}
-		grouped = map[string][]item{}
-		for _, t := range catalogTypes {
-			grouped[t] = []item{}
-		}
-		for _, it := range items {
-			grouped[it.CatalogType] = append(grouped[it.CatalogType], it)
-		}
-		a.cache.Set("active", grouped)
+		return encodeCatalogs(items)
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"catalogs": grouped})
+	httpx.WriteEncoded(w, r, enc, httpx.CacheRevalidate)
+}
+
+// encodeCatalogs agrupa los valores por tipo y serializa la respuesta.
+func encodeCatalogs(items []item) (httpx.Encoded, error) {
+	grouped := map[string][]item{}
+	for _, t := range catalogTypes {
+		grouped[t] = []item{}
+	}
+	for _, it := range items {
+		grouped[it.CatalogType] = append(grouped[it.CatalogType], it)
+	}
+	return httpx.Encode(map[string]any{"catalogs": grouped})
 }
 
 // handleListItems lista los valores de un tipo, incluidos los inactivos.
@@ -124,7 +132,7 @@ func (a *app) checkTypeRules(ctx context.Context, it *item, errs map[string]stri
 
 	if it.CatalogType == "TIPO_DOCUMENTO" {
 		if it.ValidationPattern != nil {
-			p := strings.TrimSpace(*it.ValidationPattern)
+			p := strings.TrimSpace(governance.Clean(*it.ValidationPattern))
 			if p == "" {
 				it.ValidationPattern = nil
 			} else if !governance.ValidPattern(p) {
@@ -281,32 +289,13 @@ func (a *app) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 
 // handleFormRules publica las reglas de gobernanza para que el frontend valide
 // con exactamente los mismos criterios que el backend.
-func (a *app) handleFormRules(w http.ResponseWriter, _ *http.Request) {
-	httpx.JSON(w, http.StatusOK, map[string]any{
+func (a *app) handleFormRules(w http.ResponseWriter, r *http.Request) {
+	httpx.JSONRevalidated(w, r, map[string]any{
 		"phone_digits":             governance.PhoneDigits,
 		"name_min_length":          governance.NameMinLen,
 		"name_max_length":          governance.NameMaxLen,
 		"default_document_pattern": governance.DefaultDocPattern,
 		"observation_min_length":   governance.ObservationMinLen,
 		"observation_max_length":   governance.ObservationMaxLen,
-	})
-}
-
-// handleValidateForm valida y normaliza el formulario sin guardarlo.
-func (a *app) handleValidateForm(w http.ResponseWriter, r *http.Request) {
-	c := auth.From(r.Context())
-	var in formrules.Input
-	if !httpx.Decode(w, r, &in) {
-		return
-	}
-	norm, errs, err := formrules.Validate(r.Context(), a.pool, in, c.TiendaID)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	if len(errs) > 0 {
-		httpx.FieldErrors(w, errs)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"valid": true, "normalized": norm})
+	}, httpx.CacheRevalidate)
 }

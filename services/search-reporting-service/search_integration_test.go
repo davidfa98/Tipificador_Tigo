@@ -73,7 +73,7 @@ func newFixture(t *testing.T, matrix auth.Matrix) *fixture {
 	a := &app{
 		pool: pool, cipher: testCipher(t), loc: time.UTC,
 		// Sin caché: cada consulta del informe lee la base.
-		cache:         httpx.NewTTLCache[*dashboard](0),
+		cache:         httpx.NewSnapshotCache(0),
 		searchLimiter: ratelimit.New(1000, time.Minute), detailLimiter: ratelimit.New(1000, time.Minute),
 	}
 	f := &fixture{t: t, a: a, ctx: ctx, h: a.routes(guard), secret: guard.Secret(), seq: time.Now().UnixNano() % 10_000_000}
