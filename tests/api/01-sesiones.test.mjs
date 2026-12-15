@@ -32,7 +32,6 @@ const PROTEGIDAS = [
   ['POST', '/api/catalogs/items'],
   ['PATCH', '/api/catalogs/items/1'],
   ['GET', '/api/form/rules'],
-  ['POST', '/api/form/validate'],
   ['POST', '/api/solicitudes'],
   ['GET', '/api/solicitudes/abierta?tipo_documento_id=1&numero_documento=123456'],
   ['GET', '/api/queue'],

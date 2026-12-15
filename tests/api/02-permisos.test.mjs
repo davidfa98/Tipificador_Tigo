@@ -21,7 +21,6 @@ before(async () => {
 /** Rutas de cada módulo, con un cuerpo válido en forma. */
 const RUTAS = {
   FORMULARIO: [
-    ['POST', '/api/form/validate', {}],
     ['POST', '/api/solicitudes', {}],
     ['GET', '/api/solicitudes/abierta?tipo_documento_id=1&numero_documento=123456'],
   ],

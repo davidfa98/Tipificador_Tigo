@@ -9,6 +9,12 @@ import { fileURLToPath } from 'node:url';
 
 /** Dirección de la plataforma (la interfaz o el gateway). */
 export const BASE = (process.env.E2E_URL || 'http://localhost:8080').replace(/\/$/, '');
+/**
+ * Nombre del entorno bajo el que se guardan los secretos de la verificación en
+ * dos pasos. Por defecto es la dirección; se fija cuando la misma plataforma
+ * se prueba por dos direcciones (el gateway y la interfaz).
+ */
+const ENTORNO = (process.env.E2E_ENTORNO || BASE).replace(/\/$/, '');
 /** Contraseña de los usuarios de database/seed_dev_users.sql. */
 export const PASSWORD = process.env.E2E_PASSWORD || 'Prueba2026*';
 
@@ -67,6 +73,11 @@ function saveSecret(key, secret) {
   writeFileSync(STATE_FILE, JSON.stringify(all, null, 2));
 }
 
+/** Secreto de la verificación en dos pasos de un usuario de prueba ya enrolado. */
+export function secretoMfa(username) {
+  return readSecrets()[`${ENTORNO}|${username}`] || null;
+}
+
 // ---- Peticiones -------------------------------------------------------------
 
 /**
@@ -104,7 +115,7 @@ const sessions = new Map();
  * usa el secreto guardado.
  */
 export async function login(username, password = PASSWORD) {
-  const key = `${BASE}|${username}`;
+  const key = `${ENTORNO}|${username}`;
   if (sessions.has(key)) return sessions.get(key);
   let res;
   for (let attempt = 0; ; attempt++) {

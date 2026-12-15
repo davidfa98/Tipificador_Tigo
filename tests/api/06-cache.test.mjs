@@ -44,6 +44,10 @@ test('la cola responde 304 mientras no cambie, sin guardarse en el navegador', a
   assert.equal(ultimo.segunda.bytes, 0);
   const resumen = await revalida(s, '/api/gestion/agents-summary', /no-store/);
   assert.equal(resumen.segunda.status, 304);
+  // "Mis gestiones" se consulta cada 30 segundos: tampoco se vuelve a enviar si no cambió.
+  const mias = await revalida(s, '/api/gestion/mine', /no-store/);
+  assert.equal(mias.segunda.status, 304);
+  assert.equal(mias.segunda.bytes, 0);
 });
 
 test('el informe sale de memoria: no se recalcula en cada clic', async () => {

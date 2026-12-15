@@ -3,12 +3,17 @@
   "private": true,
   "type": "module",
   "description": "Pruebas de la plataforma por fuera: API (permisos, alcance, ataques), navegador y mediciones.",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "api": "node --test --test-concurrency=1 api/",
-    "navegador": "node --test --test-concurrency=1 navegador/",
+    "api": "node --test --test-concurrency=1 \"api/*.test.mjs\"",
+    "navegador": "node --test --test-concurrency=1 \"navegador/*.test.mjs\"",
     "medir:endpoints": "node medicion/endpoints.mjs",
     "medir:pantallas": "node medicion/pantallas.mjs",
     "medir:memoria": "node medicion/memoria.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
   }
 }
