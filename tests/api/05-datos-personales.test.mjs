@@ -157,7 +157,9 @@ test('todas las respuestas llevan las cabeceras de seguridad, una sola vez', asy
     assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
     assert.match(res.headers.get('content-security-policy'), /default-src 'none'/);
     assert.equal(res.headers.get('x-powered-by'), null);
-    assert.equal(res.headers.get('server'), null, 'no anuncia con qué está hecho el servidor');
+    // Lo que va delante (nginx en Docker Compose, el borde de la plataforma en
+    // DigitalOcean) puede decir su nombre, pero nunca su versión.
+    assert.doesNotMatch(res.headers.get('server') || '', /\d/, 'no anuncia la versión del servidor');
     assert.equal(res.headers.get('access-control-allow-origin'), null, 'la API no se abre a otros sitios');
     assert.match(res.headers.get('cache-control') || '', /no-store|no-cache/);
   }

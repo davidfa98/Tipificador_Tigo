@@ -13,6 +13,13 @@ let cat;
 before(async () => {
   cat = await catalogs();
   for (let i = 0; i < ASESORES; i++) asesores.push(await nuevoUsuario('supCallColtel', 'ASESOR_CALL'));
+  // En una base recién creada la cola está vacía: se registran las pendientes
+  // que faltan para que cada asesor tenga una que tomar y sobre una, que es la
+  // que no debe poder tomar quien ya tiene una gestión en curso.
+  const cola = await asesores[0].get('/api/queue');
+  for (let i = cola.body.items.length; i < ASESORES + 1; i++) {
+    await createSolicitud({ userKey: 'asesorTiendaBogota', operacion: 'COLTEL' });
+  }
 });
 after(() => desactivar('supCallColtel', ...asesores.map((a) => a.id)));
 

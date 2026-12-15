@@ -107,6 +107,9 @@ test('el Supervisor Call solo recibe informes de su entidad', async () => {
 });
 
 test('el Supervisor Tienda solo recibe informes de su regional', async () => {
+  // Para que haya algo que dejar por fuera aunque la base esté recién creada,
+  // se registra una solicitud en una tienda de otra regional.
+  await createSolicitud({ userKey: 'asesorTiendaMedellin' });
   const sup = await as('supTiendaBogota');
   const res = await sup.get('/api/reports/dashboard?range=30d');
   assert.equal(res.status, 200);
@@ -118,7 +121,11 @@ test('el Supervisor Tienda solo recibe informes de su regional', async () => {
   }
   const lider = await (await as('lider')).get('/api/reports/dashboard?range=30d');
   assert.ok(lider.body.tiendas.length > res.body.tiendas.length, 'el Líder ve más tiendas que un supervisor de una regional');
-  assert.ok(lider.body.general.creadas_en_rango > res.body.general.creadas_en_rango);
+  // La cifra general sale solo de sus tiendas: coincide con la suma de sus
+  // filas. Se compara dentro de la misma copia, porque la del Líder se calcula
+  // en otro momento y puede tener hasta un minuto.
+  const deSusTiendas = res.body.tiendas.reduce((n, t) => n + t.creadas, 0);
+  assert.equal(res.body.general.creadas_en_rango, deSusTiendas, 'el total general cuenta solicitudes de fuera de su regional');
 });
 
 test('cada supervisor solo lista a los usuarios de su alcance', async () => {

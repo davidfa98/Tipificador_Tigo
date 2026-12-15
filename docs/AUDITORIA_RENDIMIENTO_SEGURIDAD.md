@@ -23,7 +23,7 @@ con `tests/` y `services/loadtest` (ver [Cómo repetir las mediciones](#cómo-re
   horas en 6,4 MB, igual que en la primera hora.
 - **Un turno de un asesor descarga 2,8 MB en vez de 13,2 MB**, porque lo que no
   cambió ya no viaja.
-- **Seguridad: 9 hallazgos corregidos**, ninguno crítico. Los permisos por rol,
+- **Seguridad: 10 hallazgos corregidos**, ninguno crítico. Los permisos por rol,
   el alcance por entidad y regional, la inyección SQL y el texto malicioso ya
   estaban bien y ahora quedan cubiertos por 51 pruebas de API.
 - **El ingreso no cambió.** Cédula y contraseña, y un código de 6 dígitos para
@@ -252,6 +252,7 @@ ingreso.
 | 7 | Bajo ataque, el limitador de intentos podía recorrer toda su tabla en cada llamada. | Bajo | Barre como máximo una vez por segundo. |
 | 8 | El sitio estático de DigitalOcean no puede enviar `X-Frame-Options`, así que la interfaz podía mostrarse dentro de un marco ajeno. | Bajo | La interfaz detecta el marco y se niega a pintar. |
 | 9 | La interfaz pedía la letra a Google en cada visita. | Bajo | Se sirve desde la plataforma y la política de contenido ya no permite ese origen. |
+| 10 | Con Docker Compose, nginx repetía tres cabeceras de seguridad de la API y anunciaba su versión (`Server: nginx/1.27.5`). | Bajo | Una sola copia de cada cabecera y sin versión. En DigitalOcean la interfaz no pasa por nginx. |
 
 ### Comprobado y sin cambios necesarios
 
@@ -300,7 +301,8 @@ Todo esto queda cubierto por pruebas automáticas que llaman a la API con cada r
 | Esquema aplicado dos veces | | Sin errores |
 
 GitHub Actions corre las de Go en cada pull request y, desde ahora, las de API
-y las de navegador contra la plataforma levantada con Docker Compose.
+y las de navegador contra la plataforma levantada con Docker Compose, sobre una
+base recién creada: las pruebas registran los datos que necesitan.
 
 ## Instalación en DigitalOcean
 
