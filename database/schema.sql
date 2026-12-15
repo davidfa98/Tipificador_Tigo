@@ -623,3 +623,56 @@ ALTER TABLE solicitudes_cancelacion ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gestion_historial       ENABLE ROW LEVEL SECURITY;
 -- role_permissions y permission_audit activan RLS en la sección 5.5,
 -- schema_marks en la 5.8 y las tablas de la verificación en dos pasos en la 5.10.
+
+-- -----------------------------------------------------------------------------
+-- 7. Mesa de ayuda
+-- Casos que escribe una persona, sin haber iniciado sesión, desde el botón
+-- "Mesa de ayuda" de la pantalla de ingreso. Sus datos no están verificados:
+-- quien atienda un caso debe confirmar la identidad de la persona antes de
+-- tocar su cuenta. Solo puede haber un caso abierto por persona y motivo; si
+-- insiste, se cuenta en reintentos. La tabla activa RLS aquí mismo.
+--
+-- gateway-auth-service aplica este mismo bloque al arrancar
+-- (services/shared/dbschema/helpdesk.go).
+-- -----------------------------------------------------------------------------
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE TABLE IF NOT EXISTS mesa_ayuda_casos (
+    id                   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    motivo               TEXT        NOT NULL,
+    cedula               TEXT        NOT NULL,
+    nombre               TEXT        NOT NULL,
+    telefono_contacto    TEXT        NOT NULL,
+    detalle              TEXT,
+    estado               TEXT        NOT NULL DEFAULT 'ABIERTO',
+    reintentos           INTEGER     NOT NULL DEFAULT 0,
+    ultimo_intento_at    TIMESTAMPTZ,
+    ip                   TEXT,
+    user_agent           TEXT,
+    atendido_por_user_id BIGINT      REFERENCES users (id) ON DELETE SET NULL,
+    atendido_at          TIMESTAMPTZ,
+    nota_atencion        TEXT,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT mesa_ayuda_casos_motivo_chk CHECK (motivo ~ '^[A-Z0-9_]{1,40}$'),
+    CONSTRAINT mesa_ayuda_casos_cedula_chk CHECK (cedula ~ '^[0-9]{5,12}$'),
+    CONSTRAINT mesa_ayuda_casos_nombre_chk CHECK (
+      nombre = btrim(nombre) AND length(nombre) BETWEEN 3 AND 80),
+    CONSTRAINT mesa_ayuda_casos_telefono_chk CHECK (telefono_contacto ~ '^[0-9]{10}$'),
+    CONSTRAINT mesa_ayuda_casos_detalle_chk CHECK (
+      detalle IS NULL OR length(detalle) BETWEEN 1 AND 500),
+    CONSTRAINT mesa_ayuda_casos_estado_chk CHECK (estado IN (
+      'ABIERTO', 'EN_PROCESO', 'RESUELTO', 'DESCARTADO')),
+    CONSTRAINT mesa_ayuda_casos_nota_chk CHECK (
+      nota_atencion IS NULL OR length(nota_atencion) <= 2000)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS mesa_ayuda_casos_abierto_key
+    ON mesa_ayuda_casos (cedula, motivo) WHERE estado IN ('ABIERTO', 'EN_PROCESO');
+  CREATE INDEX IF NOT EXISTS mesa_ayuda_casos_cola_idx
+    ON mesa_ayuda_casos (estado, created_at ASC, id ASC);
+  CREATE INDEX IF NOT EXISTS mesa_ayuda_casos_created_idx
+    ON mesa_ayuda_casos (created_at);
+  ALTER TABLE mesa_ayuda_casos ENABLE ROW LEVEL SECURITY;
+END
+$$;

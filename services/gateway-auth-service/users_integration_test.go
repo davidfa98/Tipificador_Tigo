@@ -53,7 +53,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 		t.Fatal(err)
 	}
 	// La base de pruebas puede venir de una versión anterior del esquema.
-	if pending := dbschema.Apply(ctx, pool, append(dbschema.Common(), dbschema.TwoStepVerification), time.Hour); len(pending) > 0 {
+	if pending := dbschema.Apply(ctx, pool, append(dbschema.Common(), dbschema.TwoStepVerification, dbschema.HelpDesk), time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
 	// Sin copia en memoria: cada petición lee la matriz de permisos de la base.
@@ -72,6 +72,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 		mfa:     mfaConfig{issuer: "Tipificador Tigo", challengeTTL: 5 * time.Minute},
 		limiter: ratelimit.New(1000, time.Minute), failures: ratelimit.New(1000, 15*time.Minute),
 		passwords: newPasswordGate(4, 30*time.Second),
+		helpdesk:  newHelpDesk(1000, 0),
 		cfg: settings{
 			accessTTL: 10 * time.Minute, idleTimeout: 30 * time.Minute, absoluteTimeout: 8 * time.Hour,
 			maxAttempts: 5, lockDuration: 15 * time.Minute,
