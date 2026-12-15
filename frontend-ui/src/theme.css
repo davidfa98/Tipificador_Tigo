@@ -1380,6 +1380,33 @@ code {
   margin-top: 18px;
 }
 
+/* ---------- Mesa de ayuda (pantalla de ingreso) ---------- */
+.tt-helpdesk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--tt-border);
+  color: var(--tt-muted);
+  font-size: 0.95rem;
+}
+.tt-login-card .tt-helpdesk .ui.button {
+  margin: 0;
+}
+.tt-helpdesk-intro {
+  margin-bottom: 16px;
+}
+.ui.form .tt-helpdesk-tip {
+  margin: -6px 0 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--tt-cyan-tint);
+  color: var(--tt-text);
+}
+
 /* ---------- Verificación en dos pasos ---------- */
 .ui.form .field > .ui.input > input.tt-mfa-input {
   font-size: 1.5rem;

@@ -68,6 +68,8 @@ type app struct {
 	cipher *pii.Cipher
 	// mfa es la configuración de la verificación en dos pasos.
 	mfa mfaConfig
+	// helpdesk son los límites de la mesa de ayuda del ingreso (mesa_ayuda.go).
+	helpdesk *helpDesk
 }
 
 func main() {
@@ -143,6 +145,9 @@ func run() error {
 	if !ts.enabled() && a.cfg.cookieSecure {
 		slog.Warn("verificación anti-bot desactivada: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY para activarla en el ingreso")
 	}
+	// Mesa de ayuda del ingreso: envíos por dirección IP y por hora, y tope de
+	// casos nuevos en 24 horas entre todas las direcciones.
+	a.helpdesk = newHelpDesk(config.Int("HELPDESK_RATE_PER_HOUR", 20), config.Int("HELPDESK_MAX_PER_DAY", 1000))
 
 	if err := a.bootstrapAdmin(ctx); err != nil {
 		return err
@@ -154,9 +159,11 @@ func run() error {
 	// anterior. La regla de la cédula puede quedar pendiente si aún hay algún
 	// usuario con letras: se reintenta hasta que lo corrijan y mientras tanto
 	// ese usuario no ingresa. El rol Back de Accesos tampoco frena el arranque:
-	// mientras la base no lo admita solo falla crear un usuario con ese rol.
+	// mientras la base no lo admita solo falla crear un usuario con ese rol. Y
+	// la tabla de la mesa de ayuda tampoco es indispensable: si queda
+	// pendiente, solo ese formulario falla hasta que se cree.
 	steps := append([]dbschema.Step{dbschema.CedulaUsernames}, dbschema.Common()...)
-	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack)
+	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk)
 	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.TwoStepVerification.Name}
 	if err := dbschema.Prepare(ctx, pool, steps, required, started, schemaRetryEvery); err != nil {
 		return err
@@ -216,6 +223,10 @@ func (a *app) routes(mux *http.ServeMux) {
 	// Verificación en dos pasos: interruptores por rol, lista de exclusión,
 	// reinicio e historial. Solo Administrador y Líder (mfa_admin.go).
 	a.routesMFA(mux)
+
+	// Mesa de ayuda del ingreso. Rutas públicas: quien no puede entrar no
+	// tiene sesión (mesa_ayuda.go).
+	a.routesHelpDesk(mux)
 }
 
 // httpsOnly refuerza el uso de HTTPS en producción (COOKIE_SECURE=true): pide

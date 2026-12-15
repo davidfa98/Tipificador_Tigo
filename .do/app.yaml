@@ -186,6 +186,15 @@ services:
       - key: MFA_CHALLENGE_MINUTES
         scope: RUN_TIME
         value: "5"
+      # Mesa de ayuda de la pantalla de ingreso. Envíos por hora desde una
+      # misma dirección IP, por copia del servicio (una sede completa sale por
+      # una sola dirección), y tope de casos nuevos en 24 horas entre todas.
+      - key: HELPDESK_RATE_PER_HOUR
+        scope: RUN_TIME
+        value: "20"
+      - key: HELPDESK_MAX_PER_DAY
+        scope: RUN_TIME
+        value: "1000"
       # Cédula del primer Administrador, solo números. Solo se usa si todavía no
       # existe ningún Administrador (por ejemplo, con una base recién creada).
       - key: BOOTSTRAP_ADMIN_USERNAME

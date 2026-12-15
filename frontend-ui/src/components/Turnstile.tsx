@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
-// Verificación anti-bot de Cloudflare Turnstile en la pantalla de ingreso.
+// Verificación anti-bot de Cloudflare Turnstile en la pantalla de ingreso (el
+// ingreso mismo y el formulario de la mesa de ayuda).
 // El guion se carga solo cuando el servidor tiene la verificación activa, y la
 // política de contenido (index.html) solo permite el dominio de Cloudflare.
 
@@ -54,9 +55,11 @@ interface Props {
   siteKey: string;
   /** Recibe el token al completar la verificación y '' cuando vence o falla. */
   onToken: (token: string) => void;
+  /** Nombre con el que Cloudflare agrupa las verificaciones en su panel. */
+  action?: string;
 }
 
-export default function Turnstile({ siteKey, onToken }: Props) {
+export default function Turnstile({ siteKey, onToken, action = 'login' }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
 
@@ -72,7 +75,7 @@ export default function Turnstile({ siteKey, onToken }: Props) {
           language: 'es',
           theme: 'light',
           size: 'flexible',
-          action: 'login',
+          action,
           callback: (token) => onToken(token),
           'expired-callback': () => onToken(''),
           'error-callback': () => {
@@ -94,7 +97,7 @@ export default function Turnstile({ siteKey, onToken }: Props) {
         }
       }
     };
-  }, [siteKey, onToken]);
+  }, [siteKey, onToken, action]);
 
   return (
     <div className="tt-turnstile">

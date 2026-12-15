@@ -12,8 +12,8 @@ para un entorno local (`docker compose up`) o de pruebas, con los usuarios de
 
 | Carpeta | Qué comprueba |
 | --- | --- |
-| `api/` | 52 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, quién administra usuarios (solo el Administrador, el Líder y el Back de Accesos), alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, y la toma automática con varios asesores a la vez. |
-| `navegador/` | 24 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
+| `api/` | 57 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, quién administra usuarios (solo el Administrador, el Líder y el Back de Accesos), alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, la toma automática con varios asesores a la vez, y la mesa de ayuda del ingreso (sin sesión y sin decir si una cédula existe). |
+| `navegador/` | 25 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, la mesa de ayuda del ingreso, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
 | `medicion/` | Mediciones que no aprueban ni reprueban por sí solas: tiempo de cada endpoint, tiempo y peso de cada pantalla, y memoria de la pestaña en un turno de 8 horas. |
 
 ## Cómo correrlas
@@ -50,7 +50,9 @@ Las pruebas hacen muchos ingresos y búsquedas seguidas. Con los límites por
 minuto de producción esperan y reintentan, y tardan más; para correrlas rápido
 sube `LOGIN_RATE_PER_MINUTE`, `SEARCH_RATE_PER_MINUTE`,
 `SEARCH_DETAIL_RATE_PER_MINUTE`, `FORM_RATE_PER_MINUTE` y
-`FORM_LOOKUP_RATE_PER_MINUTE` en el `.env` local.
+`FORM_LOOKUP_RATE_PER_MINUTE` en el `.env` local. Las de la mesa de ayuda envían
+unos 12 casos por corrida; si las repites varias veces en una hora, sube
+también `HELPDESK_RATE_PER_HOUR`.
 
 ## Mediciones
 

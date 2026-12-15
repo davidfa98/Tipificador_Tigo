@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, Checkbox, Form, Icon, Message } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, post } from '../api/client';
 import type { AuthConfig, MfaChallenge, Session } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import AuthShell from '../components/AuthShell';
+import MesaAyuda from '../components/MesaAyuda';
 import Turnstile from '../components/Turnstile';
 import { normalizeCedula } from '../lib/validation';
 
@@ -95,6 +96,7 @@ export default function Login() {
           else applySession(session);
         }}
         onRestart={backToPassword}
+        help={<MesaAyuda siteKey={siteKey} cedula={username} motivo="CODIGO_DOS_PASOS" />}
       />
     );
   }
@@ -171,6 +173,8 @@ export default function Login() {
         </Button>
         {waitingCheck && <p className="tt-hint tt-turnstile-hint">Completa la verificación de seguridad para ingresar.</p>}
       </Form>
+      {/* Fuera del formulario de ingreso: es otro formulario, en un modal. */}
+      <MesaAyuda siteKey={siteKey} cedula={username} />
     </AuthShell>
   );
 }
@@ -188,10 +192,13 @@ function MfaStep({
   challenge,
   onSession,
   onRestart,
+  help,
 }: {
   challenge: MfaChallenge;
   onSession: (session: Session) => void;
   onRestart: (message: string | null) => void;
+  /** Acceso a la mesa de ayuda, para quien no logra pasar del código. */
+  help: ReactNode;
 }) {
   const enroll = challenge.mode === 'enroll';
   const [code, setCode] = useState('');
@@ -314,6 +321,7 @@ function MfaStep({
           {codeField}
           {actions}
         </Form>
+        {help}
       </AuthShell>
     );
   }
@@ -356,6 +364,7 @@ function MfaStep({
         {codeField}
         {actions}
       </Form>
+      {help}
     </AuthShell>
   );
 }

@@ -382,3 +382,20 @@ export interface AuthConfig {
   /** Llave pública de Cloudflare Turnstile. null: sin verificación anti-bot. */
   turnstile_site_key: string | null;
 }
+
+/** Causa por la que alguien pide soporte desde la pantalla de ingreso. */
+export interface HelpDeskReason {
+  code: string;
+  label: string;
+  /** Consejo que puede resolver el problema sin enviar el caso. */
+  ayuda?: string;
+  /** La causa no se entiende sin una descripción. */
+  detalle_obligatorio: boolean;
+}
+
+/** Lo que ofrece el formulario de la mesa de ayuda (ruta pública). */
+export interface HelpDeskOptions {
+  motivos: HelpDeskReason[];
+  detalle_min: number;
+  detalle_max: number;
+}
