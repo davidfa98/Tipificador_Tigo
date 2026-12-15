@@ -23,7 +23,8 @@ func TestSchemaFileHasTheSameBlocks(t *testing.T) {
 	}
 	schema := string(raw)
 	for _, st := range []Step{RoleLider, HistorialActions, DropHabeas, OneOpenPerClient, CedulaUsernames,
-		RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes, TwoStepVerification} {
+		RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes, DropUnusedNameIndex,
+		TwoStepVerification} {
 		if !strings.Contains(schema, st.SQL+";") {
 			t.Errorf("database/schema.sql no tiene el bloque de %q tal como está en dbschema.go", st.Name)
 		}

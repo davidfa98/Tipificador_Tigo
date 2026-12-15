@@ -236,11 +236,26 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	u, err := scanUser(a.pool.QueryRow(ctx, userSelect+"WHERE u.username = $1", username))
 	if errors.Is(err, pgx.ErrNoRows) {
+		// Una cédula que no existe recibe las mismas respuestas que una
+		// cuenta real, incluido el bloqueo tras varios intentos: quien prueba
+		// cédulas no puede distinguir cuáles están registradas.
+		if a.unknownLocked(w, username) {
+			return
+		}
 		if _, busy := a.passwords.matches(ctx, dummyHash, in.Password); busy {
 			loginBusy(w)
 			return
 		}
 		a.failures.Hit(ip)
+		if a.unknown != nil {
+			a.unknown.Hit(username)
+			if blocked, _ := a.unknown.Blocked(username); blocked {
+				httpx.Error(w, http.StatusLocked, "account_locked",
+					fmt.Sprintf("Cuenta bloqueada por %d intentos fallidos. Intenta de nuevo en %d min.",
+						a.cfg.maxAttempts, int(a.cfg.lockDuration.Minutes())))
+				return
+			}
+		}
 		httpx.Error(w, http.StatusUnauthorized, "invalid_credentials", invalid)
 		return
 	}
@@ -277,7 +292,7 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		a.failures.Hit(ip)
 		if locked {
-			slog.Warn("cuenta bloqueada por intentos fallidos", "username", u.Username, "ip", ip)
+			slog.Warn("cuenta bloqueada por intentos fallidos", "usuario", u.ID, "ip", ip)
 			httpx.Error(w, http.StatusLocked, "account_locked",
 				fmt.Sprintf("Cuenta bloqueada por %d intentos fallidos. Intenta de nuevo en %d min.",
 					a.cfg.maxAttempts, int(a.cfg.lockDuration.Minutes())))
@@ -326,14 +341,32 @@ func (a *app) loginAllowed(w http.ResponseWriter, ip string) bool {
 	return true
 }
 
+// lockedMessage es lo que se le dice a quien intenta ingresar con una cuenta
+// bloqueada.
+func lockedMessage(wait time.Duration) string {
+	return fmt.Sprintf("Cuenta bloqueada por intentos fallidos. Intenta de nuevo en %d min o pide a tu supervisor que restablezca la contraseña.",
+		int(math.Ceil(wait.Minutes())))
+}
+
+// unknownLocked responde 423, igual que accountLocked, cuando una cédula que
+// no existe ya acumuló los intentos que bloquean una cuenta real.
+func (a *app) unknownLocked(w http.ResponseWriter, username string) bool {
+	if a.unknown == nil {
+		return false
+	}
+	blocked, wait := a.unknown.Blocked(username)
+	if blocked {
+		httpx.Error(w, http.StatusLocked, "account_locked", lockedMessage(wait))
+	}
+	return blocked
+}
+
 // accountLocked responde 423 si la cuenta está bloqueada por intentos fallidos.
 func accountLocked(w http.ResponseWriter, u userRecord) bool {
 	if u.LockedUntil == nil || !u.LockedUntil.After(time.Now()) {
 		return false
 	}
-	mins := int(math.Ceil(time.Until(*u.LockedUntil).Minutes()))
-	httpx.Error(w, http.StatusLocked, "account_locked",
-		fmt.Sprintf("Cuenta bloqueada por intentos fallidos. Intenta de nuevo en %d min o pide a tu supervisor que restablezca la contraseña.", mins))
+	httpx.Error(w, http.StatusLocked, "account_locked", lockedMessage(time.Until(*u.LockedUntil)))
 	return true
 }
 
@@ -414,6 +447,7 @@ func (a *app) handleLogout(w http.ResponseWriter, r *http.Request) {
 			hashToken(ck.Value)); err != nil {
 			slog.Error("no se pudo revocar la sesión", "err", err)
 		}
+		a.sessions.Forget()
 	}
 	a.setRefreshCookie(w, "", -1)
 	w.WriteHeader(http.StatusNoContent)
@@ -490,6 +524,7 @@ func (a *app) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	a.sessions.Forget()
 	u.MustChangePassword = false
 	a.issue(w, r, u, c.SessionID)
 }
@@ -526,7 +561,7 @@ func (a *app) bootstrapAdmin(ctx context.Context) error {
 		VALUES ($1, $2, 'Administrador', 'ADMINISTRADOR', TRUE)
 		ON CONFLICT (username) DO NOTHING`, username, string(hash))
 	if err == nil {
-		slog.Info("administrador inicial creado", "username", username)
+		slog.Info("administrador inicial creado")
 	}
 	return err
 }

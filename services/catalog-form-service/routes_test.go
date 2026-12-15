@@ -22,8 +22,12 @@ func newTestApp(t *testing.T) (http.Handler, func(role string) string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &app{cache: httpx.NewTTLCache[map[string][]item](time.Minute)}
-	a.cache.Set("active", map[string][]item{"REGIONAL": {{ID: 1, CatalogType: "REGIONAL", Code: "SUR", Label: "Sur", IsActive: true}}})
+	a := &app{cache: httpx.NewTTLCache[httpx.Encoded](time.Minute)}
+	active, err := encodeCatalogs([]item{{ID: 1, CatalogType: "REGIONAL", Code: "SUR", Label: "Sur", IsActive: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.cache.Set("active", active)
 	token := func(role string) string {
 		tok, _, err := auth.Sign(guard.Secret(), auth.Claims{UserID: 1, Username: "1000000001", Role: role, SessionID: "s"}, time.Minute)
 		if err != nil {

@@ -459,6 +459,25 @@ $$`,
 	Done: `SELECT to_regclass('solicitudes_abiertas_regional_idx') IS NOT NULL`,
 }
 
+// DropUnusedNameIndex retira solicitudes_nombre_idx (nombre_cliente
+// text_pattern_ops). Solo servía para buscar por el comienzo exacto del nombre
+// y la búsqueda es por cualquier parte del nombre, que resuelve el índice de
+// trigramas. Medido con 200 000 solicitudes: 13 MB que nunca se usaron y una
+// escritura de más en cada registro, toma y cierre.
+//
+// Ninguna versión lo consulta, así que se retira sin esperar al despliegue.
+var DropUnusedNameIndex = Step{
+	Name: "retiro del índice de nombre sin uso",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  DROP INDEX IF EXISTS solicitudes_nombre_idx;
+END
+$$`,
+	Done: `SELECT to_regclass('solicitudes_nombre_idx') IS NULL`,
+}
+
 // TwoStepVerification crea lo que necesita la verificación en dos pasos con
 // una app autenticadora (TOTP):
 //
@@ -560,7 +579,8 @@ $$`,
 // El cambio de nombre del rol Líder va primero: los permisos ya se siembran con
 // el nombre nuevo.
 func Common() []Step {
-	return []Step{RoleLider, RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes}
+	return []Step{RoleLider, RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes,
+		DropUnusedNameIndex}
 }
 
 // Names devuelve los nombres de los pasos, para mensajes y registros.

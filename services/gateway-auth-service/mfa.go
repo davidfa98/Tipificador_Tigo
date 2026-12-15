@@ -249,7 +249,7 @@ func (a *app) mfaFailed(w http.ResponseWriter, r *http.Request, u userRecord) {
 	}
 	a.failures.Hit(ip)
 	if locked {
-		slog.Warn("cuenta bloqueada por códigos de verificación errados", "username", u.Username, "ip", ip)
+		slog.Warn("cuenta bloqueada por códigos de verificación errados", "usuario", u.ID, "ip", ip)
 		httpx.Error(w, http.StatusLocked, "account_locked",
 			fmt.Sprintf("Cuenta bloqueada por %d intentos fallidos. Intenta de nuevo en %d min.",
 				a.cfg.maxAttempts, int(a.cfg.lockDuration.Minutes())))
@@ -340,7 +340,7 @@ func (a *app) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		a.mfaFailed(w, r, u)
 		return
 	}
-	slog.Info("ingreso con código de respaldo", "username", u.Username, "quedan", remaining)
+	slog.Info("ingreso con código de respaldo", "usuario", u.ID, "quedan", remaining)
 	a.startSession(w, r, u, func(s *sessionResponse) { s.BackupCodesRemaining = &remaining })
 }
 
@@ -410,7 +410,7 @@ func (a *app) handleMFAEnroll(w http.ResponseWriter, r *http.Request) {
 			"Tu verificación en dos pasos ya está configurada. Ingresa de nuevo con tu cédula y contraseña.")
 		return
 	}
-	slog.Info("verificación en dos pasos enrolada", "username", u.Username)
+	slog.Info("verificación en dos pasos enrolada", "usuario", u.ID)
 	u.MFAEnrolled = true
 	w.Header().Set("Cache-Control", "no-store")
 	a.startSession(w, r, u, func(s *sessionResponse) { s.BackupCodes = codes })

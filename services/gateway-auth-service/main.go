@@ -41,12 +41,20 @@ type app struct {
 	// perms es la matriz de permisos por rol. Este servicio es el único que la
 	// cambia; los demás la leen de la base.
 	perms *auth.DBPermissions
-	cfg   settings
+	// sessions comprueba que la sesión de cada token siga viva. Este servicio
+	// es el que revoca sesiones: al hacerlo olvida lo que recordaba, para que
+	// la revocación le aplique de inmediato.
+	sessions *auth.DBSessions
+	cfg      settings
 	// limiter limita los intentos de ingreso por dirección IP y por minuto.
 	limiter *ratelimit.Limiter
 	// failures cuenta los ingresos fallidos por dirección IP: al llegar al tope
 	// esa dirección queda bloqueada un rato, aunque pruebe con cédulas distintas.
 	failures *ratelimit.Limiter
+	// unknown cuenta los ingresos fallidos con cédulas que no existen, para
+	// responderles con el mismo bloqueo que a una cuenta real (ver
+	// handleLogin): así el bloqueo no revela qué cédulas están registradas.
+	unknown *ratelimit.Limiter
 	// turnstile es la verificación anti-bot del ingreso (opcional).
 	turnstile *turnstile
 	// passwords hace que las contraseñas se verifiquen por turnos, para que un
@@ -100,11 +108,17 @@ func run() error {
 	}
 	perms := auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5))
 	guard.WithPermissions(perms)
+	// Un token solo vale mientras su sesión siga viva: cerrar sesión,
+	// desactivar al usuario o restablecer su contraseña lo dejan sin efecto en
+	// segundos, sin esperar a que venza.
+	sessions := auth.NewDBSessions(pool, config.Seconds("SESSION_CHECK_SECONDS", 10))
+	guard.WithSessions(sessions)
 
 	a := &app{
-		pool:  pool,
-		guard: guard,
-		perms: perms,
+		pool:     pool,
+		guard:    guard,
+		perms:    perms,
+		sessions: sessions,
 		cfg: settings{
 			accessTTL:       config.Minutes("ACCESS_TOKEN_MINUTES", 10),
 			idleTimeout:     config.Minutes("SESSION_IDLE_MINUTES", 30),
@@ -116,6 +130,7 @@ func run() error {
 		limiter: ratelimit.New(config.Int("LOGIN_RATE_PER_MINUTE", 20), time.Minute),
 		failures: ratelimit.New(config.Int("LOGIN_IP_MAX_FAILURES", 100),
 			config.Minutes("LOGIN_IP_BLOCK_MINUTES", 15)),
+		unknown:   ratelimit.New(config.Int("LOGIN_MAX_ATTEMPTS", 5), config.Minutes("LOGIN_LOCK_MINUTES", 15)),
 		turnstile: ts,
 		passwords: newPasswordGate(config.Int("LOGIN_CONCURRENCY", 1), passwordGateWait),
 		mixto:     scope.MixtoEnabled(),

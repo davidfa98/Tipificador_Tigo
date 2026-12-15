@@ -43,9 +43,11 @@ type queueSnapshot struct {
 // solicitud.
 //
 // Todos los asesores consultan la cola cada pocos segundos, así que se
-// comparte una copia en caché de vida muy corta por alcance.
+// comparte una copia en caché de vida muy corta por alcance, ya serializada.
+// Si varios la piden a la vez cuando no está, la base recibe una sola
+// consulta. Y a quien ya tiene esa misma versión (If-None-Match) se le
+// responde 304 sin cuerpo.
 func (a *app) handleQueue(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	sc, err := a.scopeOf(r)
 	if err != nil {
 		httpx.Internal(w, r, err)
@@ -59,29 +61,28 @@ func (a *app) handleQueue(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, snap)
 		return
 	}
-	cacheKey := "cola:" + f.Key()
-	if cached, ok := a.queueCache.Get(cacheKey); ok {
-		httpx.JSON(w, http.StatusOK, cached)
-		return
-	}
-	where, args := f.Where("s", 2)
-	items, err := solicitud.List(ctx, a.pool, a.cipher,
-		" WHERE s.estado_gestion = 'PENDIENTE'"+where+" ORDER BY s.created_at ASC, s.id ASC LIMIT $1::int",
-		append([]any{a.queueMaxItems}, args...)...)
+	enc, err := a.queueCache.Load(r.Context(), "cola:"+f.Key(), func(ctx context.Context) (httpx.Encoded, error) {
+		where, args := f.Where("s", 2)
+		items, err := solicitud.List(ctx, a.pool, a.cipher,
+			" WHERE s.estado_gestion = 'PENDIENTE'"+where+" ORDER BY s.created_at ASC, s.id ASC LIMIT $1::int",
+			append([]any{a.queueMaxItems}, args...)...)
+		if err != nil {
+			return httpx.Encoded{}, err
+		}
+		snap.Items = solicitud.MaskAll(items)
+		where, args = f.Where("s", 1)
+		if err := a.pool.QueryRow(ctx,
+			"SELECT count(*) FROM solicitudes_cancelacion s WHERE s.estado_gestion = 'PENDIENTE'"+where,
+			args...).Scan(&snap.Total); err != nil {
+			return httpx.Encoded{}, err
+		}
+		return httpx.Encode(snap)
+	})
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	snap.Items = solicitud.MaskAll(items)
-	where, args = f.Where("s", 1)
-	if err := a.pool.QueryRow(ctx,
-		"SELECT count(*) FROM solicitudes_cancelacion s WHERE s.estado_gestion = 'PENDIENTE'"+where,
-		args...).Scan(&snap.Total); err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	a.queueCache.Set(cacheKey, snap)
-	httpx.JSON(w, http.StatusOK, snap)
+	httpx.WriteEncoded(w, r, enc, httpx.CacheNoStore)
 }
 
 // take ejecuta la toma dentro de una transacción y deja el rastro en el historial.

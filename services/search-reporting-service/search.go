@@ -145,7 +145,7 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		tooFast(w)
 		return
 	}
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	q := strings.TrimSpace(governance.Clean(r.URL.Query().Get("q")))
 	if q == "" || utf8.RuneCountInString(q) > 120 {
 		httpx.Error(w, http.StatusBadRequest, "invalid_query", "Escribe un documento, teléfono, nombre o ID de solicitud.")
 		return

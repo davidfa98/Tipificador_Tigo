@@ -428,6 +428,7 @@ func (a *app) handleMFAReset(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	a.sessions.Forget()
 	slog.Info("verificación en dos pasos reiniciada", "por", c.UserID, "usuario", target.ID)
 	a.respondMFAUser(w, r, target.ID)
 }

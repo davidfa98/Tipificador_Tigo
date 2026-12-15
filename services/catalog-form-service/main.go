@@ -22,7 +22,7 @@ const serviceName = "catalog-form-service"
 
 type app struct {
 	pool  *pgxpool.Pool
-	cache *httpx.TTLCache[map[string][]item]
+	cache *httpx.TTLCache[httpx.Encoded]
 }
 
 func main() {
@@ -51,6 +51,10 @@ func run() error {
 	defer pool.Close()
 	// Los permisos por rol se leen de la base en cada petición.
 	guard.WithPermissions(auth.NewDBPermissions(pool, config.Seconds("PERMISSIONS_CACHE_SECONDS", 5)))
+	// Un token solo vale mientras su sesión siga viva: cerrar sesión,
+	// desactivar al usuario o restablecer su contraseña lo dejan sin efecto en
+	// segundos, sin esperar a que venza.
+	guard.WithSessions(auth.NewDBSessions(pool, config.Seconds("SESSION_CHECK_SECONDS", 10)))
 	// Una base creada con una versión anterior se actualiza sola al arrancar.
 	// Este servicio puede atender aunque algún paso quede pendiente: mientras
 	// no exista la tabla de permisos rige la matriz inicial.
@@ -60,7 +64,7 @@ func run() error {
 
 	a := &app{
 		pool:  pool,
-		cache: httpx.NewTTLCache[map[string][]item](config.Seconds("CATALOG_CACHE_SECONDS", 30)),
+		cache: httpx.NewTTLCache[httpx.Encoded](config.Seconds("CATALOG_CACHE_SECONDS", 30)),
 	}
 
 	return httpx.Run(serviceName, 8082, a.routes(guard))
