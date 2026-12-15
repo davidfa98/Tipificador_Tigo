@@ -57,8 +57,12 @@ func (f *helpDeskFixture) count(where string, args ...any) int {
 func TestMesaDeAyudaGuardaElCaso(t *testing.T) {
 	f := newHelpDeskFixture(t)
 	cedula := f.cedula()
+	// Llega con puntos, espacios de más y caracteres que no son texto (un
+	// byte nulo haría fallar a la base): se guarda limpio.
 	body := helpDeskCase(cedula)
 	body["cedula"] = cedula[:1] + "." + cedula[1:4] + "." + cedula[4:]
+	body["nombre"] = "ana\x00 maría  pérez"
+	body["telefono"] = "300\x00 123 4567"
 	body["detalle"] = "  No recuerdo\x00 la clave.\r\n  La cambié   ayer. "
 	code, out, _ := helpDeskPost(t, f.a, "198.51.100.90", body)
 	if code != http.StatusCreated || !reflect.DeepEqual(out, map[string]any{"recibido": true}) {

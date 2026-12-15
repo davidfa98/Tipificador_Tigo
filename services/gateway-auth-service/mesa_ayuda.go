@@ -161,19 +161,21 @@ func (a *app) handleHelpDeskCase(w http.ResponseWriter, r *http.Request) {
 	if reason == nil {
 		errs["motivo"] = "Selecciona un motivo de la lista."
 	}
-	cedula := governance.NormalizeUsername(in.Cedula)
+	// Cada texto se limpia antes de validarlo: lo que no es texto se quita y
+	// lo que queda debe cumplir la regla del campo.
+	cedula := governance.NormalizeUsername(helpDeskClean(in.Cedula))
 	if !governance.ValidCedula(cedula) {
 		errs["cedula"] = governance.CedulaRuleMessage
 	}
 	// El nombre se guarda como el de los usuarios (Ana María Pérez). Se exige
 	// además que solo tenga letras, porque aquí lo escribe cualquiera.
-	nombre := governance.NormalizeLabel(in.Nombre)
+	nombre := governance.NormalizeLabel(helpDeskClean(in.Nombre))
 	if n := utf8.RuneCountInString(nombre); n < helpDeskNameMin || n > helpDeskNameMax ||
 		!governance.ValidName(governance.NormalizeName(nombre)) {
 		errs["nombre"] = fmt.Sprintf("Escribe tu nombre completo (%d a %d letras, sin números ni símbolos).",
 			helpDeskNameMin, helpDeskNameMax)
 	}
-	telefono := governance.NormalizePhone(in.Telefono)
+	telefono := governance.NormalizePhone(helpDeskClean(in.Telefono))
 	if !governance.ValidPhone(telefono) {
 		errs["telefono"] = "Debe tener exactamente 10 dígitos."
 	}
@@ -232,19 +234,22 @@ func (a *app) handleHelpDeskCase(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]bool{"recibido": true})
 }
 
-// cleanHelpDeskText prepara el detalle que escribe la persona: quita lo que no
-// es texto (bytes que no son UTF-8 y caracteres de control, entre ellos el
-// byte nulo, que la base no admite), une los espacios repetidos de cada línea
-// y recorta los extremos. Conserva los saltos de línea.
-func cleanHelpDeskText(s string) string {
-	s = strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\r\n", "\n")
-	s = strings.Map(func(r rune) rune {
+// helpDeskClean quita de lo que escribe la persona lo que no es texto: bytes
+// que no son UTF-8 y caracteres de control, entre ellos el byte nulo, que la
+// base no admite. Conserva los espacios y los saltos de línea.
+func helpDeskClean(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && !unicode.IsSpace(r) {
 			return -1
 		}
 		return r
-	}, s)
-	return governance.NormalizeObservation(s)
+	}, strings.ToValidUTF8(s, ""))
+}
+
+// cleanHelpDeskText prepara el detalle: lo limpia, une los espacios repetidos
+// de cada línea y recorta los extremos. Conserva los saltos de línea.
+func cleanHelpDeskText(s string) string {
+	return governance.NormalizeObservation(helpDeskClean(s))
 }
 
 // cleanHelpDeskMeta deja en una línea de texto válido, de máximo n caracteres,
