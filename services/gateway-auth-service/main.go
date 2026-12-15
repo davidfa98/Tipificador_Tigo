@@ -153,9 +153,10 @@ func run() error {
 	// ellos no arranca y, en un despliegue, sigue atendiendo la versión
 	// anterior. La regla de la cédula puede quedar pendiente si aún hay algún
 	// usuario con letras: se reintenta hasta que lo corrijan y mientras tanto
-	// ese usuario no ingresa.
+	// ese usuario no ingresa. El rol Back de Accesos tampoco frena el arranque:
+	// mientras la base no lo admita solo falla crear un usuario con ese rol.
 	steps := append([]dbschema.Step{dbschema.CedulaUsernames}, dbschema.Common()...)
-	steps = append(steps, dbschema.TwoStepVerification)
+	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack)
 	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.TwoStepVerification.Name}
 	if err := dbschema.Prepare(ctx, pool, steps, required, started, schemaRetryEvery); err != nil {
 		return err
@@ -195,9 +196,10 @@ func (a *app) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/mfa/verify", a.handleMFAVerify)
 	mux.HandleFunc("POST /api/auth/mfa/enroll", a.handleMFAEnroll)
 
-	// Usuarios: quien tenga el módulo en la matriz de permisos, cada uno dentro
-	// de su alcance: qué roles puede crear y administrar y, los supervisores,
-	// solo de su entidad o de su regional.
+	// Usuarios: el control de accesos está centralizado. Solo tienen el módulo
+	// el Administrador, el Líder y el Back de Accesos (para los demás roles la
+	// casilla es fija, ver auth.Locked), y cada uno administra los roles que
+	// puede crear (auth.CanManageRole), de cualquier entidad y regional.
 	u := auth.ModuleUsuarios
 	mux.Handle("GET /api/users", guard.RequireModule(u, a.handleListUsers))
 	mux.Handle("POST /api/users", guard.RequireModule(u, a.handleCreateUser))

@@ -53,7 +53,8 @@ func testApp(t *testing.T) (*app, context.Context) {
 		t.Fatal(err)
 	}
 	// La base de pruebas puede venir de una versión anterior del esquema.
-	if pending := dbschema.Apply(ctx, pool, append(dbschema.Common(), dbschema.TwoStepVerification), time.Hour); len(pending) > 0 {
+	steps := append(dbschema.Common(), dbschema.TwoStepVerification, dbschema.RoleBack)
+	if pending := dbschema.Apply(ctx, pool, steps, time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
 	// Sin copia en memoria: cada petición lee la matriz de permisos de la base.
@@ -230,7 +231,7 @@ type usersPage struct {
 }
 
 // El listado busca por nombre o cédula, filtra por rol y estado, pagina en la
-// base y nunca muestra usuarios fuera del alcance de quien consulta.
+// base y nunca muestra usuarios de un rol que quien consulta no administra.
 func TestListUsersSearchFiltersAndPages(t *testing.T) {
 	a, ctx := testApp(t)
 	f := newUserFixture(t, a, ctx)
@@ -241,10 +242,11 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 		t.Fatalf("se necesitan dos tiendas activas en el catálogo: %v %v", tiendas, err)
 	}
 	tigo, coltel := operations(t, a, ctx)
-	// Una regional propia con dos tiendas: el Supervisor Tienda es de la
-	// primera y administra también a los asesores de la segunda.
-	regional, propias := f.regional("Listado", 2)
+	// Una regional propia con dos tiendas, además de las del catálogo.
+	_, propias := f.regional("Listado", 2)
 	admin, _ := f.add("Administrador De Prueba", auth.RoleAdministrador, nil, true, "x")
+	lider, _ := f.add("Líder De Prueba", auth.RoleLider, nil, true, "x")
+	back, _ := f.add("Back De Prueba", auth.RoleBack, nil, true, "x")
 	supCall, _ := f.add("Supervisor Call De Prueba", auth.RoleSupervisorCall, nil, true, "x")
 	f.setEntidad(supCall, &tigo)
 	supTienda, _ := f.add("Supervisor Tienda De Prueba", auth.RoleSupervisorTienda, &propias[0], true, "x")
@@ -383,54 +385,56 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 		}
 	}
 
-	// Alcance: cada supervisor solo ve los roles que administra y, dentro de
-	// ellos, a los de su entidad o de su regional. El filtro lo pone el
-	// servidor: no hay parámetro que lo amplíe.
-	supCallTok := f.token(supCall, auth.RoleSupervisorCall, nil)
-	if got := list(supCallTok, q("q", f.tag)); got.Total != 30 {
-		t.Errorf("el Supervisor Call de Tigo debía ver solo a los 30 asesores de Tigo: %d", got.Total)
-	}
-	for _, u := range list(supCallTok, q("page_size", "100")).Users {
-		if u.Role != auth.RoleAsesorCall || u.EntidadID == nil || *u.EntidadID != tigo {
-			t.Fatalf("el Supervisor Call de Tigo vio un usuario fuera de su alcance: %+v", u)
-		}
-	}
-	for name, params := range map[string]url.Values{
-		"asesores de tienda":   q("q", f.tag, "role", auth.RoleAsesorTienda),
-		"asesores de Coltel":   q("q", f.tag, "entidad", fmt.Sprint(coltel)),
-		"asesores sin entidad": q("q", f.tag, "entidad", entidadMixto),
-		"otros supervisores":   q("q", f.tag, "role", auth.RoleSupervisorCall),
+	// El Líder y el Back de Accesos ven a los supervisores y a los asesores de
+	// todas las entidades y regionales, y a nadie más. El filtro por rol lo pone
+	// el servidor: no hay parámetro que lo amplíe.
+	for nombre, tok := range map[string]string{
+		"el Líder": f.token(lider, auth.RoleLider, nil), "el Back de Accesos": f.token(back, auth.RoleBack, nil),
 	} {
-		if got := list(supCallTok, params); got.Total != 0 || len(got.Users) != 0 {
-			t.Errorf("el Supervisor Call de Tigo no debía ver %s: %d", name, got.Total)
+		if got := list(tok, q("q", f.tag)); got.Total != 50 {
+			t.Errorf("%s debía ver a los 50 asesores de la prueba, de todas las entidades y tiendas: %d", nombre, got.Total)
+		}
+		for _, u := range list(tok, q("page_size", "100")).Users {
+			if !slices.Contains(operativos, u.Role) {
+				t.Fatalf("%s vio a un usuario de un rol que no administra: %+v", nombre, u)
+			}
+		}
+		for _, role := range []string{auth.RoleAdministrador, auth.RoleLider, auth.RoleBack} {
+			if got := list(tok, q("role", role)); got.Total != 0 || len(got.Users) != 0 {
+				t.Errorf("%s no debía ver usuarios con rol %s: %d", nombre, role, got.Total)
+			}
+		}
+		if got := list(tok, q("q", "De Prueba", "role", auth.RoleSupervisorTienda)); got.Total < 1 {
+			t.Errorf("%s debía ver a los supervisores: %d", nombre, got.Total)
 		}
 	}
-	// El Supervisor Tienda ve a los asesores de las tiendas de su regional.
-	supTiendaTok := f.token(supTienda, auth.RoleSupervisorTienda, &propias[0])
-	if got := list(supTiendaTok, q("q", f.tag)); got.Total != 4 {
-		t.Errorf("el Supervisor Tienda debía ver solo a los 4 asesores de su regional: %d", got.Total)
-	}
-	for _, u := range list(supTiendaTok, q("page_size", "100")).Users {
-		if u.Role != auth.RoleAsesorTienda || u.RegionalID == nil || *u.RegionalID != regional {
-			t.Fatalf("el Supervisor Tienda vio un usuario fuera de su alcance: %+v", u)
+	// El Administrador sí ve a quienes administran usuarios.
+	for _, role := range []string{auth.RoleLider, auth.RoleBack} {
+		if got := list(adminTok, q("q", "De Prueba", "role", role)); got.Total < 1 {
+			t.Errorf("el Administrador debía ver a los usuarios con rol %s: %d", role, got.Total)
 		}
-	}
-	if got := list(supTiendaTok, q("q", f.tag, "role", auth.RoleAsesorCall)); got.Total != 0 {
-		t.Errorf("el Supervisor Tienda no debía ver asesores de Call Center: %d", got.Total)
-	}
-	// Sin el módulo Usuarios en la matriz, no entra.
-	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, false)
-	if code, _ := request(t, handler, supTiendaTok, http.MethodGet, "/api/users", nil); code != http.StatusForbidden {
-		t.Fatalf("sin el módulo Usuarios el Supervisor Tienda no debía listar usuarios: %d", code)
 	}
 
-	// Los asesores no tienen acceso al módulo.
-	req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
-	req.Header.Set("Authorization", "Bearer "+f.token(admin, auth.RoleAsesorCall, nil))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("un asesor no debía poder listar usuarios: %d", rec.Code)
+	// Control de accesos centralizado: ni los supervisores ni los asesores
+	// listan usuarios, ni siquiera a los de su entidad o de su regional, aunque
+	// la matriz guardada les marque el módulo.
+	for _, role := range operativos {
+		grant(t, a, ctx, role, auth.ModuleUsuarios, true)
+	}
+	for nombre, tok := range map[string]string{
+		"el Supervisor Call":   f.token(supCall, auth.RoleSupervisorCall, nil),
+		"el Supervisor Tienda": f.token(supTienda, auth.RoleSupervisorTienda, &propias[0]),
+		"un Asesor Call":       f.token(admin, auth.RoleAsesorCall, nil),
+		"un Asesor Tienda":     f.token(admin, auth.RoleAsesorTienda, &propias[0]),
+	} {
+		if code, out := request(t, handler, tok, http.MethodGet, "/api/users?q="+f.tag, nil); code != http.StatusForbidden || out["users"] != nil {
+			t.Errorf("%s no debía listar usuarios: %d %v", nombre, code, out)
+		}
+	}
+	// Al Líder sí se le puede quitar el módulo desde la matriz.
+	grant(t, a, ctx, auth.RoleLider, auth.ModuleUsuarios, false)
+	if code, _ := request(t, handler, f.token(lider, auth.RoleLider, nil), http.MethodGet, "/api/users", nil); code != http.StatusForbidden {
+		t.Fatalf("sin el módulo Usuarios el Líder no debía listar usuarios: %d", code)
 	}
 }
 

@@ -60,7 +60,9 @@ func newFixture(t *testing.T, matrix auth.Matrix) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if pending := dbschema.Apply(ctx, pool, dbschema.Common(), time.Hour); len(pending) > 0 {
+	// El rol Back de Accesos lo crea el gateway; las pruebas lo necesitan para
+	// comprobar que no entra a Búsqueda ni a Informes.
+	if pending := dbschema.Apply(ctx, pool, append(dbschema.Common(), dbschema.RoleBack), time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
 	guard, err := auth.NewGuard("secreto-de-prueba-con-mas-de-32-caracteres")
@@ -276,6 +278,25 @@ func TestBusquedaConDatosOcultosParaTodosLosRoles(t *testing.T) {
 	secrets := []string{c.documento, c.telefono1, c.telefono2, c.qr, "ROSALBA", "QUINTERO", "ZULUAGA"}
 
 	for _, role := range auth.AllRoles {
+		// El Back de Accesos solo administra usuarios: no entra a Búsqueda.
+		if role == auth.RoleBack {
+			tok := f.token(f.user(role, nil), role)
+			for _, path := range []string{
+				"/api/search?" + url.Values{"q": {c.documento}, "by": {"documento"}}.Encode(),
+				fmt.Sprintf("/api/search/solicitudes/%d", c.id),
+			} {
+				code, _, raw := f.get(tok, path)
+				if code != http.StatusForbidden {
+					t.Fatalf("%s como %s: respondió %d, se esperaba 403", path, role, code)
+				}
+				for _, secret := range secrets {
+					if strings.Contains(raw, secret) {
+						t.Fatalf("%s como %s: la respuesta trae %q", path, role, secret)
+					}
+				}
+			}
+			continue
+		}
 		// Cada rol dentro de su alcance: los de Call Center, de la entidad de la
 		// solicitud; los de tienda, de su regional. El asesor que la tiene
 		// asignada tampoco la ve completa en Búsqueda.
@@ -374,8 +395,13 @@ func TestBusquedaEInformesPorRol(t *testing.T) {
 	informes := []string{auth.RoleAdministrador, auth.RoleLider, auth.RoleSupervisorCall, auth.RoleSupervisorTienda}
 	for _, role := range auth.AllRoles {
 		tok := f.token(f.user(role, callEntity(role, tigo)), role)
-		if code, _, _ := f.get(tok, "/api/search?q=1234567890"); code != http.StatusOK {
-			t.Errorf("búsqueda como %s: respondió %d, se esperaba 200", role, code)
+		// Todos buscan, menos el Back de Accesos, que solo administra usuarios.
+		busca := http.StatusOK
+		if role == auth.RoleBack {
+			busca = http.StatusForbidden
+		}
+		if code, _, _ := f.get(tok, "/api/search?q=1234567890"); code != busca {
+			t.Errorf("búsqueda como %s: respondió %d, se esperaba %d", role, code, busca)
 		}
 		want := http.StatusForbidden
 		if slices.Contains(informes, role) {

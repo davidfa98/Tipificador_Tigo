@@ -115,8 +115,9 @@ func (a *app) profileOf(ctx context.Context, u userRecord) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	// Sin el módulo Usuarios el rol no crea a nadie, aunque la jerarquía de
-	// roles se lo permitiría si el Administrador se lo vuelve a activar.
+	// Sin el módulo Usuarios el rol no crea a nadie. Es el caso de un Líder al
+	// que el Administrador se lo haya quitado: la jerarquía de roles se lo
+	// permitiría si se lo vuelve a activar.
 	roles := []string{}
 	if matrix.Allowed(u.Role, auth.ModuleUsuarios) {
 		roles = append(roles, auth.CreatableRoles(u.Role)...)
@@ -344,7 +345,7 @@ func (a *app) loginAllowed(w http.ResponseWriter, ip string) bool {
 // lockedMessage es lo que se le dice a quien intenta ingresar con una cuenta
 // bloqueada.
 func lockedMessage(wait time.Duration) string {
-	return fmt.Sprintf("Cuenta bloqueada por intentos fallidos. Intenta de nuevo en %d min o pide a tu supervisor que restablezca la contraseña.",
+	return fmt.Sprintf("Cuenta bloqueada por intentos fallidos. Intenta de nuevo en %d min o pide a tu supervisor que solicite el restablecimiento de la contraseña.",
 		int(math.Ceil(wait.Minutes())))
 }
 

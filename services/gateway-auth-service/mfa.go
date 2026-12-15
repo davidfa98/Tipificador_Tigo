@@ -103,9 +103,10 @@ func (a *app) parseChallenge(token, mode string) (*mfaClaims, error) {
 }
 
 // mfaDefaultRequired es el estado inicial por rol: obligatoria para el
-// Administrador y el Líder. Debe coincidir con lo que siembra el paso
-// "verificación en dos pasos" de shared/dbschema.
-var mfaDefaultRequired = []string{auth.RoleAdministrador, auth.RoleLider}
+// Administrador, el Líder y el Back de Accesos, que son quienes administran
+// usuarios. Debe coincidir con lo que siembran los pasos "verificación en dos
+// pasos" y "rol Back de Accesos" de shared/dbschema.
+var mfaDefaultRequired = []string{auth.RoleAdministrador, auth.RoleLider, auth.RoleBack}
 
 // mfaRequiredExpr dice, en SQL, si a un usuario (u, con su fila s de
 // mfa_role_settings) se le pide la verificación: siempre al Administrador,

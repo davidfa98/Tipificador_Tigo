@@ -35,12 +35,15 @@ func ValidModule(module string) bool {
 // Matrix es la matriz de permisos: rol -> módulo -> permitido.
 type Matrix map[string]map[string]bool
 
-// defaults es la matriz inicial. Debe coincidir con la que siembra el paso
-// "permisos por rol" de shared/dbschema (una prueba lo verifica).
+// defaults es la matriz inicial. En las casillas configurables debe coincidir
+// con la que siembra el paso "permisos por rol" de shared/dbschema (una prueba
+// lo verifica). Las casillas fijas las decide Locked, sin importar lo que haya
+// guardado en la base.
 var defaults = map[string][]string{
 	RoleLider:            {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
-	RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
-	RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
+	RoleBack:             {ModuleUsuarios},
+	RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes},
+	RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes},
 	RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},
 	RoleAsesorTienda:     {ModuleFormulario, ModuleBusqueda},
 }
@@ -49,14 +52,20 @@ var defaults = map[string][]string{
 //
 //   - El Administrador siempre tiene todos los módulos, para que nunca quede
 //     bloqueado fuera de la plataforma.
+//   - El Back de Accesos solo administra usuarios: tiene siempre el módulo
+//     Usuarios y ningún otro, para que quien entrega los accesos no vea ni
+//     gestione solicitudes de clientes.
 //   - Bloqueo duro de gestión: el Asesor Tienda y el Supervisor Tienda nunca
 //     gestionan una solicitud ni cambian su estado.
-//   - Los asesores no administran usuarios: no tienen a quién crear y abrirles
-//     el módulo sería una vía de escalamiento de privilegios.
+//   - Control de accesos centralizado: los supervisores y los asesores no
+//     administran usuarios. Abrirles el módulo sería una vía de escalamiento
+//     de privilegios.
 func Locked(role, module string) (locked, allowed bool) {
 	switch {
 	case role == RoleAdministrador:
 		return true, true
+	case role == RoleBack:
+		return true, module == ModuleUsuarios
 	case module == ModuleGestion && (role == RoleAsesorTienda || role == RoleSupervisorTienda):
 		return true, false
 	case module == ModuleUsuarios && len(creatable[role]) == 0:
@@ -71,10 +80,12 @@ func LockReason(role, module string) string {
 	switch {
 	case role == RoleAdministrador:
 		return "El Administrador siempre conserva acceso total."
+	case role == RoleBack:
+		return "El Back de Accesos solo administra usuarios."
 	case module == ModuleGestion && (role == RoleAsesorTienda || role == RoleSupervisorTienda):
 		return "Bloqueo de seguridad: los roles de tienda no gestionan solicitudes."
 	case module == ModuleUsuarios && len(creatable[role]) == 0:
-		return "Los asesores no administran usuarios."
+		return "Control de accesos centralizado: solo el Administrador, el Líder y el Back de Accesos administran usuarios."
 	}
 	return ""
 }

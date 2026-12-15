@@ -241,8 +241,11 @@ $$`,
 // RolePermissions crea la matriz de permisos por rol (qué módulos usa cada
 // rol) y el historial de sus cambios, con la matriz inicial. El Administrador
 // no tiene filas: siempre conserva acceso total y la base ni siquiera admite
-// restringirlo. Administran usuarios el Administrador, el Líder y los dos
-// supervisores, cada uno dentro de su alcance.
+// restringirlo. Tampoco las tiene el Back de Accesos, cuyos módulos son fijos.
+//
+// Las filas de Usuarios de los dos supervisores se siembran en TRUE, como en
+// las versiones anteriores, pero ya no deciden nada: el control de accesos
+// está centralizado y esa casilla es fija en el código (auth.Locked).
 var RolePermissions = Step{
 	Name: "permisos por rol",
 	SQL: `DO $$
@@ -569,6 +572,59 @@ $$`,
 	          AND EXISTS (
 	                SELECT 1 FROM pg_constraint
 	                 WHERE conname = 'users_mfa_secret_chk' AND conrelid = to_regclass('users'))`,
+}
+
+// RoleBack admite en la base el rol Back de Accesos (BACK), dedicado a crear y
+// administrar usuarios: lo agrega a los roles válidos de un usuario y a los
+// de la verificación en dos pasos, donde nace exigida para él, porque quien
+// entrega los accesos de los demás debe entrar con el segundo paso.
+//
+// No toca role_permissions: los módulos del Back de Accesos son fijos (solo
+// Usuarios) y, como los del Administrador, no se guardan en la matriz. Tampoco
+// cambia las casillas de Usuarios de los supervisores, que desde esta versión
+// son fijas en el código (auth.Locked): lo guardado se conserva tal cual, por
+// si hay que volver a la versión anterior.
+//
+// Solo lo usa gateway-auth-service, y va después de "verificación en dos
+// pasos", que crea la tabla mfa_role_settings.
+var RoleBack = Step{
+	Name: "rol Back de Accesos",
+	SQL: `DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_role_chk' AND conrelid = to_regclass('users')
+       AND pg_get_constraintdef(oid) LIKE '%BACK%') THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_chk;
+    ALTER TABLE users ADD CONSTRAINT users_role_chk CHECK (role IN (
+      'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+      'ASESOR_CALL', 'ASESOR_TIENDA'));
+  END IF;
+  IF to_regclass('mfa_role_settings') IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+       WHERE conname = 'mfa_role_settings_role_chk' AND conrelid = to_regclass('mfa_role_settings')
+         AND pg_get_constraintdef(oid) LIKE '%BACK%') THEN
+      ALTER TABLE mfa_role_settings DROP CONSTRAINT IF EXISTS mfa_role_settings_role_chk;
+      ALTER TABLE mfa_role_settings ADD CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
+        'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+        'ASESOR_CALL', 'ASESOR_TIENDA'));
+    END IF;
+    INSERT INTO mfa_role_settings (role, required) VALUES ('BACK', TRUE)
+    ON CONFLICT (role) DO NOTHING;
+  END IF;
+END
+$$`,
+	Done: `SELECT EXISTS (
+		SELECT 1 FROM pg_constraint
+		 WHERE conname = 'users_role_chk' AND conrelid = to_regclass('users')
+		   AND pg_get_constraintdef(oid) LIKE '%BACK%')
+	   AND (to_regclass('mfa_role_settings') IS NULL OR EXISTS (
+		SELECT 1 FROM pg_constraint
+		 WHERE conname = 'mfa_role_settings_role_chk' AND conrelid = to_regclass('mfa_role_settings')
+		   AND pg_get_constraintdef(oid) LIKE '%BACK%'))`,
 }
 
 // Common son los ajustes que necesitan todos los servicios: los permisos por

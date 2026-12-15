@@ -61,7 +61,7 @@ func newMFAFixture(t *testing.T) *mfaFixture {
 func (m *mfaFixture) resetSettings() {
 	m.t.Helper()
 	if _, err := m.a.pool.Exec(m.ctx, `
-		UPDATE mfa_role_settings SET required = role IN ('ADMINISTRADOR', 'LIDER'), updated_by_user_id = NULL`); err != nil {
+		UPDATE mfa_role_settings SET required = role IN ('ADMINISTRADOR', 'LIDER', 'BACK'), updated_by_user_id = NULL`); err != nil {
 		m.t.Fatal(err)
 	}
 }
@@ -408,6 +408,36 @@ func TestVerificacionPorRolYListaDeExclusion(t *testing.T) {
 	}
 }
 
+// Quien entrega los accesos de los demás entra con el segundo paso: la
+// verificación nace exigida para el Back de Accesos. Como la de cualquier rol
+// distinto del Administrador, se puede apagar y queda en el historial.
+func TestBackDeAccesosEntraConVerificacion(t *testing.T) {
+	m := newMFAFixture(t)
+	_, _, admin := m.user(auth.RoleAdministrador)
+	_, cedula, _ := m.user(auth.RoleBack)
+
+	m.challenge(cedula, mfaModeEnroll)
+	m.enroll(cedula)
+	ch := m.challenge(cedula, mfaModeVerify)
+	if ch["qr"] != nil || ch["secret"] != nil {
+		t.Fatalf("ya enrolado no se debía volver a mostrar el QR: %v", ch)
+	}
+
+	code, out := request(t, m.h, admin, http.MethodPut, "/api/mfa/roles", map[string]any{"roles": map[string]bool{auth.RoleBack: false}})
+	if code != http.StatusOK || out["changes"] != float64(1) {
+		t.Fatalf("apagar la del Back de Accesos: %d %v", code, out)
+	}
+	code, out = m.login(cedula)
+	user, _ := out["user"].(map[string]any)
+	if code != http.StatusOK || out["access_token"] == nil || user["role"] != auth.RoleBack {
+		t.Fatalf("con el rol apagado debía entrar solo con la contraseña: %d %v", code, out)
+	}
+	// Entra directo a lo único que tiene: el módulo Usuarios.
+	if mods := user["modules"].([]any); len(mods) != 1 || mods[0] != auth.ModuleUsuarios {
+		t.Fatalf("el Back de Accesos solo debía tener el módulo Usuarios: %v", mods)
+	}
+}
+
 // El Líder reinicia la verificación de quien perdió el celular: se borran su
 // secreto y sus códigos, se cierran sus sesiones y en el siguiente ingreso se
 // enrola de nuevo. La de un Administrador solo la reinicia otro Administrador.
@@ -481,11 +511,15 @@ func TestVerificacionSoloAdministradorYLider(t *testing.T) {
 	if code, _ := request(t, m.h, "", http.MethodGet, "/api/mfa/settings", nil); code != http.StatusUnauthorized {
 		t.Errorf("sin sesión debía responder 401: %d", code)
 	}
-	// La vista de la configuración: el Administrador fijo y el Líder encendido.
+	// La vista de la configuración: el Administrador fijo, y el Líder y el Back
+	// de Accesos encendidos.
 	_, out := request(t, m.h, toks[auth.RoleLider], http.MethodGet, "/api/mfa/settings", nil)
+	if len(out["roles"].([]any)) != len(auth.AllRoles) {
+		t.Errorf("la configuración debía traer todos los roles: %v", out["roles"])
+	}
 	for _, raw := range out["roles"].([]any) {
 		r := raw.(map[string]any)
-		want := r["role"] == auth.RoleAdministrador || r["role"] == auth.RoleLider
+		want := r["role"] == auth.RoleAdministrador || r["role"] == auth.RoleLider || r["role"] == auth.RoleBack
 		if r["required"] != want || (r["locked"] == true) != (r["role"] == auth.RoleAdministrador) {
 			t.Errorf("estado inicial inesperado: %v", r)
 		}

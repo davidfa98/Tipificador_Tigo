@@ -92,8 +92,9 @@ func TestRutasPorRolConLaMatrizInicial(t *testing.T) {
 }
 
 // BLOQUEO DURO: aunque la matriz les concediera todo, el Asesor Tienda y el
-// Supervisor Tienda nunca ejecutan acciones de gestión. Los demás roles sí
-// pueden recibir el módulo desde "Roles y permisos".
+// Supervisor Tienda nunca ejecutan acciones de gestión, y el Back de Accesos
+// (que solo administra usuarios) no entra ni a Gestión ni al Formulario. Los
+// demás roles sí pueden recibir esos módulos desde "Roles y permisos".
 func TestBloqueoDuroDeGestionParaRolesDeTienda(t *testing.T) {
 	todo := auth.Matrix{}
 	for _, role := range auth.AllRoles {
@@ -103,9 +104,10 @@ func TestBloqueoDuroDeGestionParaRolesDeTienda(t *testing.T) {
 		}
 	}
 	h, token := routesApp(t, todo)
+	sinGestion := []string{auth.RoleAsesorTienda, auth.RoleSupervisorTienda, auth.RoleBack}
 	for _, role := range auth.AllRoles {
 		want := http.StatusBadRequest
-		if role == auth.RoleAsesorTienda || role == auth.RoleSupervisorTienda {
+		if slices.Contains(sinGestion, role) {
 			want = http.StatusForbidden
 		}
 		for _, rt := range gestionRoutes {
@@ -113,9 +115,11 @@ func TestBloqueoDuroDeGestionParaRolesDeTienda(t *testing.T) {
 				t.Errorf("%s como %s con todos los permisos: respondió %d, se esperaba %d", rt.nombre, role, got, want)
 			}
 		}
-		// El formulario, en cambio, sí queda abierto a quien lo tenga en la matriz.
-		if got := probe(h, http.MethodPost, "/api/solicitudes", "{", token(role)); got == http.StatusForbidden {
-			t.Errorf("registrar como %s con el módulo activo: no debía responder 403", role)
+		// El formulario, en cambio, sí queda abierto a quien lo tenga en la
+		// matriz, menos al Back de Accesos.
+		got := probe(h, http.MethodPost, "/api/solicitudes", "{", token(role))
+		if cerrado := role == auth.RoleBack; cerrado != (got == http.StatusForbidden) {
+			t.Errorf("registrar como %s con el módulo activo: respondió %d (¿cerrado? %v)", role, got, cerrado)
 		}
 	}
 }

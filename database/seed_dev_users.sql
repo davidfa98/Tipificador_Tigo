@@ -10,6 +10,8 @@
 -- Entidad: aplica solo a Call Center. Hay un Supervisor Call y un Asesor Call
 -- por cada entidad (Tigo y Coltel). Los demás roles no tienen entidad. Los de
 -- tienda quedan limitados a la regional de su tienda.
+--
+-- Solo el Administrador, el Líder y el Back de Accesos administran usuarios.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -28,6 +30,7 @@ FROM (VALUES
   ('1000000006', 'Asesor Call Dos',          'ASESOR_CALL',       NULL,       'TIGO'),
   ('1000000007', 'Asesor Tienda Bogota',     'ASESOR_TIENDA',     'BOGOTA',   NULL),
   ('1000000008', 'Asesor Tienda Medellin',   'ASESOR_TIENDA',     'MEDELLIN', NULL),
-  ('1000000009', 'Supervisor Call Coltel',   'SUPERVISOR_CALL',   NULL,       'COLTEL')
+  ('1000000009', 'Supervisor Call Coltel',   'SUPERVISOR_CALL',   NULL,       'COLTEL'),
+  ('1000000010', 'Back De Accesos',          'BACK',              NULL,       NULL)
 ) AS u (username, full_name, role, tienda_code, entidad_code)
 ON CONFLICT (username) DO NOTHING;
