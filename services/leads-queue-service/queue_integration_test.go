@@ -327,12 +327,20 @@ func TestLaColaYLosFiltrosPorAlcanceUsanIndices(t *testing.T) {
 
 	// Dos entidades, varias regionales, 40.000 cerradas a lo largo de un año y
 	// 400 abiertas recientes, copiadas de una solicitud válida.
+	//
+	// Las regionales se leen con FOR KEY SHARE: las pruebas de otros servicios
+	// corren al mismo tiempo sobre la misma base y crean y borran regionales
+	// propias. Sin ese bloqueo, una de ellas podía desaparecer entre esta
+	// lectura y la carga de abajo, que fallaba por la llave foránea. Así, quien
+	// la quiera borrar espera a que esta transacción termine.
 	var tigo, coltel int64
 	var regionales []int64
 	if err := tx.QueryRow(ctx, `
 		SELECT (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' AND code = 'TIGO'),
 		       (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' AND code = 'COLTEL'),
-		       (SELECT array_agg(id ORDER BY id) FROM catalog_items WHERE catalog_type = 'REGIONAL' AND is_active)`).
+		       (SELECT array_agg(r.id ORDER BY r.id)
+		          FROM (SELECT id FROM catalog_items
+		                 WHERE catalog_type = 'REGIONAL' AND is_active FOR KEY SHARE) r)`).
 		Scan(&tigo, &coltel, &regionales); err != nil || len(regionales) < 2 {
 		t.Fatalf("se necesitan las operaciones TIGO y COLTEL y dos regionales: %v %v", regionales, err)
 	}
