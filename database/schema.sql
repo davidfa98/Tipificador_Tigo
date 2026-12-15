@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS users (
   mfa_last_step        BIGINT,
   mfa_failed_attempts  INTEGER     NOT NULL DEFAULT 0,
   CONSTRAINT users_role_chk CHECK (role IN (
-    'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+    'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
     'ASESOR_CALL', 'ASESOR_TIENDA')),
   CONSTRAINT users_mfa_secret_chk CHECK (
     mfa_secret IS NULL OR mfa_secret ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
@@ -618,6 +618,43 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
   PERFORM set_config('lock_timeout', '5s', true);
   DROP INDEX IF EXISTS solicitudes_nombre_idx;
+END
+$$;
+
+-- 5.12 Rol Back de Accesos (BACK): un rol dedicado a crear y administrar
+-- usuarios. El control de accesos queda centralizado en el Administrador, el
+-- Líder y el Back de Accesos; los supervisores ya no administran usuarios. Se
+-- agrega a los roles válidos de un usuario y a los de la verificación en dos
+-- pasos, donde nace exigida para él. No tiene filas en role_permissions: sus
+-- módulos son fijos (solo Usuarios). Las casillas de Usuarios de los
+-- supervisores se conservan como estaban, pero ya no deciden nada: son fijas
+-- en la aplicación.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_role_chk' AND conrelid = to_regclass('users')
+       AND pg_get_constraintdef(oid) LIKE '%BACK%') THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_chk;
+    ALTER TABLE users ADD CONSTRAINT users_role_chk CHECK (role IN (
+      'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+      'ASESOR_CALL', 'ASESOR_TIENDA'));
+  END IF;
+  IF to_regclass('mfa_role_settings') IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+       WHERE conname = 'mfa_role_settings_role_chk' AND conrelid = to_regclass('mfa_role_settings')
+         AND pg_get_constraintdef(oid) LIKE '%BACK%') THEN
+      ALTER TABLE mfa_role_settings DROP CONSTRAINT IF EXISTS mfa_role_settings_role_chk;
+      ALTER TABLE mfa_role_settings ADD CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
+        'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
+        'ASESOR_CALL', 'ASESOR_TIENDA'));
+    END IF;
+    INSERT INTO mfa_role_settings (role, required) VALUES ('BACK', TRUE)
+    ON CONFLICT (role) DO NOTHING;
+  END IF;
 END
 $$;
 

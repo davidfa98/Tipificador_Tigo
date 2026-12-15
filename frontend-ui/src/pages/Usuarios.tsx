@@ -64,22 +64,15 @@ export default function Usuarios() {
     { key: 'permisos' as const, label: 'Roles y permisos', show: isAdmin },
     { key: 'verificacion' as const, label: 'Verificación en dos pasos', show: canMfa },
   ].filter((t) => t.show);
-  // Alcance de quien administra. Un Supervisor Call solo administra usuarios de
-  // su entidad y un Supervisor Tienda solo los de su regional: se asignan solas
-  // y no se pueden cambiar. El servidor lo exige en cada petición.
-  const fixedEntidad = me.role === 'SUPERVISOR_CALL' ? me.entidad_id : null;
-  const fixedRegional = me.role === 'SUPERVISOR_TIENDA' ? me.regional_id : null;
-  // Supervisor Tienda cuya tienda no tiene regional: solo su propia tienda.
-  const fixedTienda = me.role === 'SUPERVISOR_TIENDA' && me.regional_id == null ? me.tienda_id : null;
+  // Control de accesos centralizado: solo administran usuarios el
+  // Administrador, el Líder y el Back de Accesos, y lo hacen para todas las
+  // entidades y regionales. El servidor lo exige en cada petición.
   const managesCall = roles.some(usesEntidad);
   // Entidades: las operaciones del catálogo. Mixto solo si está activado.
   const operaciones = (catalogs?.OPERACION ?? []).map((o) => ({ key: String(o.id), value: String(o.id), text: o.label }));
-  const entidadOptions =
-    fixedEntidad != null
-      ? [{ key: String(fixedEntidad), value: String(fixedEntidad), text: me.entidad ?? '' }]
-      : me.mixto_enabled
-        ? [{ key: MIXTO, value: MIXTO, text: 'Mixto (todas las operaciones)' }, ...operaciones]
-        : operaciones;
+  const entidadOptions = me.mixto_enabled
+    ? [{ key: MIXTO, value: MIXTO, text: 'Mixto (todas las operaciones)' }, ...operaciones]
+    : operaciones;
   const regionalOptions = (catalogs?.REGIONAL ?? []).map((r) => ({ key: r.id, value: r.id, text: r.label }));
   // El servidor busca, filtra y pagina: la pantalla solo guarda la página visible.
   const [data, setData] = useState<UsersPage | null>(null);
@@ -117,14 +110,14 @@ export default function Usuarios() {
   const needsTienda = role !== '' && NEEDS_TIENDA.includes(role);
   const needsEntidad = role !== '' && usesEntidad(role);
   // Las tiendas de la regional elegida.
-  const tiendasDe = (regional: number | null) =>
-    (catalogs?.TIENDA ?? []).filter((t) => (fixedTienda != null ? t.id === fixedTienda : regional != null && t.parent_id === regional));
-  const tiendaOptions = tiendasDe(regionalId).map((t) => ({ key: t.id, value: t.id, text: t.label }));
+  const tiendaOptions = (catalogs?.TIENDA ?? [])
+    .filter((t) => regionalId != null && t.parent_id === regionalId)
+    .map((t) => ({ key: t.id, value: t.id, text: t.label }));
   // Si la regional tiene una sola tienda, queda seleccionada.
   const tiendaElegida = tiendaId ?? (tiendaOptions.length === 1 ? tiendaOptions[0].value : null);
   const pickRegional = (regional: number | null) => {
     setRegionalId(regional);
-    setTiendaId(fixedTienda);
+    setTiendaId(null);
   };
 
   const load = useCallback(() => {
@@ -182,8 +175,8 @@ export default function Usuarios() {
     setUsername('');
     setFullName('');
     setRole(roles.length === 1 ? roles[0] : '');
-    pickRegional(fixedRegional);
-    setEntidad(fixedEntidad != null ? String(fixedEntidad) : '');
+    pickRegional(null);
+    setEntidad('');
     setFields({});
     setFormError(null);
     setOpen(true);
@@ -290,15 +283,7 @@ export default function Usuarios() {
       <PageHeader
         icon="users"
         title="Usuarios"
-        subtitle={`Puedes crear y administrar: ${roles.map((r) => ROLE_LABEL[r]).join(', ')}${
-          fixedEntidad != null && me.entidad
-            ? ` de la entidad ${me.entidad}`
-            : fixedRegional != null && me.regional
-              ? ` de la regional ${me.regional}`
-              : fixedTienda != null && me.tienda
-                ? ` de la tienda ${me.tienda}`
-                : ''
-        }.`}
+        subtitle={`Puedes crear y administrar: ${roles.map((r) => ROLE_LABEL[r]).join(', ')}.`}
       >
         {tabs.length > 1 && (
           <div className="tt-segmented" role="tablist" aria-label="Secciones de Usuarios">
@@ -328,7 +313,6 @@ export default function Usuarios() {
       {canMfa && tab === 'verificacion' && <VerificacionDosPasos />}
 
       {tab === 'usuarios' && error && <Message negative content={error} onDismiss={() => setError(null)} />}
-      {tab === 'usuarios' && data?.aviso && <Message warning content={data.aviso} />}
 
       {tab === 'usuarios' && (
       <Segment className="tt-card" loading={!data && !error}>
@@ -382,7 +366,7 @@ export default function Usuarios() {
             value={filters.estado || ALL}
             onChange={(_, d) => setFilters((f) => ({ ...f, estado: d.value === ALL ? '' : (d.value as EstadoFiltro), page: 1 }))}
           />
-          {managesCall && fixedEntidad == null && (
+          {managesCall && (
             <Dropdown
               id="tt-usuarios-filtro-entidad"
               selection
@@ -425,7 +409,7 @@ export default function Usuarios() {
                 </Button>
               </>
             ) : (
-              <p>Aún no hay usuarios a tu cargo.</p>
+              <p>Aún no hay usuarios creados.</p>
             )}
           </div>
         ) : (
@@ -535,7 +519,7 @@ export default function Usuarios() {
               disabled={roles.length === 1}
               onChange={(_, d) => setRole(d.value as Role)}
             />
-            {needsTienda && fixedTienda == null && (
+            {needsTienda && (
               <Form.Select
                 id="tt-usuarios-regional"
                 required
@@ -543,7 +527,6 @@ export default function Usuarios() {
                 placeholder="Selecciona"
                 options={regionalOptions}
                 value={regionalId ?? ''}
-                disabled={fixedRegional != null}
                 onChange={(_, d) => pickRegional(Number(d.value))}
               />
             )}
@@ -552,20 +535,16 @@ export default function Usuarios() {
                 id="tt-usuarios-tienda"
                 required
                 label="Tienda"
-                placeholder={regionalId == null && fixedTienda == null ? 'Elige primero la regional' : 'Selecciona'}
+                placeholder={regionalId == null ? 'Elige primero la regional' : 'Selecciona'}
                 options={tiendaOptions}
                 value={tiendaElegida ?? ''}
-                disabled={fixedTienda != null || tiendaOptions.length <= 1}
+                disabled={tiendaOptions.length <= 1}
                 onChange={(_, d) => setTiendaId(Number(d.value))}
                 error={fields.tienda_id || undefined}
               />
             )}
             {needsTienda && (
-              <p className="tt-hint">
-                {fixedRegional != null || fixedTienda != null
-                  ? 'Solo puedes crear usuarios de tu regional: se asigna sola.'
-                  : 'La regional define qué solicitudes ve el usuario en Búsqueda e Informes.'}
-              </p>
+              <p className="tt-hint">La regional define qué solicitudes ve el usuario en Búsqueda e Informes.</p>
             )}
             {needsEntidad && (
               <Form.Select
@@ -575,16 +554,13 @@ export default function Usuarios() {
                 placeholder="Selecciona"
                 options={entidadOptions}
                 value={entidad}
-                disabled={fixedEntidad != null}
                 onChange={(_, d) => setEntidad(String(d.value))}
                 error={fields.entidad_id || undefined}
               />
             )}
             {needsEntidad && (
               <p className="tt-hint">
-                {fixedEntidad != null
-                  ? 'Solo puedes crear usuarios de tu entidad: se asigna sola.'
-                  : 'La entidad define qué solicitudes ve y atiende el usuario: solo las de esa operación.'}
+                La entidad define qué solicitudes ve y atiende el usuario: solo las de esa operación.
               </p>
             )}
             <p className="tt-hint">
@@ -675,13 +651,12 @@ export default function Usuarios() {
                 placeholder="Sin entidad asignada"
                 options={entidadOptions}
                 value={editEntidad}
-                disabled={fixedEntidad != null}
                 onChange={(_, d) => setEditEntidad(String(d.value))}
                 error={editFields.entidad_id || undefined}
               />
             )}
             <p className="tt-hint">
-              {editing && usesEntidad(editing.role) && fixedEntidad == null
+              {editing && usesEntidad(editing.role)
                 ? editing.entidad_id == null && !me.mixto_enabled
                   ? 'Este usuario no tiene entidad: no verá solicitudes hasta que le asignes una. El cambio aplica de inmediato. '
                   : 'El cambio de entidad aplica de inmediato: el usuario deja de ver las solicitudes de la anterior. '

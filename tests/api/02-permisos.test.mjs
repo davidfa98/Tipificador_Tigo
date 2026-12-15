@@ -108,17 +108,34 @@ test('Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian un estado', a
   assert.equal(despues.updated_at, antes.updated_at, 'la solicitud no cambió');
 });
 
-test('ni el Administrador puede darle Gestión a los roles de tienda, ni Usuarios a un asesor', async () => {
+test('ni el Administrador puede darle Gestión a los roles de tienda, ni Usuarios a un supervisor o a un asesor', async () => {
   const admin = await as('admin');
-  for (const [rol, modulo] of [
-    ['ASESOR_TIENDA', 'GESTION'],
-    ['SUPERVISOR_TIENDA', 'GESTION'],
-    ['ASESOR_TIENDA', 'USUARIOS'],
-    ['ASESOR_CALL', 'USUARIOS'],
+  for (const [rol, modulo, valor] of [
+    ['ASESOR_TIENDA', 'GESTION', true],
+    ['SUPERVISOR_TIENDA', 'GESTION', true],
+    // Control de accesos centralizado: Usuarios no se le puede dar a nadie más.
+    ['ASESOR_TIENDA', 'USUARIOS', true],
+    ['ASESOR_CALL', 'USUARIOS', true],
+    ['SUPERVISOR_CALL', 'USUARIOS', true],
+    ['SUPERVISOR_TIENDA', 'USUARIOS', true],
+    // El Back de Accesos solo administra usuarios: ni se le quita, ni se le da otro módulo.
+    ['BACK', 'USUARIOS', false],
+    ['BACK', 'BUSQUEDA', true],
+    ['BACK', 'INFORMES', true],
+    ['BACK', 'CATALOGOS', true],
   ]) {
-    const res = await admin.put('/api/permissions', { matrix: { [rol]: { [modulo]: true } } });
+    const res = await admin.put('/api/permissions', { matrix: { [rol]: { [modulo]: valor } } });
     assert.equal(res.status, 422, `${rol}/${modulo}: ${res.status}`);
     assert.equal(res.body.error.code, 'locked_permission');
+  }
+  // Y cada quien sigue con lo suyo.
+  for (const [quien, modulos] of [
+    ['back', ['USUARIOS']],
+    ['supCallTigo', ['BUSQUEDA', 'INFORMES']],
+    ['supTiendaBogota', ['BUSQUEDA', 'INFORMES']],
+  ]) {
+    const perfil = await (await as(quien)).get('/api/auth/me');
+    assert.deepEqual([...perfil.body.modules].sort(), modulos, `módulos de ${quien}`);
   }
 });
 
@@ -164,72 +181,130 @@ test('nadie apaga ni excluye la verificación en dos pasos del Administrador', a
 
 const nuevo = (role, extra = {}) => ({ username: cedulaNueva(), full_name: 'Usuario De Prueba', role, ...extra });
 
-test('cada supervisor solo crea usuarios de su rol', async () => {
+const OPERATIVOS = ['SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'];
+const ADMINISTRAN = ['ADMINISTRADOR', 'LIDER', 'BACK'];
+
+test('solo el Administrador, el Líder y el Back de Accesos crean usuarios', async () => {
   const tienda = (await as('supTiendaBogota')).user.tienda_id;
   const tigo = byCode(cat.OPERACION, 'TIGO').id;
+  // Qué roles dice poder crear cada quien, y cuáles se prueban creando de verdad.
   const permitidos = {
-    supCallTigo: ['ASESOR_CALL'],
-    supCallColtel: ['ASESOR_CALL'],
-    supTiendaBogota: ['ASESOR_TIENDA'],
-    lider: ['SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'],
-    asesorCallTigo: [],
-    asesorTiendaBogota: [],
+    admin: { dice: [...ADMINISTRAN, ...OPERATIVOS], crea: ['LIDER', 'BACK', 'SUPERVISOR_CALL', 'ASESOR_TIENDA'] },
+    lider: { dice: OPERATIVOS, crea: OPERATIVOS },
+    back: { dice: OPERATIVOS, crea: OPERATIVOS },
+    supCallTigo: { dice: [], crea: [] },
+    supCallColtel: { dice: [], crea: [] },
+    supTiendaBogota: { dice: [], crea: [] },
+    asesorCallTigo: { dice: [], crea: [] },
+    asesorTiendaBogota: { dice: [], crea: [] },
   };
-  const todos = ['ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'];
-  for (const [quien, puede] of Object.entries(permitidos)) {
+  for (const [quien, { dice, crea }] of Object.entries(permitidos)) {
     const s = await as(quien);
-    assert.deepEqual([...s.user.creatable_roles].sort(), [...puede].sort(), `roles que ${quien} dice poder crear`);
-    for (const role of todos) {
+    assert.deepEqual([...s.user.creatable_roles].sort(), [...dice].sort(), `roles que ${quien} dice poder crear`);
+    assert.equal(s.user.modules.includes('USUARIOS'), dice.length > 0, `módulo Usuarios de ${quien}`);
+    for (const role of [...ADMINISTRAN, ...OPERATIVOS]) {
+      // Solo se crean de verdad los que hacen falta; del resto se prueba el rechazo.
+      if (dice.includes(role) && !crea.includes(role)) continue;
       const extra = {};
-      if (role.endsWith('_TIENDA') && s.user.role !== 'SUPERVISOR_TIENDA') extra.tienda_id = tienda;
-      if (role.endsWith('_CALL') && s.user.role !== 'SUPERVISOR_CALL') extra.entidad_id = tigo;
+      if (role.endsWith('_TIENDA')) extra.tienda_id = tienda;
+      if (role.endsWith('_CALL')) extra.entidad_id = tigo;
       const res = await s.post('/api/users', nuevo(role, extra));
-      if (puede.includes(role)) {
+      if (crea.includes(role)) {
         assert.equal(res.status, 201, `${quien} no pudo crear ${role}: ${JSON.stringify(res.body)}`);
         assert.equal(res.body.user.role, role);
         creados.push(res.body.user.id);
       } else {
         assert.equal(res.status, 403, `${quien} creó ${role} (${res.status})`);
+        // Quien administra usuarios recibe el motivo; a los demás los frena el módulo.
+        if (dice.length > 0) assert.equal(res.body.error.code, 'forbidden_role');
       }
     }
   }
 });
 
-test('un supervisor no crea usuarios fuera de su entidad o de su regional', async () => {
-  const coltel = byCode(cat.OPERACION, 'COLTEL').id;
-  const supCall = await as('supCallTigo');
-  const fuera = await supCall.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: coltel }));
-  assert.equal(fuera.status, 403);
-  assert.equal(fuera.body.error.code, 'forbidden_scope');
+test('el Líder y el Back de Accesos crean usuarios de cualquier entidad y regional', async () => {
+  const tiendas = [cat.TIENDA.find((t) => t.parent_id != null)];
+  const otra = cat.TIENDA.find((t) => t.parent_id != null && t.parent_id !== tiendas[0].parent_id);
+  if (otra) tiendas.push(otra);
+  for (const quien of ['lider', 'back']) {
+    const s = await as(quien);
+    for (const op of ['TIGO', 'COLTEL']) {
+      const entidad = byCode(cat.OPERACION, op).id;
+      const res = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: entidad }));
+      assert.equal(res.status, 201, `${quien} no pudo crear un asesor de ${op}: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.user.entidad_id, entidad);
+      creados.push(res.body.user.id);
+    }
+    for (const t of tiendas) {
+      const res = await s.post('/api/users', nuevo('ASESOR_TIENDA', { tienda_id: t.id }));
+      assert.equal(res.status, 201, `${quien} no pudo crear un asesor de la tienda ${t.label}: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.user.regional_id, t.parent_id);
+      creados.push(res.body.user.id);
+    }
+    // La entidad y la tienda siguen siendo obligatorias: nadie queda sin alcance.
+    const sinEntidad = await s.post('/api/users', nuevo('ASESOR_CALL'));
+    assert.equal(sinEntidad.status, 422, `${quien}: asesor de call sin entidad respondió ${sinEntidad.status}`);
+    const sinTienda = await s.post('/api/users', nuevo('ASESOR_TIENDA'));
+    assert.equal(sinTienda.status, 422, `${quien}: asesor de tienda sin tienda respondió ${sinTienda.status}`);
+  }
+});
 
-  const supTienda = await as('supTiendaBogota');
-  const otraTienda = cat.TIENDA.find((t) => t.parent_id !== supTienda.user.regional_id);
-  if (otraTienda) {
-    const res = await supTienda.post('/api/users', nuevo('ASESOR_TIENDA', { tienda_id: otraTienda.id }));
-    assert.equal(res.status, 403);
-    assert.equal(res.body.error.code, 'forbidden_scope');
+test('los supervisores no editan, no desactivan ni restablecen contraseñas', async () => {
+  const admin = await as('admin');
+  const victimas = { supCallTigo: 'asesorCallTigo', supCallColtel: 'asesorCallColtel', supTiendaBogota: 'asesorTiendaBogota' };
+  for (const [quien, asesorKey] of Object.entries(victimas)) {
+    const sup = await as(quien);
+    const asesor = await as(asesorKey);
+    const antes = (await admin.get(`/api/users?q=${asesor.user.username}`)).body.users.find((u) => u.id === asesor.user.id);
+    for (const res of [
+      await sup.get('/api/users'),
+      await sup.get(`/api/users?q=${asesor.user.username}`),
+      await sup.patch(`/api/users/${asesor.user.id}`, { full_name: 'Cambiado Por Su Supervisor' }),
+      await sup.patch(`/api/users/${asesor.user.id}`, { is_active: false }),
+      await sup.post(`/api/users/${asesor.user.id}/reset-password`),
+    ]) {
+      assert.equal(res.status, 403, `${quien} administró a ${asesorKey} (${res.status})`);
+      assert.equal(JSON.stringify(res.body).includes('temporary_password'), false);
+    }
+    const despues = (await admin.get(`/api/users?q=${asesor.user.username}`)).body.users.find((u) => u.id === asesor.user.id);
+    assert.deepEqual(despues, antes, `${asesorKey} no cambió`);
+    // Y el asesor sigue entrando con su sesión: nadie se la cerró.
+    assert.equal((await asesor.get('/api/auth/me')).status, 200);
   }
 });
 
 test('no hay forma de subirse de rol por la API', async () => {
-  const supCall = await as('supCallTigo');
+  const back = await as('back');
   const asesor = await as('asesorCallTigo');
 
   // Campos que la API no conoce (rol, contraseña, llaves internas) se rechazan.
-  for (const cuerpo of [{ role: 'ADMINISTRADOR' }, { password_hash: 'x' }, { must_change_password: false }, { id: 1 }]) {
-    const res = await supCall.patch(`/api/users/${asesor.user.id}`, cuerpo);
+  for (const cuerpo of [{ role: 'ADMINISTRADOR' }, { role: 'BACK' }, { password_hash: 'x' }, { must_change_password: false }, { id: 1 }]) {
+    const res = await back.patch(`/api/users/${asesor.user.id}`, cuerpo);
     assert.equal(res.status, 400, `PATCH con ${JSON.stringify(cuerpo)} respondió ${res.status}`);
   }
-  const conExtra = await supCall.post('/api/users', { ...nuevo('ASESOR_CALL'), is_admin: true });
+  const tigo = byCode(cat.OPERACION, 'TIGO').id;
+  const conExtra = await back.post('/api/users', { ...nuevo('ASESOR_CALL', { entidad_id: tigo }), is_admin: true });
   assert.equal(conExtra.status, 400);
 
-  // Un supervisor no edita ni le restablece la contraseña a quien no es de su alcance.
-  for (const otro of ['admin', 'lider', 'supCallColtel', 'asesorCallColtel', 'asesorTiendaBogota']) {
-    const victima = await as(otro);
-    const editar = await supCall.patch(`/api/users/${victima.user.id}`, { full_name: 'Cambiado Por Otro' });
-    assert.equal(editar.status, 403, `supCallTigo editó a ${otro}`);
-    const clave = await supCall.post(`/api/users/${victima.user.id}/reset-password`);
-    assert.equal(clave.status, 403, `supCallTigo restableció la contraseña de ${otro}`);
+  // El Líder y el Back de Accesos no editan ni le restablecen la contraseña a
+  // quien administra usuarios (eso es solo del Administrador), ni a sí mismos.
+  for (const quien of ['lider', 'back']) {
+    const s = await as(quien);
+    for (const otro of ['admin', 'lider', 'back']) {
+      const victima = await as(otro);
+      const editar = await s.patch(`/api/users/${victima.user.id}`, { full_name: 'Cambiado Por Otro' });
+      assert.equal(editar.status, 403, `${quien} editó a ${otro}`);
+      const apagar = await s.patch(`/api/users/${victima.user.id}`, { is_active: false });
+      assert.equal(apagar.status, 403, `${quien} desactivó a ${otro}`);
+      const clave = await s.post(`/api/users/${victima.user.id}/reset-password`);
+      assert.equal(clave.status, 403, `${quien} restableció la contraseña de ${otro}`);
+    }
+    // Tampoco los ve en la lista.
+    for (const filtro of ['page_size=100', 'role=ADMINISTRADOR', 'role=LIDER', 'role=BACK']) {
+      const res = await s.get(`/api/users?${filtro}`);
+      assert.ok(res.status === 200 || res.status === 400, `${quien} ${filtro}: ${res.status}`);
+      for (const u of res.body.users || []) assert.ok(OPERATIVOS.includes(u.role), `${quien} ve a un ${u.role}`);
+    }
   }
   // Ni a sí mismo se cambia nada un asesor.
   const propio = await asesor.patch(`/api/users/${asesor.user.id}`, { full_name: 'Yo Mismo' });
@@ -237,6 +312,9 @@ test('no hay forma de subirse de rol por la API', async () => {
   // El perfil sigue igual después de todos los intentos.
   const perfil = await asesor.get('/api/auth/me');
   assert.equal(perfil.body.role, 'ASESOR_CALL');
+  for (const quien of ['admin', 'lider', 'back']) {
+    assert.equal((await (await as(quien)).get('/api/auth/me')).status, 200, `${quien} sigue con su sesión`);
+  }
 });
 
 test('los catálogos solo los administra quien tiene el módulo (Líder y Administrador)', async () => {

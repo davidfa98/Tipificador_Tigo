@@ -262,6 +262,9 @@ Todo esto queda cubierto por pruebas automáticas que llaman a la API con cada r
   tomar, retomar, guardar avance, cerrar, devolver y reabrir responden 403.
 - **Cada supervisor solo crea su rol** y dentro de su entidad o su regional.
   Pedir otro rol u otro alcance responde 403, aunque el resto sea válido.
+  *Después de esta auditoría el control de accesos se centralizó: hoy solo el
+  Administrador, el Líder y el Back de Accesos administran usuarios, y las
+  pruebas comprueban que un supervisor recibe 403 en todo el módulo.*
 - **Catálogos:** solo el Líder y el Administrador. **Matriz de permisos:** solo
   el Administrador.
 - **Nadie ve datos de otra entidad ni de otra regional:** cola, tomas, búsqueda,

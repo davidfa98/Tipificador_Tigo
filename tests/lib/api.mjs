@@ -29,7 +29,14 @@ export const USERS = {
   asesorTiendaBogota: '1000000007',
   asesorTiendaMedellin: '1000000008',
   supCallColtel: '1000000009',
+  back: '1000000010',
 };
+
+/**
+ * Quien crea y desactiva a los usuarios de un solo uso de las pruebas: el Back
+ * de Accesos. Solo él, el Líder y el Administrador administran usuarios.
+ */
+export const ACCESOS = 'back';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -228,16 +235,23 @@ export function cedulaNueva() {
   return '88' + String(Math.floor(Math.random() * 1e8)).padStart(8, '0');
 }
 
+/** Cuerpo para crear un Asesor Call Center de esa entidad (el código de la operación). */
+export async function asesorCallDe(operacion = 'TIGO') {
+  const cat = await catalogs();
+  return { username: cedulaNueva(), full_name: 'Usuario De Prueba', role: 'ASESOR_CALL', entidad_id: byCode(cat.OPERACION, operacion).id };
+}
+
 /**
- * Crea un usuario con el supervisor indicado y lo deja listo para trabajar:
- * ingresa con la contraseña temporal y la cambia, como en su primer ingreso.
- * Devuelve { id, username, password, token, user, cookie } y los atajos get,
- * post, patch, put y del.
+ * Crea un Asesor Call Center de esa entidad con el Back de Accesos y lo deja
+ * listo para trabajar: ingresa con la contraseña temporal y la cambia, como en
+ * su primer ingreso. Devuelve { id, username, password, token, user, cookie }
+ * y los atajos get, post, patch, put y del.
  */
-export async function nuevoUsuario(supervisorKey, role, extra = {}) {
-  const sup = await as(supervisorKey);
-  const username = cedulaNueva();
-  const created = await sup.post('/api/users', { username, full_name: 'Usuario De Prueba', role, ...extra });
+export async function nuevoAsesorCall(operacion = 'TIGO') {
+  const accesos = await as(ACCESOS);
+  const body = await asesorCallDe(operacion);
+  const { username } = body;
+  const created = await accesos.post('/api/users', body);
   if (created.status !== 201) throw new Error(`crear usuario: ${created.status} ${JSON.stringify(created.body)}`);
   const temporal = created.body.temporary_password;
   const first = await call('POST', '/api/auth/login', { body: { username, password: temporal } });
@@ -260,8 +274,12 @@ export async function nuevoUsuario(supervisorKey, role, extra = {}) {
   return { ...session, get: bind('GET'), post: bind('POST'), patch: bind('PATCH'), put: bind('PUT'), del: bind('DELETE') };
 }
 
-/** Desactiva los usuarios que creó la prueba, para no dejarlos con acceso. */
-export async function desactivar(supervisorKey, ...ids) {
-  const sup = await as(supervisorKey);
-  for (const id of ids) await sup.patch(`/api/users/${id}`, { is_active: false });
+/**
+ * Desactiva los usuarios que creó la prueba, para no dejarlos con acceso. Lo
+ * hace quien se indique: el Back de Accesos (ACCESOS) para supervisores y
+ * asesores, o el Administrador si la prueba creó otros roles.
+ */
+export async function desactivar(quien, ...ids) {
+  const s = await as(quien);
+  for (const id of ids) await s.patch(`/api/users/${id}`, { is_active: false });
 }

@@ -62,6 +62,11 @@ func TestSolicitudesPorRolYEntidad(t *testing.T) {
 		// Call Center, aunque el dato esté guardado.
 		{"Asesor Tienda con una entidad guardada: no lo limita", usuario(auth.RoleAsesorTienda, ptr(tigo), ptr(tiendaBog), ptr(bogota), false), []solicitud{tigoBogota, coltelBogota}},
 		{"Asesor Call con una tienda guardada: no lo limita", usuario(auth.RoleAsesorCall, ptr(coltel), ptr(tiendaBog), ptr(bogota), false), []solicitud{coltelBogota, coltelSur}},
+		// El Back de Accesos administra usuarios, no solicitudes: no alcanza
+		// ninguna, ni con Mixto activado ni con una entidad o tienda guardadas.
+		{"Back de Accesos: nada", usuario(auth.RoleBack, nil, nil, nil, false), nil},
+		{"Back de Accesos con Mixto activado: nada", usuario(auth.RoleBack, nil, nil, nil, true), nil},
+		{"Back de Accesos con entidad y tienda guardadas: nada", usuario(auth.RoleBack, ptr(tigo), ptr(tiendaBog), ptr(bogota), true), nil},
 		{"Usuario que ya no existe: nada", Scope{UserID: 7}, nil},
 		{"Rol desconocido: nada", usuario("AUDITOR", ptr(tigo), ptr(tiendaBog), ptr(bogota), true), nil},
 	}
@@ -125,72 +130,6 @@ func TestFilterWhere(t *testing.T) {
 			t.Errorf("%s y %s comparten la llave de caché %q", tc.name, other, tc.f.Key())
 		}
 		keys[tc.f.Key()] = tc.name
-	}
-}
-
-// A qué usuarios administra cada rol: qué roles y de qué entidad o regional.
-func TestUsuariosPorRolYAlcance(t *testing.T) {
-	type persona struct {
-		name                      string
-		role                      string
-		entidad, regional, tienda *int64
-	}
-	var (
-		supCallTigo    = persona{"Supervisor Call Tigo", auth.RoleSupervisorCall, ptr(tigo), nil, nil}
-		supTiendaBog   = persona{"Supervisor Tienda Bogotá", auth.RoleSupervisorTienda, nil, ptr(bogota), ptr(tiendaBog)}
-		asesorTigo     = persona{"Asesor Call Tigo", auth.RoleAsesorCall, ptr(tigo), nil, nil}
-		asesorColtel   = persona{"Asesor Call Coltel", auth.RoleAsesorCall, ptr(coltel), nil, nil}
-		asesorSinEnt   = persona{"Asesor Call sin entidad", auth.RoleAsesorCall, nil, nil, nil}
-		asesorBogota   = persona{"Asesor Tienda Bogotá", auth.RoleAsesorTienda, nil, ptr(bogota), ptr(tiendaBog)}
-		asesorSur      = persona{"Asesor Tienda Sur", auth.RoleAsesorTienda, nil, ptr(sur), ptr(tiendaS)}
-		lider          = persona{"Lider", auth.RoleLider, nil, nil, nil}
-		administrador  = persona{"Administrador", auth.RoleAdministrador, nil, nil, nil}
-		todos          = []persona{supCallTigo, supTiendaBog, asesorTigo, asesorColtel, asesorSinEnt, asesorBogota, asesorSur, lider, administrador}
-		supervisados   = []persona{supCallTigo, supTiendaBog, asesorTigo, asesorColtel, asesorSinEnt, asesorBogota, asesorSur}
-		asesoresDeCall = []persona{asesorTigo, asesorColtel, asesorSinEnt}
-	)
-	cases := []struct {
-		name string
-		sc   Scope
-		want []persona
-	}{
-		{"Administrador: a todos", usuario(auth.RoleAdministrador, nil, nil, nil, false), todos},
-		{"Líder: supervisores y asesores", usuario(auth.RoleLider, nil, nil, nil, false), supervisados},
-		{"Supervisor Call Tigo: asesores call de Tigo", usuario(auth.RoleSupervisorCall, ptr(tigo), nil, nil, false), []persona{asesorTigo}},
-		{"Supervisor Call Coltel: asesores call de Coltel", usuario(auth.RoleSupervisorCall, ptr(coltel), nil, nil, false), []persona{asesorColtel}},
-		{"Supervisor Call sin entidad, Mixto desactivado: a nadie", usuario(auth.RoleSupervisorCall, nil, nil, nil, false), nil},
-		{"Supervisor Call sin entidad, Mixto activado: asesores call", usuario(auth.RoleSupervisorCall, nil, nil, nil, true), asesoresDeCall},
-		{"Supervisor Call Tigo con Mixto activado: sigue en Tigo", usuario(auth.RoleSupervisorCall, ptr(tigo), nil, nil, true), []persona{asesorTigo}},
-		{"Supervisor Tienda Bogotá: asesores tienda de Bogotá", usuario(auth.RoleSupervisorTienda, nil, ptr(tiendaBog), ptr(bogota), false), []persona{asesorBogota}},
-		{"Supervisor Tienda Sur: asesores tienda del Sur", usuario(auth.RoleSupervisorTienda, nil, ptr(tiendaS), ptr(sur), false), []persona{asesorSur}},
-		{"Supervisor Tienda con tienda sin regional: los de su tienda", usuario(auth.RoleSupervisorTienda, nil, ptr(tiendaS), nil, false), []persona{asesorSur}},
-		{"Supervisor Tienda sin tienda: a nadie", usuario(auth.RoleSupervisorTienda, nil, nil, nil, false), nil},
-		{"Asesor Call: a nadie", usuario(auth.RoleAsesorCall, ptr(tigo), nil, nil, false), nil},
-		{"Asesor Tienda: a nadie", usuario(auth.RoleAsesorTienda, nil, ptr(tiendaBog), ptr(bogota), false), nil},
-		{"Usuario que ya no existe: a nadie", Scope{UserID: 7}, nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			uf := tc.sc.Users()
-			var got, want []string
-			for _, p := range todos {
-				if uf.Covers(p.role, p.entidad, p.regional, p.tienda) {
-					got = append(got, p.name)
-				}
-			}
-			for _, p := range tc.want {
-				want = append(want, p.name)
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("administra %v, se esperaba %v", got, want)
-			}
-			if uf.None != (len(tc.want) == 0) {
-				t.Errorf("None = %v con %d usuarios al alcance", uf.None, len(tc.want))
-			}
-			if (tc.sc.UsersUnassigned() != "") != uf.None {
-				t.Errorf("UsersUnassigned = %q con None = %v", tc.sc.UsersUnassigned(), uf.None)
-			}
-		})
 	}
 }
 
@@ -272,7 +211,7 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("un usuario que ya no existe no es un error: %v", err)
 	}
-	if !gone.Solicitudes().None || !gone.Users().None {
+	if !gone.Solicitudes().None {
 		t.Fatalf("un usuario que ya no existe no debía tener alcance: %+v", gone)
 	}
 

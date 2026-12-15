@@ -130,7 +130,7 @@ export default function Login() {
   return (
     <AuthShell
       title="Ingresar"
-      subtitle="Ingresa con tu cédula y la contraseña que te entregó tu supervisor."
+      subtitle="Ingresa con tu cédula y tu contraseña."
       foot="Uso exclusivo de personal autorizado. La actividad queda registrada."
     >
       {notice && !error && <Message warning size="small" content={notice} />}

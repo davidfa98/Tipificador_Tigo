@@ -10,12 +10,17 @@ import (
 	"time"
 )
 
+// El control de accesos está centralizado: solo crean y administran usuarios
+// el Administrador, el Líder y el Back de Accesos. Los supervisores y los
+// asesores no crean a nadie.
 func TestCreationMatrix(t *testing.T) {
+	operativos := []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda}
 	allowed := map[string][]string{
 		RoleAdministrador:    AllRoles,
-		RoleLider:            {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
-		RoleSupervisorCall:   {RoleAsesorCall},
-		RoleSupervisorTienda: {RoleAsesorTienda},
+		RoleLider:            operativos,
+		RoleBack:             operativos,
+		RoleSupervisorCall:   {},
+		RoleSupervisorTienda: {},
 		RoleAsesorCall:       {},
 		RoleAsesorTienda:     {},
 	}
@@ -26,26 +31,40 @@ func TestCreationMatrix(t *testing.T) {
 				t.Errorf("CanManageRole(%s, %s) = %v, want %v", actor, target, got, want)
 			}
 		}
+		if got := CreatableRoles(actor); !slices.Equal(got, allowed[actor]) {
+			t.Errorf("CreatableRoles(%s) = %v, se esperaba %v", actor, got, allowed[actor])
+		}
 	}
-	// Nadie, salvo el Administrador, crea a alguien de su mismo nivel o superior.
-	for _, actor := range []string{RoleLider, RoleSupervisorCall, RoleSupervisorTienda} {
-		for _, target := range []string{RoleAdministrador, RoleLider} {
+	// Nadie, salvo el Administrador, crea a alguien de su mismo nivel o
+	// superior: ni a otro que también administre usuarios.
+	for _, actor := range AllRoles[1:] {
+		for _, target := range []string{RoleAdministrador, RoleLider, RoleBack} {
 			if CanManageRole(actor, target) {
 				t.Errorf("%s no puede crear %s", actor, target)
 			}
 		}
 	}
+	// Un rol que no existe ni crea ni se deja crear.
+	if CanManageRole("AUDITOR", RoleAsesorCall) || CanManageRole(RoleAdministrador, "AUDITOR") {
+		t.Error("un rol desconocido no debía entrar en la jerarquía")
+	}
+	// Lo que devuelve CreatableRoles es una copia: cambiarla no altera las reglas.
+	copia := CreatableRoles(RoleBack)
+	copia[0] = RoleAdministrador
+	if CanManageRole(RoleBack, RoleAdministrador) || !CanManageRole(RoleLider, RoleSupervisorCall) {
+		t.Error("cambiar la lista devuelta no debía cambiar la jerarquía de roles")
+	}
 }
 
 // La matriz inicial, rol por rol. Administran usuarios el Administrador, el
-// Líder y los dos supervisores (cada supervisor, solo a los asesores de
-// su alcance: ver el paquete scope).
+// Líder y el Back de Accesos, que no tiene ningún otro módulo.
 func TestDefaultMatrixByRole(t *testing.T) {
 	want := map[string][]string{
 		RoleAdministrador:    AllModules,
 		RoleLider:            {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
-		RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
-		RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
+		RoleBack:             {ModuleUsuarios},
+		RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes},
+		RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes},
 		RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},
 		RoleAsesorTienda:     {ModuleFormulario, ModuleBusqueda},
 	}
@@ -61,8 +80,8 @@ func TestDefaultMatrixByRole(t *testing.T) {
 			conUsuarios = append(conUsuarios, role)
 		}
 	}
-	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleLider, RoleSupervisorCall, RoleSupervisorTienda}) {
-		t.Errorf("solo Administrador, Líder y los supervisores administran usuarios: %v", conUsuarios)
+	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleLider, RoleBack}) {
+		t.Errorf("solo el Administrador, el Líder y el Back de Accesos administran usuarios: %v", conUsuarios)
 	}
 }
 
@@ -91,32 +110,63 @@ func TestAdministradorNeverLosesAccess(t *testing.T) {
 			t.Errorf("la celda del Administrador en %s debe ser fija y permitida", module)
 		}
 	}
+	// Con todo desactivado nadie más conserva nada, salvo el Back de Accesos,
+	// cuyo único módulo (Usuarios) tampoco se puede quitar.
 	for _, role := range AllRoles[1:] {
-		if got := m.Modules(role); len(got) != 0 {
-			t.Errorf("con todo desactivado %s no debía tener módulos: %v", role, got)
+		var want []string
+		if role == RoleBack {
+			want = []string{ModuleUsuarios}
+		}
+		if got := m.Modules(role); !slices.Equal(got, want) {
+			t.Errorf("con todo desactivado %s debía quedar con %v: %v", role, want, got)
 		}
 	}
 }
 
-// Bloqueo duro de gestión: ni marcando la casilla pueden gestionar el Asesor
-// Tienda y el Supervisor Tienda. Y los asesores nunca administran usuarios.
+// Las casillas fijas mandan sobre la matriz, aunque alguien las marque todas:
+//
+//   - Bloqueo duro de gestión: el Asesor Tienda y el Supervisor Tienda nunca
+//     gestionan.
+//   - Control de accesos centralizado: ni los supervisores ni los asesores
+//     administran usuarios.
+//   - El Back de Accesos solo tiene Usuarios, y no se le puede quitar.
 func TestLockedCellsWinOverTheMatrix(t *testing.T) {
-	m := todoActivado(true)
-	fijas := map[string][]string{
-		RoleAsesorTienda:     {ModuleGestion, ModuleUsuarios},
-		RoleSupervisorTienda: {ModuleGestion},
-		RoleAsesorCall:       {ModuleUsuarios},
+	// Por rol, las casillas fijas y su valor. El Administrador se prueba aparte.
+	fijas := map[string]map[string]bool{
+		RoleBack: {ModuleFormulario: false, ModuleGestion: false, ModuleBusqueda: false, ModuleInformes: false,
+			ModuleUsuarios: true, ModuleCatalogos: false},
+		RoleSupervisorCall:   {ModuleUsuarios: false},
+		RoleSupervisorTienda: {ModuleGestion: false, ModuleUsuarios: false},
+		RoleAsesorCall:       {ModuleUsuarios: false},
+		RoleAsesorTienda:     {ModuleGestion: false, ModuleUsuarios: false},
 	}
-	for _, role := range AllRoles {
-		for _, module := range AllModules {
-			want := !slices.Contains(fijas[role], module)
-			if got := m.Allowed(role, module); got != want {
-				t.Errorf("con todo activado, Allowed(%s, %s) = %v, se esperaba %v", role, module, got, want)
+	for _, valor := range []bool{true, false} {
+		m := todoActivado(valor)
+		for _, role := range AllRoles[1:] {
+			for _, module := range AllModules {
+				fijo, esFija := fijas[role][module]
+				want := valor
+				if esFija {
+					want = fijo
+				}
+				if got := m.Allowed(role, module); got != want {
+					t.Errorf("con todo en %v, Allowed(%s, %s) = %v, se esperaba %v", valor, role, module, got, want)
+				}
+				locked, allowed := Locked(role, module)
+				if locked != esFija || (esFija && allowed != fijo) {
+					t.Errorf("Locked(%s, %s) = %v, %v; se esperaba %v, %v", role, module, locked, allowed, esFija, fijo)
+				}
+				if (LockReason(role, module) != "") != esFija {
+					t.Errorf("LockReason(%s, %s) = %q con la casilla fija = %v", role, module, LockReason(role, module), esFija)
+				}
 			}
-			locked, _ := Locked(role, module)
-			if wantLocked := role == RoleAdministrador || slices.Contains(fijas[role], module); locked != wantLocked {
-				t.Errorf("Locked(%s, %s) = %v, se esperaba %v", role, module, locked, wantLocked)
-			}
+		}
+	}
+	// El Líder es el único, fuera del Administrador, al que el módulo Usuarios
+	// se le puede dar o quitar desde la matriz.
+	for _, role := range AllRoles[1:] {
+		if locked, _ := Locked(role, ModuleUsuarios); locked == (role == RoleLider) {
+			t.Errorf("Usuarios para %s: casilla fija = %v", role, locked)
 		}
 	}
 }
@@ -124,11 +174,11 @@ func TestLockedCellsWinOverTheMatrix(t *testing.T) {
 // Una celda que falta en la matriz toma su valor inicial, y un rol o módulo
 // que no existe nunca tiene permiso.
 func TestMatrixFallsBackToDefaults(t *testing.T) {
-	m := Matrix{RoleSupervisorTienda: {ModuleUsuarios: true}}
-	if !m.Allowed(RoleSupervisorTienda, ModuleUsuarios) {
+	m := Matrix{RoleSupervisorTienda: {ModuleCatalogos: true}}
+	if !m.Allowed(RoleSupervisorTienda, ModuleCatalogos) {
 		t.Error("debía respetar la celda configurada")
 	}
-	if !m.Allowed(RoleSupervisorTienda, ModuleInformes) || m.Allowed(RoleSupervisorTienda, ModuleCatalogos) {
+	if !m.Allowed(RoleSupervisorTienda, ModuleInformes) || m.Allowed(RoleSupervisorTienda, ModuleFormulario) {
 		t.Error("las celdas sin configurar toman el valor inicial")
 	}
 	if !m.Allowed(RoleAsesorCall, ModuleGestion) {
@@ -138,7 +188,7 @@ func TestMatrixFallsBackToDefaults(t *testing.T) {
 		t.Error("un rol o un módulo inexistente nunca tiene permiso")
 	}
 	full := m.Complete()
-	if len(full) != len(AllRoles) || len(full[RoleAsesorTienda]) != len(AllModules) || !full[RoleSupervisorTienda][ModuleUsuarios] {
+	if len(full) != len(AllRoles) || len(full[RoleAsesorTienda]) != len(AllModules) || !full[RoleSupervisorTienda][ModuleCatalogos] {
 		t.Errorf("Complete debía devolver todas las celdas: %v", full)
 	}
 }
@@ -194,20 +244,37 @@ func TestGuardEnforcesTheMatrixOnEveryRequest(t *testing.T) {
 		}
 	}
 
-	// El Administrador le quita Informes al Supervisor Tienda y le da Usuarios:
-	// el mismo token, sin volver a ingresar, ya responde distinto.
+	// El Administrador le quita Informes al Supervisor Tienda y le da
+	// Catálogos: el mismo token, sin volver a ingresar, ya responde distinto.
 	sup := token(Claims{UserID: 2, Role: RoleSupervisorTienda})
 	matrix[RoleSupervisorTienda][ModuleInformes] = false
-	matrix[RoleSupervisorTienda][ModuleUsuarios] = true
+	matrix[RoleSupervisorTienda][ModuleCatalogos] = true
 	if got := callGuard(t, g.RequireModule(ModuleInformes, ok), sup); got != http.StatusForbidden {
 		t.Errorf("sin Informes debía responder 403, respondió %d", got)
 	}
-	if got := callGuard(t, g.RequireModule(ModuleUsuarios, ok), sup); got != http.StatusNoContent {
-		t.Errorf("con Usuarios debía pasar, respondió %d", got)
+	if got := callGuard(t, g.RequireModule(ModuleCatalogos, ok), sup); got != http.StatusNoContent {
+		t.Errorf("con Catálogos debía pasar, respondió %d", got)
 	}
 	// Con varios módulos basta uno.
-	if got := callGuard(t, g.RequireAnyModule([]string{ModuleGestion, ModuleUsuarios}, ok), sup); got != http.StatusNoContent {
+	if got := callGuard(t, g.RequireAnyModule([]string{ModuleGestion, ModuleCatalogos}, ok), sup); got != http.StatusNoContent {
 		t.Errorf("con uno de los módulos debía pasar, respondió %d", got)
+	}
+	// Control de accesos centralizado: aunque la matriz guardada le marque
+	// Usuarios a un supervisor o a un asesor, el módulo sigue cerrado para él.
+	for _, role := range []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda} {
+		matrix[role][ModuleUsuarios] = true
+		if got := callGuard(t, g.RequireModule(ModuleUsuarios, ok), token(Claims{UserID: 6, Role: role})); got != http.StatusForbidden {
+			t.Errorf("%s con Usuarios marcado en la matriz debía responder 403, respondió %d", role, got)
+		}
+	}
+	// Y al Back de Accesos no se le puede quitar, ni dar otro módulo.
+	matrix[RoleBack][ModuleUsuarios], matrix[RoleBack][ModuleBusqueda] = false, true
+	back := token(Claims{UserID: 7, Role: RoleBack})
+	if got := callGuard(t, g.RequireModule(ModuleUsuarios, ok), back); got != http.StatusNoContent {
+		t.Errorf("el Back de Accesos debía conservar Usuarios, respondió %d", got)
+	}
+	if got := callGuard(t, g.RequireModule(ModuleBusqueda, ok), back); got != http.StatusForbidden {
+		t.Errorf("el Back de Accesos no debía entrar a Búsqueda, respondió %d", got)
 	}
 	if got := callGuard(t, g.RequireAnyModule([]string{ModuleGestion, ModuleInformes}, ok), sup); got != http.StatusForbidden {
 		t.Errorf("sin ninguno de los módulos debía responder 403, respondió %d", got)

@@ -17,10 +17,12 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 )
 
-// Roles del sistema.
+// Roles del sistema. RoleBack es el Back de Accesos: un rol dedicado a crear y
+// administrar usuarios, que no usa ningún otro módulo (ver Locked).
 const (
 	RoleAdministrador    = "ADMINISTRADOR"
 	RoleLider            = "LIDER"
+	RoleBack             = "BACK"
 	RoleSupervisorCall   = "SUPERVISOR_CALL"
 	RoleSupervisorTienda = "SUPERVISOR_TIENDA"
 	RoleAsesorCall       = "ASESOR_CALL"
@@ -43,25 +45,26 @@ func CanonicalRole(role string) string {
 
 // AllRoles lista todos los roles válidos.
 var AllRoles = []string{
-	RoleAdministrador, RoleLider, RoleSupervisorCall,
+	RoleAdministrador, RoleLider, RoleBack, RoleSupervisorCall,
 	RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda,
 }
 
-// creatable indica qué roles puede crear y administrar cada rol. Quién entra
-// al módulo Usuarios lo decide la matriz de permisos (permissions.go); esta
-// tabla fija qué roles administra quien entra, para que nadie escale
-// privilegios. Dentro de esos roles, cada supervisor queda además limitado a
-// su entidad o a su regional (paquete scope).
+// operativeRoles son los roles de la operación: supervisores y asesores.
+var operativeRoles = []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda}
+
+// creatable indica qué roles puede crear y administrar cada rol. El control de
+// accesos está centralizado: solo crean y administran usuarios el
+// Administrador, el Líder y el Back de Accesos, de cualquier entidad y
+// regional. Los supervisores y los asesores no administran a nadie: piden los
+// usuarios de su equipo a quienes sí pueden.
+//
+// El Líder y el Back de Accesos administran a los supervisores y a los
+// asesores. Solo el Administrador crea a otro Administrador, a un Líder o a un
+// Back de Accesos, para que nadie cree a alguien de su mismo nivel.
 var creatable = map[string][]string{
 	RoleAdministrador: AllRoles,
-	// El Líder crea a los supervisores, eligiendo su entidad o su
-	// regional. También administra asesores, porque es quien puede pasarlos de
-	// una entidad o de una regional a otra: un supervisor no sale de la suya.
-	RoleLider: {RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda},
-	// Solo asesores de Call Center de su misma entidad.
-	RoleSupervisorCall: {RoleAsesorCall},
-	// Solo asesores de tienda de su misma regional.
-	RoleSupervisorTienda: {RoleAsesorTienda},
+	RoleLider:         operativeRoles,
+	RoleBack:          operativeRoles,
 }
 
 // CreatableRoles devuelve los roles que el rol dado puede crear.

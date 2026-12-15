@@ -29,6 +29,7 @@ export function ago(iso: string | null | undefined, now: number = Date.now()): s
 export const ROLE_LABEL: Record<Role, string> = {
   ADMINISTRADOR: 'Administrador',
   LIDER: 'Líder',
+  BACK: 'Back de Accesos',
   SUPERVISOR_CALL: 'Supervisor Call',
   SUPERVISOR_TIENDA: 'Supervisor Tienda',
   ASESOR_CALL: 'Asesor Call Center',

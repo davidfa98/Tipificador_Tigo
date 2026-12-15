@@ -1,17 +1,20 @@
 // Package scope define el alcance de datos de cada usuario: qué solicitudes
-// alcanza a ver y gestionar y qué usuarios administra, según su rol, su
-// entidad (la operación que atiende: Tigo, Coltel...) y su regional (la de su
-// tienda).
+// alcanza a ver y gestionar, según su rol, su entidad (la operación que
+// atiende: Tigo, Coltel...) y su regional (la de su tienda).
 //
 //   - Administrador y Líder: todo.
 //   - Asesor Call Center y Supervisor Call: solo su entidad.
 //   - Asesor Tienda y Supervisor Tienda: solo su regional.
+//   - Back de Accesos: ninguna. Solo administra usuarios.
 //
 // El alcance se lee de la base en cada petición y no del token: un cambio de
 // entidad o de tienda aplica de inmediato, sin volver a iniciar sesión. Todos
 // los servicios lo aplican en el servidor con las reglas de este paquete, para
-// que la cola, la búsqueda, los informes y la administración de usuarios
-// digan lo mismo.
+// que la cola, la búsqueda y los informes digan lo mismo.
+//
+// La administración de usuarios no tiene alcance por entidad ni por regional:
+// está centralizada en el Administrador, el Líder y el Back de Accesos, que
+// administran usuarios de todas (auth.CanManageRole dice de qué roles).
 //
 // Mixto (un usuario de Call Center sin entidad, que atiende todas las
 // operaciones) está desactivado: no se puede asignar y quien siga sin entidad
@@ -98,7 +101,8 @@ func Load(ctx context.Context, q Querier, c *auth.Claims, mixto bool) (Scope, er
 	return s, nil
 }
 
-// global indica si el rol ve y administra todo.
+// global indica si el rol alcanza las solicitudes de todas las entidades y
+// regionales.
 func global(role string) bool {
 	return role == auth.RoleAdministrador || role == auth.RoleLider
 }
@@ -226,88 +230,4 @@ func (f Filter) Key() string {
 		return prefix + strconv.FormatInt(*id, 10)
 	}
 	return part("o", f.OperacionID) + part("r", f.RegionalID) + part("t", f.TiendaID)
-}
-
-// UserFilter limita a qué usuarios administra alguien: qué roles y, dentro de
-// ellos, de qué entidad o de qué regional.
-type UserFilter struct {
-	// None: no administra a nadie.
-	None bool
-	// Roles que puede crear y administrar.
-	Roles []string
-	// EntidadID: solo usuarios de esa entidad.
-	EntidadID *int64
-	// RegionalID: solo usuarios cuya tienda es de esa regional. TiendaID:
-	// solo los de esa tienda (cuando la tienda no tiene regional).
-	RegionalID *int64
-	TiendaID   *int64
-}
-
-// Users devuelve a qué usuarios administra el usuario, si su rol tiene el
-// módulo Usuarios:
-//
-//   - Administrador: todos los roles, sin límite.
-//   - Líder: supervisores y asesores, sin límite.
-//   - Supervisor Call: asesores de Call Center de su misma entidad.
-//   - Supervisor Tienda: asesores de tienda de su misma regional.
-func (s Scope) Users() UserFilter {
-	roles := auth.CreatableRoles(s.Role)
-	if len(roles) == 0 {
-		return UserFilter{None: true}
-	}
-	switch {
-	case global(s.Role):
-		return UserFilter{Roles: roles}
-	case s.Role == auth.RoleSupervisorCall:
-		if s.EntidadID != nil {
-			return UserFilter{Roles: roles, EntidadID: s.EntidadID}
-		}
-		if s.Mixto {
-			return UserFilter{Roles: roles}
-		}
-	case s.Role == auth.RoleSupervisorTienda:
-		if s.RegionalID != nil {
-			return UserFilter{Roles: roles, RegionalID: s.RegionalID}
-		}
-		if s.TiendaID != nil {
-			return UserFilter{Roles: roles, TiendaID: s.TiendaID}
-		}
-	}
-	return UserFilter{None: true}
-}
-
-// UsersUnassigned explica por qué el usuario no administra a nadie aunque su
-// rol tenga el módulo Usuarios. Devuelve una cadena vacía si sí administra.
-func (s Scope) UsersUnassigned() string {
-	if !s.Users().None {
-		return ""
-	}
-	switch s.Role {
-	case auth.RoleSupervisorCall:
-		return "Tu usuario no tiene una entidad asignada. Pide a tu líder que te asigne una para poder administrar usuarios."
-	case auth.RoleSupervisorTienda:
-		return "Tu usuario no tiene una tienda asignada. Pide a tu líder que te la asigne para poder administrar usuarios."
-	}
-	return "Tu rol no administra usuarios."
-}
-
-// Covers indica si un usuario con ese rol, entidad, regional y tienda está
-// dentro de lo que el filtro deja administrar.
-func (f UserFilter) Covers(role string, entidadID, regionalID, tiendaID *int64) bool {
-	if f.None {
-		return false
-	}
-	manageable := false
-	for _, r := range f.Roles {
-		if r == role {
-			manageable = true
-			break
-		}
-	}
-	return manageable && within(f.EntidadID, entidadID) && within(f.RegionalID, regionalID) && within(f.TiendaID, tiendaID)
-}
-
-// within indica si el valor cumple el límite; sin límite, siempre.
-func within(limit, value *int64) bool {
-	return limit == nil || (value != nil && *value == *limit)
 }

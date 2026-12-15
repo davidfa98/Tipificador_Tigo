@@ -12,8 +12,8 @@ para un entorno local (`docker compose up`) o de pruebas, con los usuarios de
 
 | Carpeta | Qué comprueba |
 | --- | --- |
-| `api/` | 56 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, la toma automática con varios asesores a la vez, y la mesa de ayuda del ingreso (sin sesión y sin decir si una cédula existe). |
-| `navegador/` | 24 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, la mesa de ayuda del ingreso, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
+| `api/` | 57 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, quién administra usuarios (solo el Administrador, el Líder y el Back de Accesos), alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, la toma automática con varios asesores a la vez, y la mesa de ayuda del ingreso (sin sesión y sin decir si una cédula existe). |
+| `navegador/` | 25 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, la mesa de ayuda del ingreso, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
 | `medicion/` | Mediciones que no aprueban ni reprueban por sí solas: tiempo de cada endpoint, tiempo y peso de cada pantalla, y memoria de la pestaña en un turno de 8 horas. |
 
 ## Cómo correrlas
@@ -37,10 +37,14 @@ npm run navegador
 | `E2E_LIMITE_MS` | `300` | Tiempo máximo de una pantalla en las pruebas de navegador. |
 | `E2E_ENTORNO` | la dirección | Nombre con el que se guardan los secretos de la verificación en dos pasos, cuando la misma plataforma se prueba por dos direcciones. |
 
-El Administrador y el Líder de prueba tienen verificación en dos pasos. La
-primera corrida los enrola y guarda sus secretos en `tests/.estado/` (fuera del
-repositorio). Si esa carpeta se pierde, reinicia la verificación de esos dos
-usuarios o usa una base nueva.
+El Administrador, el Líder y el Back de Accesos de prueba tienen verificación en
+dos pasos. La primera corrida los enrola y guarda sus secretos en
+`tests/.estado/` (fuera del repositorio). Si esa carpeta se pierde, reinicia la
+verificación de esos tres usuarios o usa una base nueva.
+
+Los usuarios de un solo uso de las pruebas los crea y los desactiva el Back de
+Accesos (`1000000010`), como en la operación: los supervisores no administran
+usuarios.
 
 Las pruebas hacen muchos ingresos y búsquedas seguidas. Con los límites por
 minuto de producción esperan y reintentan, y tardan más; para correrlas rápido

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
-import { as, catalogs, createSolicitud, desactivar, nuevoUsuario } from '../lib/api.mjs';
+import { ACCESOS, as, catalogs, createSolicitud, desactivar, nuevoAsesorCall } from '../lib/api.mjs';
 
 const ASESORES = 8;
 let asesores = [];
@@ -12,7 +12,7 @@ let cat;
 
 before(async () => {
   cat = await catalogs();
-  for (let i = 0; i < ASESORES; i++) asesores.push(await nuevoUsuario('supCallColtel', 'ASESOR_CALL'));
+  for (let i = 0; i < ASESORES; i++) asesores.push(await nuevoAsesorCall('COLTEL'));
   // En una base recién creada la cola está vacía: se registran las pendientes
   // que faltan para que cada asesor tenga una que tomar y sobre una, que es la
   // que no debe poder tomar quien ya tiene una gestión en curso.
@@ -21,7 +21,7 @@ before(async () => {
     await createSolicitud({ userKey: 'asesorTiendaBogota', operacion: 'COLTEL' });
   }
 });
-after(() => desactivar('supCallColtel', ...asesores.map((a) => a.id)));
+after(() => desactivar(ACCESOS, ...asesores.map((a) => a.id)));
 
 test('la cola va de la solicitud más antigua a la más reciente', async () => {
   const cola = await asesores[0].get('/api/queue');

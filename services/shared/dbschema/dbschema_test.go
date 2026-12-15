@@ -24,7 +24,7 @@ func TestSchemaFileHasTheSameBlocks(t *testing.T) {
 	schema := string(raw)
 	for _, st := range []Step{RoleLider, HistorialActions, DropHabeas, OneOpenPerClient, CedulaUsernames,
 		RolePermissions, UserEntity, EncryptedData, SupervisorTiendaUsers, ScopeIndexes, DropUnusedNameIndex,
-		TwoStepVerification} {
+		TwoStepVerification, RoleBack} {
 		if !strings.Contains(schema, st.SQL+";") {
 			t.Errorf("database/schema.sql no tiene el bloque de %q tal como está en dbschema.go", st.Name)
 		}
@@ -313,26 +313,48 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 	}
 	want := auth.DefaultMatrix()
 	for _, role := range auth.AllRoles {
-		if role == auth.RoleAdministrador {
-			// El Administrador no tiene filas: siempre conserva acceso total.
+		if role == auth.RoleAdministrador || role == auth.RoleBack {
+			// Sin filas: sus módulos son fijos. El Administrador conserva
+			// siempre acceso total y el Back de Accesos solo tiene Usuarios.
 			if len(seeded[role]) != 0 {
-				t.Errorf("el Administrador no debía tener filas en role_permissions: %v", seeded[role])
+				t.Errorf("%s no debía tener filas en role_permissions: %v", role, seeded[role])
 			}
 			continue
 		}
 		for _, module := range auth.AllModules {
 			got, ok := seeded[role][module]
-			if !ok || got != want[role][module] {
-				t.Errorf("permiso inicial %s/%s = %v (¿existe? %v), se esperaba %v", role, module, got, ok, want[role][module])
+			if !ok {
+				t.Errorf("falta el permiso inicial %s/%s", role, module)
+			}
+			// Una casilla fija no depende de lo que haya guardado.
+			if locked, _ := auth.Locked(role, module); !locked && got != want[role][module] {
+				t.Errorf("permiso inicial %s/%s = %v, se esperaba %v", role, module, got, want[role][module])
 			}
 		}
 	}
-	// Regla inicial: los dos supervisores y el Líder administran
-	// usuarios; los asesores no.
+	// Con lo sembrado, la matriz vigente es la inicial del código, casilla por
+	// casilla.
+	vigente := seeded.Complete()
+	for _, role := range auth.AllRoles {
+		for _, module := range auth.AllModules {
+			if vigente[role][module] != want[role][module] {
+				t.Errorf("permiso vigente %s/%s = %v, se esperaba %v", role, module, vigente[role][module], want[role][module])
+			}
+		}
+	}
+	// Control de accesos centralizado: las filas de Usuarios de los dos
+	// supervisores se siembran como en las versiones anteriores, pero no
+	// deciden nada. Con la matriz sembrada solo administran usuarios el
+	// Administrador, el Líder y el Back de Accesos.
 	if !seeded[auth.RoleSupervisorTienda][auth.ModuleUsuarios] || !seeded[auth.RoleSupervisorCall][auth.ModuleUsuarios] ||
-		!seeded[auth.RoleLider][auth.ModuleUsuarios] ||
-		seeded[auth.RoleAsesorCall][auth.ModuleUsuarios] || seeded[auth.RoleAsesorTienda][auth.ModuleUsuarios] {
-		t.Error("solo los supervisores, el Líder y el Administrador debían quedar con Usuarios")
+		!seeded[auth.RoleLider][auth.ModuleUsuarios] {
+		t.Error("las filas de Usuarios del Líder y de los supervisores debían sembrarse como en la versión anterior")
+	}
+	for _, role := range auth.AllRoles {
+		administra := role == auth.RoleAdministrador || role == auth.RoleLider || role == auth.RoleBack
+		if seeded.Allowed(role, auth.ModuleUsuarios) != administra {
+			t.Errorf("Usuarios para %s con la matriz sembrada = %v, se esperaba %v", role, !administra, administra)
+		}
 	}
 	// La base no admite restringir al Administrador ni módulos inventados.
 	for _, bad := range []string{
@@ -637,15 +659,16 @@ func TestRolCoordinadorPasaALider(t *testing.T) {
 	}
 }
 
-// La verificación en dos pasos nace obligatoria para el Administrador y el
-// Líder y apagada para los demás. La base no deja apagar la del
-// Administrador ni guardar un secreto sin cifrar.
+// La verificación en dos pasos nace obligatoria para quienes administran
+// usuarios (el Administrador, el Líder y el Back de Accesos) y apagada para
+// los demás. La base no deja apagar la del Administrador ni guardar un secreto
+// sin cifrar.
 func TestVerificacionEnDosPasosEsquema(t *testing.T) {
 	pool, ctx := testPool(t)
 	for _, sql := range previousRelease {
 		mustExec(t, ctx, pool, sql)
 	}
-	steps := append(Common(), TwoStepVerification)
+	steps := append(Common(), TwoStepVerification, RoleBack)
 	if pending := Apply(ctx, pool, steps, 0); len(pending) != 0 {
 		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
 	}
@@ -664,7 +687,7 @@ func TestVerificacionEnDosPasosEsquema(t *testing.T) {
 	}
 	rows.Close()
 	for _, role := range auth.AllRoles {
-		want := role == auth.RoleAdministrador || role == auth.RoleLider
+		want := role == auth.RoleAdministrador || role == auth.RoleLider || role == auth.RoleBack
 		if v, ok := got[role]; !ok || v != want {
 			t.Errorf("%s: exigida=%v (existe=%v), se esperaba %v", role, v, ok, want)
 		}
@@ -683,5 +706,95 @@ func TestVerificacionEnDosPasosEsquema(t *testing.T) {
 	mustExec(t, ctx, pool, TwoStepVerification.SQL)
 	if !query[bool](t, ctx, pool, `SELECT required FROM mfa_role_settings WHERE role = 'ASESOR_CALL'`) {
 		t.Error("volver a aplicar no debía cambiar la configuración por rol")
+	}
+}
+
+// El rol Back de Accesos entra a una base de la versión anterior sin tocar lo
+// que ya estaba: los usuarios, la matriz de permisos y lo que el Administrador
+// haya decidido sobre la verificación en dos pasos. Desde entonces la base
+// admite usuarios con ese rol y le exige la verificación.
+func TestRolBackDeAccesosEsquema(t *testing.T) {
+	pool, ctx := testPool(t)
+	for _, sql := range previousRelease {
+		mustExec(t, ctx, pool, sql)
+	}
+	if pending := Apply(ctx, pool, append(Common(), TwoStepVerification), 0); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	// La versión anterior no admite el rol.
+	const nuevoBack = `INSERT INTO users (username, role) VALUES ('1000000010', 'BACK')`
+	if _, err := pool.Exec(ctx, nuevoBack); err == nil {
+		t.Fatal("antes del paso la base no debía admitir un usuario con rol BACK")
+	}
+	// Lo que el Administrador ya había decidido.
+	mustExec(t, ctx, pool, `UPDATE mfa_role_settings SET required = TRUE WHERE role = 'SUPERVISOR_CALL'`)
+	mustExec(t, ctx, pool, `UPDATE role_permissions SET allowed = FALSE WHERE role = 'SUPERVISOR_TIENDA' AND module = 'INFORMES'`)
+	const permisos = `SELECT string_agg(concat_ws('/', role, module, allowed), ',' ORDER BY role, module) FROM role_permissions`
+	antes := query[string](t, ctx, pool, permisos)
+
+	if pending := Apply(ctx, pool, []Step{RoleBack}, 0); len(pending) != 0 {
+		t.Fatalf("el rol Back de Accesos no debía quedar pendiente: %s", names(pending))
+	}
+	mustExec(t, ctx, pool, nuevoBack)
+	for _, bad := range []string{
+		`INSERT INTO users (username, role) VALUES ('1000000011', 'DUEÑO')`,
+		`INSERT INTO mfa_role_settings (role, required) VALUES ('DUEÑO', TRUE)`,
+		`INSERT INTO role_permissions (role, module, allowed) VALUES ('BACK', 'BUSQUEDA', TRUE)`,
+	} {
+		if _, err := pool.Exec(ctx, bad); err == nil {
+			t.Errorf("la base debía rechazar: %s", bad)
+		}
+	}
+	// Nace exigida para el Back de Accesos y no cambia la de nadie más.
+	if got := query[string](t, ctx, pool, `
+		SELECT string_agg(role, ',' ORDER BY role) FROM mfa_role_settings WHERE required`); got != "ADMINISTRADOR,BACK,LIDER,SUPERVISOR_CALL" {
+		t.Errorf("roles con la verificación exigida = %s", got)
+	}
+	if n := query[int](t, ctx, pool, `SELECT count(*) FROM mfa_role_settings`); n != len(auth.AllRoles) {
+		t.Errorf("mfa_role_settings debía tener una fila por rol: %d", n)
+	}
+	// La matriz de permisos queda como estaba, sin filas para el rol nuevo, y
+	// los usuarios conservan su rol.
+	if despues := query[string](t, ctx, pool, permisos); despues != antes {
+		t.Errorf("el paso no debía tocar role_permissions:\nantes:   %s\ndespués: %s", antes, despues)
+	}
+	if got := query[string](t, ctx, pool, `SELECT string_agg(role, ',' ORDER BY id) FROM users`); got != "ADMINISTRADOR,ASESOR_CALL,BACK" {
+		t.Errorf("los usuarios debían conservar su rol: %s", got)
+	}
+
+	// Volver a aplicar no pisa lo que el Administrador decida después.
+	mustExec(t, ctx, pool, `UPDATE mfa_role_settings SET required = FALSE WHERE role = 'BACK'`)
+	mustExec(t, ctx, pool, RoleBack.SQL)
+	mustExec(t, ctx, pool, RoleBack.SQL)
+	if query[bool](t, ctx, pool, `SELECT required FROM mfa_role_settings WHERE role = 'BACK'`) {
+		t.Error("volver a aplicar no debía volver a exigir la verificación del Back de Accesos")
+	}
+	if pending := Apply(ctx, pool, []Step{RoleBack}, 0); len(pending) != 0 {
+		t.Fatalf("aplicado dos veces no debía quedar pendiente: %s", names(pending))
+	}
+}
+
+// Si el paso corre antes de que exista la tabla de la verificación en dos
+// pasos, admite el rol en los usuarios y, cuando la tabla aparece, vuelve a
+// quedar pendiente hasta completarla.
+func TestRolBackDeAccesosSinVerificacionTodavia(t *testing.T) {
+	pool, ctx := testPool(t)
+	for _, sql := range previousRelease {
+		mustExec(t, ctx, pool, sql)
+	}
+	if pending := Apply(ctx, pool, append(Common(), RoleBack), 0); len(pending) != 0 {
+		t.Fatalf("no debía quedar nada pendiente: %s", names(pending))
+	}
+	mustExec(t, ctx, pool, `INSERT INTO users (username, role) VALUES ('1000000010', 'BACK')`)
+
+	mustExec(t, ctx, pool, TwoStepVerification.SQL)
+	if done := query[bool](t, ctx, pool, RoleBack.Done); done {
+		t.Fatal("con la tabla recién creada el paso debía volver a quedar pendiente")
+	}
+	if pending := Apply(ctx, pool, []Step{RoleBack}, 0); len(pending) != 0 {
+		t.Fatalf("el rol Back de Accesos no debía quedar pendiente: %s", names(pending))
+	}
+	if !query[bool](t, ctx, pool, `SELECT required FROM mfa_role_settings WHERE role = 'BACK'`) {
+		t.Error("la verificación debía quedar exigida para el Back de Accesos")
 	}
 }

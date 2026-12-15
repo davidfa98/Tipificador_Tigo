@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { after, test } from 'node:test';
 
-import { USERS, PASSWORD, as, call, cedulaNueva, desactivar, nuevoUsuario, sleep } from '../lib/api.mjs';
+import { ACCESOS, USERS, PASSWORD, as, asesorCallDe, call, cedulaNueva, desactivar, nuevoAsesorCall, sleep } from '../lib/api.mjs';
 
 const creados = [];
-after(() => desactivar('supCallTigo', ...creados));
+after(() => desactivar(ACCESOS, ...creados));
 
 const PROTEGIDAS = [
   ['GET', '/api/auth/me'],
@@ -95,7 +95,7 @@ test('el reto de la verificación en dos pasos no sirve como token de acceso', a
 });
 
 test('la cookie de sesión no la puede leer JavaScript ni viaja a otros sitios', async () => {
-  const nuevo = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  const nuevo = await nuevoAsesorCall();
   creados.push(nuevo.id);
   const res = await call('POST', '/api/auth/login', { body: { username: nuevo.username, password: nuevo.password } });
   const cookie = res.headers.get('set-cookie') || '';
@@ -106,7 +106,7 @@ test('la cookie de sesión no la puede leer JavaScript ni viaja a otros sitios',
 });
 
 test('renovar la sesión exige la cabecera propia de la interfaz (anti CSRF)', async () => {
-  const nuevo = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  const nuevo = await nuevoAsesorCall();
   creados.push(nuevo.id);
   const sinCabecera = await call('POST', '/api/auth/refresh', { headers: { Cookie: nuevo.cookie, 'X-TT-Client': '' } });
   assert.equal(sinCabecera.status, 401);
@@ -126,7 +126,7 @@ async function dejaDeServir(path, token, maxMs = 15000) {
 }
 
 test('al cerrar sesión el token deja de servir, sin esperar a que venza', async () => {
-  const nuevo = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  const nuevo = await nuevoAsesorCall();
   creados.push(nuevo.id);
   assert.equal((await nuevo.get('/api/auth/me')).status, 200);
   assert.equal((await nuevo.get('/api/queue')).status, 200);
@@ -141,9 +141,9 @@ test('al cerrar sesión el token deja de servir, sin esperar a que venza', async
 });
 
 test('a un usuario desactivado el token le deja de servir', async () => {
-  const nuevo = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  const nuevo = await nuevoAsesorCall();
   assert.equal((await nuevo.get('/api/queue')).status, 200);
-  await desactivar('supCallTigo', nuevo.id);
+  await desactivar(ACCESOS, nuevo.id);
   assert.equal((await nuevo.get('/api/auth/me')).status, 401);
   assert.notEqual(await dejaDeServir('/api/queue', nuevo.token), -1, 'la cola siguió atendiendo a un usuario desactivado');
   const ingreso = await call('POST', '/api/auth/login', { body: { username: nuevo.username, password: nuevo.password } });
@@ -152,19 +152,20 @@ test('a un usuario desactivado el token le deja de servir', async () => {
 });
 
 test('restablecer la contraseña cierra las sesiones abiertas del usuario', async () => {
-  const nuevo = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  const nuevo = await nuevoAsesorCall();
   creados.push(nuevo.id);
-  const sup = await as('supCallTigo');
-  const reset = await sup.post(`/api/users/${nuevo.id}/reset-password`);
+  const accesos = await as(ACCESOS);
+  const reset = await accesos.post(`/api/users/${nuevo.id}/reset-password`);
   assert.equal(reset.status, 200);
   assert.equal((await nuevo.get('/api/auth/me')).status, 401);
   assert.notEqual(await dejaDeServir('/api/gestion/mine', nuevo.token), -1);
 });
 
 test('con la contraseña temporal no se puede usar ningún módulo', async () => {
-  const sup = await as('supCallTigo');
-  const username = cedulaNueva();
-  const creado = await sup.post('/api/users', { username, full_name: 'Usuario De Prueba', role: 'ASESOR_CALL' });
+  const accesos = await as(ACCESOS);
+  const cuerpo = await asesorCallDe('TIGO');
+  const { username } = cuerpo;
+  const creado = await accesos.post('/api/users', cuerpo);
   assert.equal(creado.status, 201);
   creados.push(creado.body.user.id);
   const ingreso = await call('POST', '/api/auth/login', { body: { username, password: creado.body.temporary_password } });
@@ -177,7 +178,7 @@ test('con la contraseña temporal no se puede usar ningún módulo', async () =>
 });
 
 test('fuerza bruta: la cuenta se bloquea y una cédula que no existe responde igual', async () => {
-  const real = await nuevoUsuario('supCallTigo', 'ASESOR_CALL');
+  const real = await nuevoAsesorCall();
   creados.push(real.id);
   const fantasma = cedulaNueva();
 
