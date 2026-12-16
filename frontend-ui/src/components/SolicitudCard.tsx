@@ -3,7 +3,7 @@ import type { HistoryEntry, Solicitud } from '../api/types';
 import { ACCION_LABEL, ESTADO_LABEL, ago, formatDateTime } from '../lib/format';
 import EstadoLabel from './EstadoLabel';
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="tt-field">
       <dt className="tt-field-label">{label}</dt>
@@ -13,7 +13,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** Teléfono grande y tocable: en celular abre la llamada directamente. */
-function CallLink({ label, phone }: { label: string; phone: string }) {
+export function CallLink({ label, phone }: { label: string; phone: string }) {
   return (
     <a className="tt-call" href={`tel:${phone}`}>
       <span className="tt-call-icon" aria-hidden="true">

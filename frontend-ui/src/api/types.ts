@@ -399,3 +399,57 @@ export interface HelpDeskOptions {
   detalle_min: number;
   detalle_max: number;
 }
+
+export type HelpDeskEstado = 'ABIERTO' | 'EN_PROCESO' | 'RESUELTO' | 'DESCARTADO';
+
+/**
+ * La cuenta de la cédula de un caso. Si quien atiende no la administra, solo
+ * trae el rol y administrable en false.
+ */
+export interface HelpDeskAccount {
+  administrable: boolean;
+  role: Role;
+  id?: number;
+  full_name?: string;
+  tienda?: string;
+  regional?: string;
+  entidad?: string;
+  is_active?: boolean;
+  locked?: boolean;
+  must_change_password?: boolean;
+  mfa_required?: boolean;
+  mfa_enrolled?: boolean;
+  last_login_at?: string;
+}
+
+/** Un caso de la mesa de ayuda, como lo ve quien lo atiende. */
+export interface HelpDeskCase {
+  id: number;
+  motivo: string;
+  motivo_label: string;
+  cedula: string;
+  nombre: string;
+  telefono: string;
+  detalle: string | null;
+  estado: HelpDeskEstado;
+  reintentos: number;
+  ultimo_intento_at: string | null;
+  created_at: string;
+  atendido_por_id: number | null;
+  atendido_por: string | null;
+  atendido_at: string | null;
+  nota: string | null;
+  /** La cuenta de esa cédula, o null si no hay ninguna. */
+  cuenta: HelpDeskAccount | null;
+}
+
+/** Una página de la bandeja de la mesa de ayuda. */
+export interface HelpDeskTray {
+  casos: HelpDeskCase[];
+  total: number;
+  /** Casos abiertos o en proceso, en total. */
+  abiertos: number;
+  estado: 'abiertos' | 'cerrados';
+  page: number;
+  page_size: number;
+}

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
@@ -410,12 +411,7 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, errs)
 		return
 	}
-	password, err := tempPassword()
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	password, hash, err := newTempPassword()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -425,7 +421,7 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO users (username, password_hash, full_name, role, tienda_id, entidad_id,
 		                   must_change_password, created_by_user_id)
 		VALUES ($1, $2, $3, $4, $5::bigint, $6::bigint, TRUE, $7::bigint) RETURNING id`,
-		username, string(hash), fullName, in.Role, tienda.id, entidad.id, c.UserID).Scan(&id)
+		username, hash, fullName, in.Role, tienda.id, entidad.id, c.UserID).Scan(&id)
 	if _, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
 		return
@@ -597,23 +593,12 @@ func (a *app) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	password, err := tempPassword()
+	password, hash, err := newTempPassword()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	_, err = a.pool.Exec(r.Context(), `
-		WITH upd AS (
-			UPDATE users SET password_hash = $2, must_change_password = TRUE, failed_attempts = 0, locked_until = NULL
-			 WHERE id = $1::bigint)
-		UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1::bigint AND revoked_at IS NULL`,
-		target.ID, string(hash))
-	if err != nil {
+	if err := setTempPassword(r.Context(), a.pool, target.ID, hash); err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
@@ -621,4 +606,38 @@ func (a *app) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"username": target.Username, "temporary_password": password,
 	})
+}
+
+// newTempPassword genera una contraseña temporal y su hash. Se calcula antes
+// de abrir una transacción, porque el hash tarda.
+func newTempPassword() (password, hash string, err error) {
+	password, err = tempPassword()
+	if err != nil {
+		return "", "", err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		return "", "", err
+	}
+	return password, string(h), nil
+}
+
+// execer es lo que comparten el pool y una transacción para ejecutar una
+// sentencia.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// setTempPassword le pone a un usuario la contraseña temporal (hash), que
+// deberá cambiar al ingresar, le quita el bloqueo por intentos y le cierra las
+// sesiones abiertas. Quien llama debe olvidar las sesiones recordadas
+// (a.sessions.Forget) cuando el cambio quede guardado.
+func setTempPassword(ctx context.Context, q execer, userID int64, hash string) error {
+	_, err := q.Exec(ctx, `
+		WITH upd AS (
+			UPDATE users SET password_hash = $2, must_change_password = TRUE, failed_attempts = 0, locked_until = NULL
+			 WHERE id = $1::bigint)
+		UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1::bigint AND revoked_at IS NULL`,
+		userID, hash)
+	return err
 }

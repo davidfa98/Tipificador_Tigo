@@ -123,7 +123,7 @@ TOTP estándar (RFC 6238): código de 6 dígitos cada 30 segundos, compatible co
 
 ### Mesa de ayuda
 
-Formulario de la pantalla de ingreso para quien no puede entrar. Las dos rutas son públicas: no piden token. Solo guardan un caso en `mesa_ayuda_casos`; no consultan ni cambian ninguna cuenta. Los casos no se pueden leer, cambiar ni borrar por la API.
+Formulario de la pantalla de ingreso para quien no puede entrar. Las dos rutas son públicas: no piden token. Solo guardan un caso en `mesa_ayuda_casos`; no consultan ni cambian ninguna cuenta. Por estas rutas los casos no se pueden leer, cambiar ni borrar: se atienden en la [bandeja](#bandeja-de-la-mesa-de-ayuda), con sesión.
 
 | Método y ruta | Módulo | Descripción |
 | --- | --- | --- |
@@ -136,6 +136,25 @@ Formulario de la pantalla de ingreso para quien no puede entrar. Las dos rutas s
 - **Límites.** Más de `HELPDESK_RATE_PER_HOUR` (20) envíos por hora desde una dirección IP, contando los inválidos: `429 too_many_requests` con `Retry-After`. Más de `HELPDESK_MAX_PER_DAY` (1000) casos nuevos en 24 horas entre todas las direcciones: `503 helpdesk_unavailable`.
 - **Verificación anti-bot.** Si está activa, `turnstile_token` es obligatorio, igual que en el login: `403 bot_check_failed` o `503 bot_check_unavailable`.
 - Los campos inválidos responden `422 validation_error` con `fields` (`motivo`, `cedula`, `nombre`, `telefono`, `detalle`).
+
+### Bandeja de la mesa de ayuda
+
+Donde se atienden los casos del formulario, en **Usuarios > Mesa de ayuda**. Piden sesión y el módulo Usuarios: el Administrador, el Líder y el Back de Accesos. Cualquier otro rol recibe `403`.
+
+| Método y ruta | Módulo | Descripción |
+| --- | --- | --- |
+| `GET /api/mesa-ayuda/bandeja?estado=&page=&page_size=` | Usuarios | `{casos: [caso], total, abiertos, estado, page, page_size}`. `estado`: `abiertos` (por defecto: `ABIERTO` y `EN_PROCESO`, del más antiguo al más reciente) o `cerrados` (`RESUELTO` y `DESCARTADO`, los últimos cerrados primero); otro valor responde `400 invalid_filter`. `abiertos` es cuántos casos siguen abiertos en total. `page_size` hasta 50 (20 por defecto). |
+| `POST /api/mesa-ayuda/bandeja/{id}/atender` | Usuarios | Pone el caso `EN_PROCESO` a nombre de quien lo pide. Si ya lo tiene otra persona: `409 case_taken`. Devuelve `{caso}`. |
+| `POST /api/mesa-ayuda/bandeja/{id}/restablecer-contrasena` | Usuarios | Contraseña temporal para la cuenta de la cédula del caso: debe cambiarla al ingresar, se le quita el bloqueo y se cierran sus sesiones. Devuelve `{caso, username, temporary_password}`; la temporal no se vuelve a mostrar. |
+| `POST /api/mesa-ayuda/bandeja/{id}/reiniciar-verificacion` | Usuarios | Reinicia la verificación en dos pasos de esa cuenta, igual que `POST /api/mfa/users/{id}/reset`, y lo deja en su historial con el número del caso. Devuelve `{caso}`. |
+| `POST /api/mesa-ayuda/bandeja/{id}/cerrar` | Usuarios | `{resultado, nota}`. `resultado`: `RESUELTO` o `DESCARTADO`; `nota`, 5 a 500 caracteres. Devuelve `{caso}`. |
+
+`caso`: `{id, motivo, motivo_label, cedula, nombre, telefono, detalle, estado, reintentos, ultimo_intento_at, created_at, atendido_por_id, atendido_por, atendido_at, nota, cuenta}`. `cuenta` es el usuario cuya cédula es la del caso, o `null` si no hay ninguno: `{administrable, role, id, full_name, tienda, regional, entidad, is_active, locked, must_change_password, mfa_required, mfa_enrolled, last_login_at}`. Si quien consulta no administra esa cuenta solo trae `{administrable: false, role}`.
+
+- **Solo cuentas que quien atiende administra** (las de los roles que puede crear), activas y que no sean la suya. Si no: `403 forbidden`. Sin cuenta con esa cédula: `409 no_account`. Cuenta desactivada: `409 account_inactive`.
+- **Restablecer, reiniciar y cerrar** los puede hacer cualquiera de los tres aunque otra persona tenga el caso, para que no quede atascado. Las dos primeras dejan el caso `EN_PROCESO` a nombre de quien las hizo.
+- **Un caso cerrado no cambia más:** cualquier acción responde `409 case_closed`. Si la persona vuelve a escribir con el mismo motivo, llega como caso nuevo.
+- El Back de Accesos solo reinicia la verificación por esta vía, desde un caso abierto. `POST /api/mfa/users/{id}/reset` sigue siendo del Administrador y el Líder.
 
 ## catalog-form-service
 

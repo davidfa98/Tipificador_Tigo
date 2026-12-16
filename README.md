@@ -142,7 +142,7 @@ Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve. Lo 
 
 **Solicitudes.** El filtro va en todas las consultas: la cola, las tomas, la retoma, la reapertura, la búsqueda por documento, teléfono, nombre o ID, el detalle con su historial y los informes. Una solicitud fuera del alcance se responde como si no existiera (`404 not_found`), con el mismo mensaje que un número inexistente, para que no se pueda averiguar qué hay en otra entidad o regional probando números.
 
-**Usuarios.** El Líder y el Back de Accesos ven, crean, editan, activan, desactivan y restablecen la contraseña de supervisores y asesores de todas las entidades y regionales. Al crear eligen la entidad (roles de Call Center) o la regional y la tienda (roles de tienda). Un supervisor o un asesor que llame a `/api/users` recibe `403`, aunque se manipule la petición o alguien le marque la casilla directamente en la base.
+**Usuarios.** El Líder y el Back de Accesos ven, crean, editan, activan, desactivan y restablecen la contraseña de supervisores y asesores de todas las entidades y regionales. En la pestaña **Mesa de ayuda** atienden los casos de quienes no pueden entrar (ver [Mesa de ayuda](#mesa-de-ayuda)). Al crear eligen la entidad (roles de Call Center) o la regional y la tienda (roles de tienda). Un supervisor o un asesor que llame a `/api/users` recibe `403`, aunque se manipule la petición o alguien le marque la casilla directamente en la base.
 
 **Cambio inmediato.** El alcance se lee de la base en cada petición. Si a un asesor le cambian la entidad, aplica en su siguiente consulta, sin volver a entrar: deja de ver las solicitudes de la entidad anterior, incluidas las que tenía por retomar, que puede asumir otro asesor de esa entidad buscándolas en **Búsqueda**. La gestión que tenga en curso en ese momento sí la puede terminar.
 
@@ -193,24 +193,16 @@ En la pantalla de ingreso, debajo del botón **Ingresar**, está el botón **Mes
 
 Para agregar o cambiar un motivo se edita la lista `helpDeskReasons` de `services/gateway-auth-service/mesa_ayuda.go`; la interfaz y la base no cambian.
 
-**Dónde quedan los casos.** Cada envío es una fila de la tabla `mesa_ayuda_casos`, en estado `ABIERTO`. Los estados `EN_PROCESO`, `RESUELTO` y `DESCARTADO` y las columnas de quién lo atendió, cuándo y con qué nota quedan listos para el flujo interno de gestión, que todavía no tiene pantalla. Mientras tanto se consultan por SQL:
+**Dónde se atienden los casos.** Cada envío es una fila de la tabla `mesa_ayuda_casos`, en estado `ABIERTO`, y aparece en **Usuarios > Mesa de ayuda**. La bandeja la tienen quienes administran usuarios: el Administrador, el Líder y el Back de Accesos. Es sencilla a propósito:
 
-```sql
--- Casos abiertos, del más antiguo al más reciente, con el usuario de esa cédula si existe
-SELECT c.id, c.created_at, c.motivo, c.cedula, c.nombre, c.telefono_contacto, c.detalle, c.reintentos,
-       u.full_name AS usuario, u.role, u.is_active
-  FROM mesa_ayuda_casos c
-  LEFT JOIN users u ON u.username = c.cedula
- WHERE c.estado = 'ABIERTO'
- ORDER BY c.created_at, c.id;
+- **Se consulta al abrirla y con el botón Actualizar.** No pregunta sola cada pocos segundos, así que no carga el servidor.
+- **Abiertos**, del más antiguo al más reciente, que es el orden en que se atienden. Los que llevan más de 2 horas (el ANS de contraseñas, desbloqueos y reinicios) se marcan en ámbar. **Cerrados**, los últimos cerrados primero, con quién lo cerró y su nota.
+- **Cada caso trae la cuenta de esa cédula**, si existe: nombre en la plataforma, rol, tienda o entidad, si está activa o bloqueada, si tiene la verificación en dos pasos y su último ingreso. Así se compara con lo que escribió la persona antes de tocar nada. De una cuenta que quien atiende no administra solo se ve el rol.
+- **Atender ahí mismo.** "Lo atiendo yo" pone el caso `EN_PROCESO` a su nombre, para que los demás lo vean. Desde el caso se **restablece la contraseña** (también quita el bloqueo y cierra sus sesiones; la temporal se muestra una vez para dictarla por llamada) o se **reinicia la verificación en dos pasos** (queda en su historial con el número del caso).
+- **Solo cuentas que administra, activas y ajenas.** El Back de Accesos y el Líder atienden supervisores y asesores; el Administrador, todos. Nadie se atiende a sí mismo. Una cuenta desactivada no se restablece: su jefe pide la reactivación. El Back de Accesos solo reinicia la verificación desde un caso abierto: fuera de la bandeja sigue siendo del Administrador y el Líder.
+- **Cerrar** pide el resultado (resuelto o descartado) y una nota de qué se hizo, que se llena sola con lo que se hizo en el caso. Restablecer, reiniciar y cerrar los puede hacer cualquiera de los tres aunque otra persona tenga el caso, para que no quede atascado. Un caso cerrado no se reabre: si la persona vuelve a escribir, llega como caso nuevo.
 
--- Cerrar un caso
-UPDATE mesa_ayuda_casos
-   SET estado = 'RESUELTO', atendido_at = now(), nota_atencion = 'Contraseña restablecida'
- WHERE id = 123;
-```
-
-**Lo que el formulario no hace, a propósito.** No restablece contraseñas, no desbloquea cuentas y no reinicia la verificación en dos pasos: solo guarda el caso. Sus datos los escribe cualquiera que abra la pantalla de ingreso, sin verificar. **Quien atienda un caso debe confirmar la identidad de la persona** (por ejemplo, con su supervisor) antes de cambiarle algo, y no entregar una contraseña temporal al celular del formulario sin esa confirmación.
+**Lo que el formulario no hace, a propósito.** No restablece contraseñas, no desbloquea cuentas y no reinicia la verificación en dos pasos: solo guarda el caso. Sus datos los escribe cualquiera que abra la pantalla de ingreso, sin verificar. **Quien atienda un caso debe confirmar la identidad de la persona** (por ejemplo, con su supervisor) antes de cambiarle algo, y no entregar una contraseña temporal al celular del formulario sin esa confirmación. La bandeja lo recuerda encima de los botones.
 
 **Protecciones.**
 
@@ -328,7 +320,7 @@ Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprue
 
 En producción los servicios llegan a la base por un pool de conexiones en modo transacción (PgBouncer), que no admite funciones de sesión. Por eso GitHub Actions repite las pruebas de integración de los cuatro servicios a través de un PgBouncer real.
 
-**Pruebas por fuera.** `tests/api` (57 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que solo el Administrador, el Líder y el Back de Accesos administran usuarios, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (25 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
+**Pruebas por fuera.** `tests/api` (61 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que solo el Administrador, el Líder y el Back de Accesos administran usuarios, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (26 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
 
 **Prueba de carga.** `services/loadtest` simula asesores de tienda, asesores de call y supervisores conectados a la vez, y mide tiempos y fallos. Se corre desde un computador o, sin instalar nada, desde la pestaña Actions de GitHub. Nunca con la plataforma en operación. Ver [services/loadtest/README.md](services/loadtest/README.md).
 
@@ -490,4 +482,4 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Límites en memoria:** los límites de intentos y el turno de ingreso se cuentan en cada copia. Con dos copias, el tope efectivo por dirección IP es el doble.
 - **Retención de datos:** no hay archivado automático de solicitudes antiguas. Conviene definir una política antes de que la base crezca.
 - **Informes:** no hay exportación a Excel, por decisión del proyecto, para no cargar la base de datos.
-- **Mesa de ayuda:** los casos se guardan, pero todavía no hay pantalla interna para gestionarlos ni aviso cuando llega uno: se consultan por SQL. El celular de contacto del caso se guarda sin cifrar, para poder leerlo así; conviene cifrarlo cuando exista la pantalla. No hay borrado automático de casos antiguos.
+- **Mesa de ayuda:** no hay aviso cuando llega un caso: se ve al abrir la bandeja. El ANS de 2 horas se marca por horas corridas, no hábiles. El celular de contacto del caso se guarda sin cifrar; conviene cifrarlo con `DATA_ENCRYPTION_KEY`, como los teléfonos de los clientes. No hay borrado automático de casos antiguos.

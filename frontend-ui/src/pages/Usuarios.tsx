@@ -5,6 +5,7 @@ import type { Role, UserView, UsersPage } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
 import { ROLE_LABEL, entidadLabel, formatDateTime, managesMfa, usesEntidad } from '../lib/format';
+import MesaAyudaBandeja from './MesaAyudaBandeja';
 import RolesPermisos from './RolesPermisos';
 import VerificacionDosPasos from './VerificacionDosPasos';
 import { useCatalogs } from '../lib/useCatalogs';
@@ -58,9 +59,11 @@ export default function Usuarios() {
   // pasos la administran el Administrador y el Líder.
   const isAdmin = me.role === 'ADMINISTRADOR';
   const canMfa = managesMfa(me.role);
-  const [tab, setTab] = useState<'usuarios' | 'permisos' | 'verificacion'>('usuarios');
+  const [tab, setTab] = useState<'usuarios' | 'mesa' | 'permisos' | 'verificacion'>('usuarios');
+  // La bandeja de la mesa de ayuda la tienen todos los que administran usuarios.
   const tabs = [
     { key: 'usuarios' as const, label: 'Usuarios', show: true },
+    { key: 'mesa' as const, label: 'Mesa de ayuda', show: true },
     { key: 'permisos' as const, label: 'Roles y permisos', show: isAdmin },
     { key: 'verificacion' as const, label: 'Verificación en dos pasos', show: canMfa },
   ].filter((t) => t.show);
@@ -309,6 +312,7 @@ export default function Usuarios() {
         )}
       </PageHeader>
 
+      {tab === 'mesa' && <MesaAyudaBandeja />}
       {isAdmin && tab === 'permisos' && <RolesPermisos />}
       {canMfa && tab === 'verificacion' && <VerificacionDosPasos />}
 

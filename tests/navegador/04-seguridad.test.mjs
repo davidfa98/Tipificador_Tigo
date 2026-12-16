@@ -65,9 +65,10 @@ test('el Back de Accesos solo ve Usuarios, y desde ahí crea supervisores y ases
     await page.goto(BASE + ruta);
     await page.waitForURL('**/usuarios');
   }
-  // Solo la lista de usuarios: sin Roles y permisos ni Verificación en dos pasos.
+  // La lista de usuarios y la bandeja de la mesa de ayuda: sin Roles y
+  // permisos ni Verificación en dos pasos.
   await page.getByRole('button', { name: 'Nuevo usuario' }).waitFor();
-  assert.equal(await page.getByRole('tab').count(), 0);
+  assert.deepEqual(await page.getByRole('tab').allInnerTexts(), ['Usuarios', 'Mesa de ayuda']);
   // El formulario ofrece los cuatro roles de la operación y deja elegir entidad o regional.
   await page.getByRole('button', { name: 'Nuevo usuario' }).click();
   await page.locator('#tt-usuarios-rol').click();

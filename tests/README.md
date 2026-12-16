@@ -12,8 +12,8 @@ para un entorno local (`docker compose up`) o de pruebas, con los usuarios de
 
 | Carpeta | Qué comprueba |
 | --- | --- |
-| `api/` | 57 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, quién administra usuarios (solo el Administrador, el Líder y el Back de Accesos), alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, la toma automática con varios asesores a la vez, y la mesa de ayuda del ingreso (sin sesión y sin decir si una cédula existe). |
-| `navegador/` | 25 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, la mesa de ayuda del ingreso, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
+| `api/` | 61 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, quién administra usuarios (solo el Administrador, el Líder y el Back de Accesos), alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, la toma automática con varios asesores a la vez, la mesa de ayuda del ingreso (sin sesión y sin decir si una cédula existe) y su bandeja (quién la ve, atender, restablecer y cerrar un caso, y qué cuentas no se pueden tocar). |
+| `navegador/` | 26 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, la mesa de ayuda del ingreso y su bandeja en Usuarios, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
 | `medicion/` | Mediciones que no aprueban ni reprueban por sí solas: tiempo de cada endpoint, tiempo y peso de cada pantalla, y memoria de la pestaña en un turno de 8 horas. |
 
 ## Cómo correrlas

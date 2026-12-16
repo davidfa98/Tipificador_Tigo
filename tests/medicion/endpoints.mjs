@@ -151,6 +151,8 @@ await measure('Informes', 'GET /api/gestion/agents-summary (Supervisor Call)', (
 await measure('Usuarios', 'GET /api/users (primera página)', () => admin.get('/api/users'));
 await measure('Usuarios', 'GET /api/users?q= (por nombre)', () => admin.get('/api/users?q=carga%20call%2012'));
 await measure('Usuarios', 'GET /api/users (Back de Accesos)', () => back.get('/api/users'));
+await measure('Usuarios', 'GET /api/mesa-ayuda/bandeja (abiertos)', () => back.get('/api/mesa-ayuda/bandeja'));
+await measure('Usuarios', 'GET /api/mesa-ayuda/bandeja (cerrados)', () => back.get('/api/mesa-ayuda/bandeja?estado=cerrados'));
 await measure('Usuarios', 'GET /api/permissions', () => admin.get('/api/permissions'));
 await measure('Usuarios', 'GET /api/permissions/audit', () => admin.get('/api/permissions/audit'));
 await measure('Usuarios', 'GET /api/mfa/settings', () => admin.get('/api/mfa/settings'));
