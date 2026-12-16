@@ -30,6 +30,8 @@ export interface Profile {
   entidad: string | null;
   /** true: la entidad Mixto está activada en la configuración del servidor. */
   mixto_enabled: boolean;
+  /** Umbrales del semáforo de antigüedad y meta del nivel de servicio. */
+  semaforo?: SlaConfig;
   must_change_password: boolean;
   /**
    * Roles que puede crear y administrar en Usuarios. Solo traen alguno el
@@ -285,9 +287,42 @@ export interface UsersPage {
   page_size: number;
 }
 
+/** Umbrales del semáforo (minutos desde la radicación) y del nivel de servicio. */
+export interface SlaConfig {
+  verde_min: number;
+  ambar_min: number;
+  nivel_servicio_min: number;
+  meta_pct: number;
+}
+
+/** Tiempos y nivel de servicio de un periodo. */
+export interface PeriodStats {
+  radicadas: number;
+  gestionadas: number;
+  espera_segundos: number | null;
+  gestion_segundos: number | null;
+  atencion_segundos: number | null;
+  nivel_servicio_a_tiempo: number;
+  nivel_servicio_total: number;
+}
+
 export interface Dashboard {
   range: string;
   desde: string;
+  /** Fin del rango (excluido) en un rango de fechas; null es hasta ahora. */
+  hasta: string | null;
+  producto_id: number | null;
+  producto: string | null;
+  sla: SlaConfig;
+  periodo: PeriodStats;
+  periodo_anterior: PeriodStats;
+  /** Cola pendiente en tramos de 15 minutos; hasta_min null es el último. */
+  antiguedad: { desde_min: number; hasta_min: number | null; cantidad: number }[];
+  /** Pendientes más antiguas, para el semáforo. */
+  cola_semaforo: { id: number; tienda: string; producto: string; entidad: string; created_at: string }[];
+  /** Radicadas y gestionadas por hora del día (0 a 23). */
+  por_hora: { hora: number; radicadas: number; gestionadas: number }[];
+  por_motivo: { resultado: string; cantidad: number }[];
   generado_en: string;
   /** Alcance de quien consulta, si es un rol de tienda: su tienda o su regional. */
   tienda_scope_id: number | null;
@@ -331,6 +366,8 @@ export interface Dashboard {
     en_gestion: number;
     por_retomar: number;
     promedio_gestion_segundos: number | null;
+    tomas_a_tiempo: number;
+    tomas_nuevas: number;
   }[];
   tiendas: {
     tienda_id: number;
