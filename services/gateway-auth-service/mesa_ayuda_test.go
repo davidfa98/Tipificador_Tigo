@@ -22,7 +22,6 @@ func helpDeskCase(cedula string) map[string]any {
 		"cedula":   cedula,
 		"nombre":   "ana maría  pérez",
 		"telefono": "300 123 4567",
-		"correo":   " Ana.Perez@Correo.com ",
 	}
 }
 
@@ -140,14 +139,6 @@ func TestMesaDeAyudaValidaLosCampos(t *testing.T) {
 		{"teléfono de 9 dígitos", map[string]any{"telefono": "300123456"}, "telefono"},
 		{"teléfono con letras", map[string]any{"telefono": "30012345ab"}, "telefono"},
 		{"teléfono solo con caracteres de control", map[string]any{"telefono": "\x00\x01\x02"}, "telefono"},
-		{"correo vacío", map[string]any{"correo": ""}, "correo"},
-		{"correo sin arroba", map[string]any{"correo": "ana.perez.correo.com"}, "correo"},
-		{"correo sin dominio", map[string]any{"correo": "ana@correo"}, "correo"},
-		{"correo con espacios", map[string]any{"correo": "ana perez@correo.com"}, "correo"},
-		{"correo con HTML", map[string]any{"correo": "<b>ana</b>@correo.com"}, "correo"},
-		{"correo con dos destinatarios", map[string]any{"correo": "ana@correo.com,otro@correo.com"}, "correo"},
-		{"correo con cabecera", map[string]any{"correo": "ana@correo.com\r\nBcc: otro@correo.com"}, "correo"},
-		{"correo larguísimo", map[string]any{"correo": strings.Repeat("a", 250) + "@correo.com"}, "correo"},
 		{"detalle largo", map[string]any{"detalle": long}, "detalle"},
 		{"error sin detalle", map[string]any{"motivo": "ERROR_APLICACION"}, "detalle"},
 		{"otro con detalle corto", map[string]any{"motivo": "OTRO", "detalle": "ayuda"}, "detalle"},
@@ -165,14 +156,17 @@ func TestMesaDeAyudaValidaLosCampos(t *testing.T) {
 	}
 	// Todos los campos mal: se informan todos a la vez.
 	code, out, _ := helpDeskPost(t, a, ip, map[string]any{})
-	if fields := errorFields(out); code != http.StatusUnprocessableEntity || len(fields) != 5 {
-		t.Errorf("un formulario vacío debía marcar motivo, cédula, nombre, teléfono y correo: %d %v", code, out)
+	if fields := errorFields(out); code != http.StatusUnprocessableEntity || len(fields) != 4 {
+		t.Errorf("un formulario vacío debía marcar motivo, cédula, nombre y teléfono: %d %v", code, out)
 	}
-	// Un campo que el formulario no tiene se rechaza.
-	body := helpDeskCase("80111222")
-	body["estado"] = "RESUELTO"
-	if code, out, _ := helpDeskPost(t, a, ip, body); code != http.StatusBadRequest || errorCode(out) != "invalid_json" {
-		t.Errorf("un campo desconocido debía rechazarse: %d %v", code, out)
+	// Un campo que el formulario no tiene se rechaza. Tampoco se acepta un
+	// correo: los avisos van al registrado en el usuario.
+	for field, value := range map[string]any{"estado": "RESUELTO", "correo": "otro@correo.com"} {
+		body := helpDeskCase("80111222")
+		body[field] = value
+		if code, out, _ := helpDeskPost(t, a, ip, body); code != http.StatusBadRequest || errorCode(out) != "invalid_json" {
+			t.Errorf("el campo %s debía rechazarse: %d %v", field, code, out)
+		}
 	}
 }
 

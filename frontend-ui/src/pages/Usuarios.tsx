@@ -9,9 +9,10 @@ import MesaAyudaBandeja from './MesaAyudaBandeja';
 import RolesPermisos from './RolesPermisos';
 import VerificacionDosPasos from './VerificacionDosPasos';
 import { useCatalogs } from '../lib/useCatalogs';
-import { normalizeCedula, validCedula } from '../lib/validation';
+import { normalizeCedula, normalizeEmail, validCedula, validEmail } from '../lib/validation';
 
 const CEDULA_RULE = 'Escribe la cédula solo con números, entre 5 y 12 dígitos.';
+const EMAIL_RULE = 'Escribe un correo válido, por ejemplo nombre@correo.com.';
 
 const NEEDS_TIENDA: Role[] = ['ASESOR_TIENDA', 'SUPERVISOR_TIENDA'];
 
@@ -89,6 +90,7 @@ export default function Usuarios() {
   const [open, setOpen] = useState(false);
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
   const [role, setRole] = useState<Role | ''>(roles.length === 1 ? roles[0] : '');
   const [regionalId, setRegionalId] = useState<number | null>(null);
   const [tiendaId, setTiendaId] = useState<number | null>(null);
@@ -106,6 +108,7 @@ export default function Usuarios() {
   const [editing, setEditing] = useState<UserView | null>(null);
   const [editName, setEditName] = useState('');
   const [editCedula, setEditCedula] = useState('');
+  const [editEmail, setEditEmail] = useState('');
   const [editEntidad, setEditEntidad] = useState<string>('');
   const [editFields, setEditFields] = useState<Record<string, string>>({});
   const [editError, setEditError] = useState<string | null>(null);
@@ -177,6 +180,7 @@ export default function Usuarios() {
   const openCreate = () => {
     setUsername('');
     setFullName('');
+    setEmail('');
     setRole(roles.length === 1 ? roles[0] : '');
     pickRegional(null);
     setEntidad('');
@@ -195,6 +199,7 @@ export default function Usuarios() {
       const res = await post<{ user: UserView; temporary_password: string }>('/api/users', {
         username,
         full_name: fullName,
+        email: normalizeEmail(email),
         role,
         tienda_id: needsTienda ? tiendaElegida : null,
         regional_id: needsTienda ? regionalId : null,
@@ -217,6 +222,7 @@ export default function Usuarios() {
     setEditing(u);
     setEditName(u.full_name);
     setEditCedula(normalizeCedula(u.username));
+    setEditEmail(u.email ?? '');
     setEditEntidad(u.entidad_id != null ? String(u.entidad_id) : me.mixto_enabled ? MIXTO : '');
     setEditFields({});
     setEditError(null);
@@ -231,7 +237,7 @@ export default function Usuarios() {
     try {
       // La entidad solo se envía para los roles de Call Center, y solo si hay
       // una elegida: quien sigue sin entidad se puede corregir sin asignársela.
-      const body: Record<string, unknown> = { full_name: editName, username: editCedula };
+      const body: Record<string, unknown> = { full_name: editName, username: editCedula, email: normalizeEmail(editEmail) };
       if (usesEntidad(editing.role) && editEntidad !== '') body.entidad_id = editEntidad === MIXTO ? null : Number(editEntidad);
       await patch(`/api/users/${editing.id}`, body);
       setEditing(null);
@@ -433,7 +439,10 @@ export default function Usuarios() {
             <Table.Body>
               {users?.map((u) => (
                 <Table.Row key={u.id} disabled={busyId === u.id}>
-                  <Table.Cell className="tt-rt-title">{u.full_name}</Table.Cell>
+                  <Table.Cell className="tt-rt-title">
+                    {u.full_name}
+                    <div className="tt-sub">{u.email ?? 'Sin correo registrado'}</div>
+                  </Table.Cell>
                   <Table.Cell data-label="Cédula">{u.username}</Table.Cell>
                   <Table.Cell data-label="Rol">{ROLE_LABEL[u.role]}</Table.Cell>
                   <Table.Cell data-label="Tienda">
@@ -513,6 +522,19 @@ export default function Usuarios() {
               onChange={(_, d) => setUsername(normalizeCedula(d.value))}
               error={(username !== '' && !validCedula(username) ? CEDULA_RULE : fields.username) || undefined}
             />
+            <Form.Input
+              id="tt-usuarios-correo"
+              required
+              type="email"
+              label="Correo"
+              placeholder="nombre@correo.com"
+              inputMode="email"
+              autoComplete="off"
+              maxLength={254}
+              value={email}
+              onChange={(_, d) => setEmail(d.value)}
+              error={(email.trim() !== '' && !validEmail(normalizeEmail(email)) ? EMAIL_RULE : fields.email) || undefined}
+            />
             <Form.Select
               id="tt-usuarios-rol"
               required
@@ -569,7 +591,7 @@ export default function Usuarios() {
             )}
             <p className="tt-hint">
               La cédula es el usuario con el que la persona ingresa. Se genera una contraseña temporal que deberá
-              cambiar en su primer ingreso.
+              cambiar en su primer ingreso. Al correo le llegan los avisos de la mesa de ayuda.
             </p>
             <Message error size="small" content={formError} />
           </Form>
@@ -587,6 +609,7 @@ export default function Usuarios() {
               saving ||
               !validCedula(username) ||
               !fullName.trim() ||
+              !validEmail(normalizeEmail(email)) ||
               !role ||
               (needsTienda && !tiendaElegida) ||
               (needsEntidad && entidad === '')
@@ -647,6 +670,21 @@ export default function Usuarios() {
               onChange={(_, d) => setEditCedula(normalizeCedula(d.value))}
               error={(editCedula !== '' && !validCedula(editCedula) ? CEDULA_RULE : editFields.username) || undefined}
             />
+            <Form.Input
+              id="tt-usuarios-editar-correo"
+              required
+              type="email"
+              label="Correo"
+              placeholder="nombre@correo.com"
+              inputMode="email"
+              autoComplete="off"
+              maxLength={254}
+              value={editEmail}
+              onChange={(_, d) => setEditEmail(d.value)}
+              error={
+                (editEmail.trim() !== '' && !validEmail(normalizeEmail(editEmail)) ? EMAIL_RULE : editFields.email) || undefined
+              }
+            />
             {editing && usesEntidad(editing.role) && (
               <Form.Select
                 id="tt-usuarios-editar-entidad"
@@ -679,7 +717,7 @@ export default function Usuarios() {
             type="submit"
             form="tt-user-edit-form"
             loading={saving}
-            disabled={saving || !validCedula(editCedula) || !editName.trim()}
+            disabled={saving || !validCedula(editCedula) || !editName.trim() || !validEmail(normalizeEmail(editEmail))}
           >
             Guardar cambios
           </Button>

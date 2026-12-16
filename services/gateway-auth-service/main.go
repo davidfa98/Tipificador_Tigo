@@ -171,7 +171,8 @@ func run() error {
 	// indispensables: si quedan pendientes, solo el formulario y la bandeja de
 	// la mesa de ayuda fallan hasta que se creen.
 	steps := append([]dbschema.Step{dbschema.CedulaUsernames}, dbschema.Common()...)
-	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk, dbschema.HelpDeskMail)
+	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk, dbschema.HelpDeskMail,
+		dbschema.UserEmail)
 	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.TwoStepVerification.Name}
 	if err := dbschema.Prepare(ctx, pool, steps, required, started, schemaRetryEvery); err != nil {
 		return err

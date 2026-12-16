@@ -179,7 +179,14 @@ test('bytes nulos y caracteres de control no tumban el servicio', async () => {
     assert.ok(res.status < 500, `GET ${path} respondió ${res.status}`);
   }
   // En un nombre el byte nulo se descarta: lo que se guarda es texto limpio.
-  const nombre = await lider.post('/api/users', { username: cedulaNueva(), full_name: 'Nombre\u0000 Nulo', role: 'ASESOR_CALL', entidad_id: byCode(cat.OPERACION, 'TIGO').id });
+  const cedulaNula = cedulaNueva();
+  const nombre = await lider.post('/api/users', {
+    username: cedulaNula,
+    full_name: 'Nombre\u0000 Nulo',
+    email: `nulo.${cedulaNula}@correo.com`,
+    role: 'ASESOR_CALL',
+    entidad_id: byCode(cat.OPERACION, 'TIGO').id,
+  });
   assert.ok(nombre.status < 500, `usuario con byte nulo respondió ${nombre.status}`);
   if (nombre.status === 201) {
     assert.equal(nombre.body.user.full_name.includes('\u0000'), false);

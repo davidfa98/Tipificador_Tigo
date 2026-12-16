@@ -54,7 +54,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 	}
 	// La base de pruebas puede venir de una versión anterior del esquema.
 	steps := append(dbschema.Common(), dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk,
-		dbschema.HelpDeskMail)
+		dbschema.HelpDeskMail, dbschema.UserEmail)
 	if pending := dbschema.Apply(ctx, pool, steps, time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
@@ -198,6 +198,19 @@ func (f *userFixture) addStore(fullName, role string, tienda int64) (int64, stri
 	f.t.Helper()
 	id, _ := f.add(fullName, role, &tienda, true, "x")
 	return id, f.token(id, role, &tienda)
+}
+
+// setEmail le registra al usuario id el correo dado, cifrado como lo guarda
+// la API de usuarios.
+func setEmail(t *testing.T, a *app, ctx context.Context, id int64, correo string) {
+	t.Helper()
+	enc, hash, ok, err := a.userEmail(correo)
+	if err != nil || !ok {
+		t.Fatalf("correo de prueba inválido %q: %v", correo, err)
+	}
+	if _, err := a.pool.Exec(ctx, `UPDATE users SET email = $2, email_hash = $3 WHERE id = $1::bigint`, id, enc, hash); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // add crea un usuario y devuelve su id y su cédula.

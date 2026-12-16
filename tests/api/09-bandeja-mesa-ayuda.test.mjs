@@ -13,7 +13,7 @@ const BANDEJA = '/api/mesa-ayuda/bandeja';
 /** Envía un caso por el formulario público, como lo haría la persona. */
 async function pedirAyuda(cedula, motivo = 'OLVIDE_CONTRASENA') {
   const res = await call('POST', '/api/mesa-ayuda/casos', {
-    body: { motivo, cedula, nombre: 'Persona De Prueba', telefono: '3001234567', correo: `persona.${cedula}@correo.com`, detalle: '' },
+    body: { motivo, cedula, nombre: 'Persona De Prueba', telefono: '3001234567', detalle: '' },
   });
   assert.equal(res.status, 201);
 }
@@ -55,10 +55,11 @@ test('el Back de Accesos atiende el caso de punta a punta', async () => {
     assert.equal(caso.motivo_label, 'Olvidé mi contraseña');
     assert.equal(caso.cuenta.administrable, true);
     assert.equal(caso.cuenta.id, asesor.id);
-    // Quien atiende ve el celular y el correo (se guardan cifrados) y el aviso
-    // de recibido en cola. Sin proveedor configurado, el aviso espera.
+    // Quien atiende ve el celular (se guarda cifrado), el correo registrado del
+    // usuario de la cédula y el aviso de recibido en cola. Sin proveedor
+    // configurado, el aviso espera.
     assert.equal(caso.telefono, '3001234567');
-    assert.equal(caso.correo, `persona.${asesor.username}@correo.com`);
+    assert.equal(caso.correo, asesor.email);
     assert.deepEqual(caso.avisos.map((a) => [a.tipo, a.estado]), [['RECIBIDO', 'PENDIENTE']]);
     assert.equal(typeof (await back.get(BANDEJA)).body.correo_activo, 'boolean');
 

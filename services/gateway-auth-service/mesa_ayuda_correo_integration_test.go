@@ -1,22 +1,26 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 )
 
 // Pruebas de integración de los avisos por correo. Requieren
 // TEST_DATABASE_URL. El proveedor es un servidor de prueba que responde como
-// Resend: ningún correo sale de verdad.
+// Resend: ningún correo sale de verdad. Los avisos van al correo registrado
+// del usuario de la cédula del caso.
 
 // mailbox es el proveedor de prueba. Guarda cada correo por su llave de
 // idempotencia, que lleva el id del aviso.
@@ -105,19 +109,80 @@ func readNotice(t *testing.T, a *app, caso int64, tipo string) notice {
 	return n
 }
 
-// postCase envía un caso con el correo dado y devuelve su id.
-func postCase(t *testing.T, a *app, cedula, correo string) int64 {
+// registered crea un usuario con esa cédula, ese nombre y ese correo
+// registrado, y lo borra al terminar la prueba.
+func registered(t *testing.T, a *app, cedula, fullName, correo string) int64 {
+	t.Helper()
+	var id int64
+	if err := a.pool.QueryRow(t.Context(), `
+		INSERT INTO users (username, password_hash, full_name, role, must_change_password)
+		VALUES ($1, 'x', $2, $3, FALSE) RETURNING id`, cedula, fullName, auth.RoleLider).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = a.pool.Exec(context.Background(), `DELETE FROM mesa_ayuda_casos WHERE cedula = $1`, cedula)
+		_, _ = a.pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1::bigint`, id)
+	})
+	setEmail(t, a, t.Context(), id, correo)
+	return id
+}
+
+// postCase envía un caso de esa cédula y motivo y devuelve su id.
+func postCase(t *testing.T, a *app, cedula, motivo string) int64 {
 	t.Helper()
 	body := helpDeskCase(cedula)
-	body["correo"] = correo
+	body["motivo"] = motivo
 	if code, out, _ := helpDeskPost(t, a, "198.51.100.30", body); code != http.StatusCreated {
 		t.Fatalf("el caso debía recibirse: %d %v", code, out)
 	}
 	var id int64
-	if err := a.pool.QueryRow(t.Context(), `SELECT max(id) FROM mesa_ayuda_casos WHERE cedula = $1`, cedula).Scan(&id); err != nil {
+	if err := a.pool.QueryRow(t.Context(), `SELECT max(id) FROM mesa_ayuda_casos WHERE cedula = $1 AND motivo = $2`,
+		cedula, motivo).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// El caso toma el correo registrado del usuario de la cédula, no uno que se
+// escriba en el formulario. Sin usuario, o sin correo, el caso llega igual y
+// no hay aviso; la respuesta es la misma en los tres casos.
+func TestAvisosVanAlCorreoRegistrado(t *testing.T) {
+	f := newHelpDeskFixture(t)
+	conCorreo, sinCorreo, sinUsuario := f.cedula(), f.cedula(), f.cedula()
+	correo := "registrado." + conCorreo + "@correo.com"
+	registered(t, f.a, conCorreo, "Ana Registrada Pérez", correo)
+	f.user(sinCorreo, "Sin Correo Registrado", "")
+	var first map[string]any
+	ids := map[string]int64{}
+	for _, cedula := range []string{conCorreo, sinCorreo, sinUsuario} {
+		code, out, _ := helpDeskPost(t, f.a, "198.51.100.31", helpDeskCase(cedula))
+		if code != http.StatusCreated || (first != nil && !reflect.DeepEqual(out, first)) {
+			t.Fatalf("la respuesta debía ser la misma con o sin usuario: %d %v", code, out)
+		}
+		first = out
+		var id int64
+		if err := f.a.pool.QueryRow(f.ctx, `SELECT id FROM mesa_ayuda_casos WHERE cedula = $1`, cedula).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[cedula] = id
+	}
+	var stored, hash *string
+	if err := f.a.pool.QueryRow(f.ctx, `SELECT correo, correo_hash FROM mesa_ayuda_casos WHERE id = $1::bigint`,
+		ids[conCorreo]).Scan(&stored, &hash); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.a.cipher.DecryptPtr(pii.Email, stored)
+	if got == nil || *got != correo || hash == nil || *hash != f.a.cipher.Index(pii.Email, correo) {
+		t.Fatalf("el caso debía quedar con el correo registrado: %v %v", got, hash)
+	}
+	if n := f.notices(ids[conCorreo]); !reflect.DeepEqual(n, []string{"RECIBIDO:PENDIENTE"}) {
+		t.Errorf("con correo registrado debía quedar el aviso en cola: %v", n)
+	}
+	for _, cedula := range []string{sinCorreo, sinUsuario} {
+		if f.count(`id = $1::bigint AND correo IS NULL`, ids[cedula]) != 1 || len(f.notices(ids[cedula])) != 0 {
+			t.Errorf("la cédula %s no tiene correo registrado: el caso debía quedar sin correo ni avisos", cedula)
+		}
+	}
 }
 
 // Un caso nuevo manda el aviso de recibido; al cerrarlo, el de cierre con la
@@ -131,6 +196,8 @@ func TestAvisosAlRecibirYAlCerrar(t *testing.T) {
 	}
 	mb, mailer := useMailbox(t, tf.a, 3)
 	cedula := fmt.Sprintf("%d97", tf.f.base)
+	correo := "ana." + cedula + "@correo.com"
+	registered(t, tf.a, cedula, "Ana Registrada Pérez", correo)
 	id := tf.newCase(cedula, "OLVIDE_CONTRASENA")
 	numero := helpDeskCaseNumber(id)
 
@@ -145,8 +212,10 @@ func TestAvisosAlRecibirYAlCerrar(t *testing.T) {
 	}
 	got := sent[0]
 	to, _ := got["to"].([]any)
-	if len(to) != 1 || to[0] != "ana.perez@correo.com" || got["from"] != mailDefaultFrom ||
+	// Saluda con el nombre registrado, no con el que se escribió en el formulario.
+	if len(to) != 1 || to[0] != correo || got["from"] != mailDefaultFrom ||
 		got["subject"] != "Recibimos tu solicitud · Caso "+numero ||
+		!strings.Contains(fmt.Sprint(got["text"]), "Hola, Ana Registrada Pérez:") ||
 		!strings.Contains(fmt.Sprint(got["text"]), "celular terminado en 567") ||
 		mb.auth[fmt.Sprintf("mesa-ayuda-aviso-%d", recibido.id)] != "Bearer re_prueba" {
 		t.Fatalf("aviso de recibido mal armado: %v", got)
@@ -164,7 +233,7 @@ func TestAvisosAlRecibirYAlCerrar(t *testing.T) {
 	}
 	caso := tf.tray(back, "abiertos", id)
 	avisos, _ := caso["avisos"].([]any)
-	if caso["correo"] != "ana.perez@correo.com" || caso["telefono"] != "3001234567" || len(avisos) != 1 {
+	if caso["correo"] != correo || caso["telefono"] != "3001234567" || len(avisos) != 1 {
 		t.Fatalf("la bandeja debía mostrar el correo y el aviso: %v", caso)
 	}
 	if a := avisos[0].(map[string]any); a["tipo"] != mailTipoRecibido || a["estado"] != mailEnviado || a["enviado_at"] == nil {
@@ -202,7 +271,12 @@ func TestAvisosReintentanFallanYVencen(t *testing.T) {
 	mb, mailer := useMailbox(t, f.a, 0)
 
 	// El proveedor no está disponible: queda para dentro de un minuto.
-	caso := postCase(t, f.a, f.cedula(), "reintento@correo.com")
+	nuevo := func(nombre string) int64 {
+		cedula := f.cedula()
+		registered(t, f.a, cedula, "Persona De Prueba", nombre+"."+cedula+"@correo.com")
+		return postCase(t, f.a, cedula, "OLVIDE_CONTRASENA")
+	}
+	caso := nuevo("reintento")
 	mb.respond(http.StatusServiceUnavailable)
 	mailer.drain(t.Context())
 	n := readNotice(t, f.a, caso, mailTipoRecibido)
@@ -224,7 +298,7 @@ func TestAvisosReintentanFallanYVencen(t *testing.T) {
 	}
 
 	// Un rechazo de validación no se reintenta.
-	caso = postCase(t, f.a, f.cedula(), "rechazo@correo.com")
+	caso = nuevo("rechazo")
 	mb.respond(http.StatusUnprocessableEntity)
 	mailer.drain(t.Context())
 	if n = readNotice(t, f.a, caso, mailTipoRecibido); n.estado != mailFallido || n.intentos != 1 ||
@@ -233,7 +307,7 @@ func TestAvisosReintentanFallanYVencen(t *testing.T) {
 	}
 
 	// Después del último intento queda FALLIDO.
-	caso = postCase(t, f.a, f.cedula(), "intentos@correo.com")
+	caso = nuevo("intentos")
 	n = readNotice(t, f.a, caso, mailTipoRecibido)
 	if _, err := f.a.pool.Exec(t.Context(), `UPDATE mesa_ayuda_correos SET intentos = $2 WHERE id = $1::bigint`,
 		n.id, len(mailBackoff)); err != nil {
@@ -247,7 +321,7 @@ func TestAvisosReintentanFallanYVencen(t *testing.T) {
 
 	// Un aviso que pasó 24 horas en cola ya no se envía.
 	mb.respond(http.StatusOK)
-	caso = postCase(t, f.a, f.cedula(), "vencido@correo.com")
+	caso = nuevo("vencido")
 	n = readNotice(t, f.a, caso, mailTipoRecibido)
 	if _, err := f.a.pool.Exec(t.Context(), `UPDATE mesa_ayuda_correos SET created_at = now() - interval '25 hours' WHERE id = $1::bigint`, n.id); err != nil {
 		t.Fatal(err)
@@ -259,18 +333,19 @@ func TestAvisosReintentanFallanYVencen(t *testing.T) {
 	}
 }
 
-// Hay tope de avisos de recibido por dirección en 24 horas, cuente como se
-// escriba la dirección. Pasado el tope el caso se recibe igual, sin aviso, y
-// al cerrarlo tampoco se avisa.
+// Hay tope de avisos de recibido por dirección en 24 horas: una persona puede
+// abrir un caso por motivo, y alguien que use su cédula no le llena la
+// bandeja. Pasado el tope el caso se recibe igual, sin aviso, y al cerrarlo
+// tampoco se avisa.
 func TestAvisosTopePorDireccion(t *testing.T) {
 	tf := newTrayFixture(t)
 	_, _, back := tf.user(auth.RoleBack)
 	mb, mailer := useMailbox(t, tf.a, 2)
+	cedula := fmt.Sprintf("%d81", tf.f.base)
+	registered(t, tf.a, cedula, "Persona Con Tope", "tope."+cedula+"@correo.com")
 	var casos []int64
-	for i, correo := range []string{" TOPE.prueba@correo.com", "tope.prueba@correo.com", "Tope.Prueba@Correo.com "} {
-		cedula := fmt.Sprintf("%d%d1", tf.f.base, i)
-		tf.cedulas = append(tf.cedulas, cedula)
-		casos = append(casos, postCase(t, tf.a, cedula, correo))
+	for _, motivo := range []string{"OLVIDE_CONTRASENA", "USUARIO_BLOQUEADO", "CODIGO_DOS_PASOS"} {
+		casos = append(casos, postCase(t, tf.a, cedula, motivo))
 	}
 	for i, want := range []string{mailPendiente, mailPendiente, mailOmitido} {
 		if n := readNotice(t, tf.a, casos[i], mailTipoRecibido); n.estado != want {
@@ -280,10 +355,10 @@ func TestAvisosTopePorDireccion(t *testing.T) {
 	if n := readNotice(t, tf.a, casos[2], mailTipoRecibido); n.err == nil || !strings.Contains(*n.err, "Tope de avisos") {
 		t.Errorf("el aviso omitido debía decir por qué: %+v", n)
 	}
-	// Otra dirección no se ve afectada.
-	otra := fmt.Sprintf("%d91", tf.f.base)
-	tf.cedulas = append(tf.cedulas, otra)
-	if n := readNotice(t, tf.a, postCase(t, tf.a, otra, "otra.direccion@correo.com"), mailTipoRecibido); n.estado != mailPendiente {
+	// Otra persona no se ve afectada.
+	otra := fmt.Sprintf("%d82", tf.f.base)
+	registered(t, tf.a, otra, "Otra Persona", "otra."+otra+"@correo.com")
+	if n := readNotice(t, tf.a, postCase(t, tf.a, otra, "OLVIDE_CONTRASENA"), mailTipoRecibido); n.estado != mailPendiente {
 		t.Errorf("otra dirección debía recibir su aviso: %+v", n)
 	}
 	// Al cerrar el caso que no recibió aviso, tampoco sale el de cierre.

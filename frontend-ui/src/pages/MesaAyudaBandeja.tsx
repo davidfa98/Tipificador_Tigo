@@ -412,7 +412,9 @@ export default function MesaAyudaBandeja() {
               <CallLink label="Celular de contacto" phone={caso.telefono} />
             </div>
             <dl className="tt-datos">
-              <Field label="Correo para los avisos">{caso.correo ?? 'No lo dejó (caso anterior a los avisos)'}</Field>
+              <Field label="Correo registrado">
+                {caso.correo ?? 'Sin correo registrado: no le llegan avisos, avísale por llamada'}
+              </Field>
             </dl>
             <AvisosCorreo avisos={caso.avisos} activo={!!data?.correo_activo} />
             {caso.detalle && (

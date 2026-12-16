@@ -116,6 +116,7 @@ Las casillas marcadas como fijas no se pueden cambiar, ni desde la pantalla ni l
 
 Además:
 
+- **Correo de cada usuario.** Es obligatorio al crear un usuario y no se repite: dos usuarios no pueden tener el mismo. Se guarda cifrado. Solo lo escriben y lo cambian quienes administran usuarios, nunca el propio usuario, porque ahí le llegan los avisos de la [Mesa de ayuda](#mesa-de-ayuda). Los usuarios creados antes de este cambio, los de prueba de `seed_catalogs.sql` y el Administrador inicial quedan sin correo hasta que se lo pongan en **Usuarios > Editar** (al Administrador se lo pone otro Administrador, porque nadie se administra a sí mismo).
 - **Quién crea usuarios.** Solo el Administrador, el Líder y el Back de Accesos. El Administrador puede quitarle el módulo Usuarios al Líder desmarcando la casilla; a nadie más se le puede dar.
 - **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos los roles. El Líder y el Back de Accesos crean y administran supervisores y asesores, de cualquier entidad y regional, pero no a Administradores, Líderes ni otros Back de Accesos: a quienes administran usuarios solo los crea el Administrador. Nadie se administra a sí mismo. El backend rechaza cualquier otro caso con `403`.
 - **Cómo se pide un usuario.** Las altas, los cambios, los retiros y los restablecimientos de contraseña se piden al equipo de accesos con el formato de solicitud de accesos (documento de operación, fuera del repositorio), que también fija las políticas de acceso y los tiempos de respuesta (ANS).
@@ -181,7 +182,7 @@ Además de la cédula y la contraseña, la plataforma puede pedir un código de 
 
 ## Mesa de ayuda
 
-En la pantalla de ingreso, debajo del botón **Ingresar**, está el botón **Mesa de ayuda**. Abre un formulario corto para quien no puede entrar: motivo, cédula, nombre, celular de contacto, correo y una descripción. El correo es obligatorio: ahí le llegan a la persona el número de caso y la respuesta (ver [Avisos por correo](#avisos-por-correo)). También aparece en el paso del código de la verificación en dos pasos. No necesita sesión.
+En la pantalla de ingreso, debajo del botón **Ingresar**, está el botón **Mesa de ayuda**. Abre un formulario corto para quien no puede entrar: motivo, cédula, nombre, celular de contacto y una descripción. No pide correo: el número de caso y la respuesta le llegan al correo registrado en su usuario (ver [Avisos por correo](#avisos-por-correo)). También aparece en el paso del código de la verificación en dos pasos. No necesita sesión.
 
 | Motivo | Descripción |
 | --- | --- |
@@ -206,13 +207,13 @@ Para agregar o cambiar un motivo se edita la lista `helpDeskReasons` de `service
 
 **Protecciones.**
 
-- **No revela si una cédula tiene cuenta.** No consulta la tabla de usuarios, responde siempre lo mismo y no entrega el número de caso en la respuesta (le llega por correo) ni avisa si ya había uno.
+- **No revela si una cédula tiene cuenta.** Responde siempre lo mismo, tenga o no la cédula un usuario con correo, y no entrega el número de caso en la respuesta (le llega por correo) ni avisa si ya había uno. La búsqueda del correo registrado va en la misma sentencia que guarda el caso, así que tampoco tarda distinto.
 - **Límite por dirección IP:** `HELPDESK_RATE_PER_HOUR` (20) envíos por hora, por copia del servicio. Una sede completa sale a internet por una sola dirección: súbelo si su gente llega al tope.
 - **Tope diario:** `HELPDESK_MAX_PER_DAY` (1000) casos nuevos en 24 horas entre todas las direcciones.
 - **Un caso abierto por cédula y motivo.** Insistir no crea otro ni cambia el celular del primero (así nadie desvía un caso ajeno a su número); suma un reintento en `reintentos` y `ultimo_intento_at`.
 - La misma verificación anti-bot del ingreso (Turnstile), si está activa.
 - Solo acepta el envío desde la propia interfaz, valida y limpia cada campo, y no escribe la cédula, el celular ni el correo en los registros del servicio.
-- **El celular y el correo se guardan cifrados** con `DATA_ENCRYPTION_KEY`, como los teléfonos de los clientes. Los casos de antes de este cambio conservan su celular sin cifrar y no tienen correo.
+- **El celular se guarda cifrado** con `DATA_ENCRYPTION_KEY`, como los teléfonos de los clientes, y la copia del correo del usuario también. Los casos de antes de los avisos conservan su celular sin cifrar y no tienen correo.
 
 ### Avisos por correo
 
@@ -223,7 +224,13 @@ Cada caso tiene un número, `MA-000123`, que la persona recibe por correo. Los a
 | Recibido | Al llegar un caso nuevo | Número de caso, motivo, fecha y el ANS de 2 horas hábiles. En los motivos de acceso, que la llamarán al celular terminado en los 3 últimos dígitos que dejó |
 | Cierre | Al cerrar el caso | Si quedó resuelto o se cerró, la nota de quien lo atendió y el botón para ingresar |
 
-Todos llevan el recordatorio de que nunca se le pedirá ni enviará su contraseña. En **Usuarios > Mesa de ayuda** cada caso muestra el correo y cómo va cada aviso: enviado, en cola, no se pudo enviar o no se envió (con el motivo).
+Todos saludan con el nombre registrado en la plataforma y llevan el recordatorio de que nunca se le pedirá ni enviará su contraseña. En **Usuarios > Mesa de ayuda** cada caso muestra el correo registrado y cómo va cada aviso: enviado, en cola, no se pudo enviar o no se envió (con el motivo).
+
+**A qué correo.** Al del usuario de la cédula que escribieron en el formulario, el que registró el equipo de accesos en **Usuarios** (ver [Correo de cada usuario](#roles-y-permisos)). El formulario no pide correo, así que nadie puede desviar los avisos a otra dirección.
+
+- **Cédula sin usuario o usuario sin correo:** el caso llega igual, sin avisos, y la bandeja dice "Sin correo registrado" para avisarle por llamada. La persona ve el mismo mensaje en los dos casos.
+- **Alguien usa la cédula de otra persona:** el aviso le llega al dueño de la cédula, que así se entera. El de recibido le pide avisarle a su supervisor si no hizo la solicitud.
+- **El caso guarda una copia cifrada del correo que tenía el usuario al llegar.** Si después se lo cambian, el aviso de cierre de ese caso va al correo de antes; los casos nuevos, al nuevo.
 
 **Cómo se envían.** Con [Resend](https://resend.com), por su API web: DigitalOcean bloquea los puertos de correo. El plan gratuito alcanza para 3.000 correos al mes y 100 al día; el Pro, 20 USD al mes por 50.000. Guardar el caso no espera al proveedor: el aviso queda en la tabla `mesa_ayuda_correos` y el servicio lo envía en segundo plano. Si el proveedor falla, reintenta al minuto, a los 5, 15 y 60 minutos y a las 3 horas; un rechazo definitivo (por ejemplo, una dirección inválida) o el último intento lo dejan como fallido. Con dos copias del servicio cada aviso lo envía una sola, y la llave de idempotencia evita duplicados si una copia se cae a mitad de un envío.
 
@@ -236,11 +243,11 @@ Todos llevan el recordatorio de que nunca se le pedirá ni enviará su contrase�
 
 Sin `RESEND_API_KEY` no se envía nada: los casos llegan igual, la bandeja avisa que los correos no están activos y los avisos esperan en cola. Un aviso que pasa 24 horas sin salir ya no se envía. Variables: `MAIL_FROM` (remitente, del dominio verificado), `APP_PUBLIC_URL` (para el botón del aviso de cierre; en DigitalOcean es `${APP_URL}`), `HELPDESK_MAIL_PER_ADDRESS` y `MAIL_TIMEOUT_SECONDS`.
 
-**Para que nadie lo use para enviar correos a otros.** El correo lo escribe cualquiera en un formulario público, así que:
+**Para que nadie lo use para llenar de correos a alguien.** El formulario es público, pero solo manda avisos a correos registrados por el equipo de accesos. Además:
 
-- Solo un caso nuevo manda aviso de recibido. Insistir con la misma cédula y motivo no manda otro ni cambia el correo del caso.
-- Tope de `HELPDESK_MAIL_PER_ADDRESS` (3) avisos de recibido a una misma dirección en 24 horas, cuente como se escriba. Pasado el tope el caso llega igual, sin aviso, y su aviso de cierre tampoco sale.
-- El correo no copia lo que escribió la persona: solo su nombre (validado, sin números ni símbolos), el motivo de la lista y datos del caso. Sigue valiendo el límite por dirección IP y el tope diario del formulario.
+- Solo un caso nuevo manda aviso de recibido. Insistir con la misma cédula y motivo no manda otro.
+- Tope de `HELPDESK_MAIL_PER_ADDRESS` (3) avisos de recibido a un mismo usuario en 24 horas, entre todos los motivos. Pasado el tope el caso llega igual, sin aviso, y su aviso de cierre tampoco sale.
+- El correo no copia lo que escribió la persona: lleva el nombre registrado, el motivo de la lista, los 3 últimos dígitos del celular que dejó y datos del caso. Sigue valiendo el límite por dirección IP y el tope diario del formulario.
 
 ## Reglas de negocio
 
@@ -492,7 +499,7 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Mesa de ayuda sin abrir huecos en el ingreso:** el formulario público solo guarda un caso. No dice si una cédula tiene cuenta, no cambia ninguna cuenta y tiene límite de envíos por dirección IP, tope diario y un solo caso abierto por persona y motivo. Ver [Mesa de ayuda](#mesa-de-ayuda).
 - **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
 - **Datos ocultos según el caso:** la cédula y los teléfonos salen del servidor ya ocultos (solo los últimos 3 dígitos) en Búsqueda, en la cola y en los listados, para todos los roles. Solo el asesor que tiene tomada una solicitud recibe sus datos completos.
-- **Cifrado en la base de datos:** la cédula y los teléfonos (contacto 1, contacto 2 y número del QR) se guardan cifrados con AES-256-GCM. Para buscar y evitar duplicados se guarda aparte una huella HMAC que no permite reconstruir el dato. Quien obtenga una copia de la base sin la llave `DATA_ENCRYPTION_KEY` no puede leerlos. El nombre del cliente no se cifra, para poder buscar por nombre.
+- **Cifrado en la base de datos:** la cédula y los teléfonos (contacto 1, contacto 2 y número del QR) se guardan cifrados con AES-256-GCM. Para buscar y evitar duplicados se guarda aparte una huella HMAC que no permite reconstruir el dato. Quien obtenga una copia de la base sin la llave `DATA_ENCRYPTION_KEY` no puede leerlos. El nombre del cliente no se cifra, para poder buscar por nombre. El correo de los usuarios y el celular de los casos de la mesa de ayuda también van cifrados.
 - **Todo el tráfico por HTTPS:** certificado y redirección en el borde de App Platform, cabecera HSTS, cookie `Secure` y conexión cifrada con la base de datos (forzada con `DB_REQUIRE_TLS=true`). La base solo acepta conexiones de la app y de las direcciones autorizadas (fuentes de confianza).
 - Cambio de contraseña obligatorio en el primer ingreso; hasta hacerlo, el backend no permite usar ningún módulo.
 - Todas las consultas SQL usan parámetros. El cuerpo de las solicitudes se limita a 1 MB y se rechazan campos desconocidos. Los textos se limpian de caracteres de control antes de guardarse, y la interfaz los muestra siempre como texto. Cada petición tiene un tiempo máximo de 25 segundos.
@@ -511,4 +518,4 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Límites en memoria:** los límites de intentos y el turno de ingreso se cuentan en cada copia. Con dos copias, el tope efectivo por dirección IP es el doble.
 - **Retención de datos:** no hay archivado automático de solicitudes antiguas. Conviene definir una política antes de que la base crezca.
 - **Informes:** no hay exportación a Excel, por decisión del proyecto, para no cargar la base de datos.
-- **Mesa de ayuda:** al equipo no le llega aviso cuando entra un caso: se ve al abrir la bandeja (la persona sí recibe su correo). El ANS de 2 horas se marca por horas corridas, no hábiles. Los casos de antes de los avisos conservan su celular sin cifrar. No hay borrado automático de casos antiguos.
+- **Mesa de ayuda:** al equipo no le llega aviso cuando entra un caso: se ve al abrir la bandeja (la persona sí recibe su correo, si su usuario tiene uno registrado). El ANS de 2 horas se marca por horas corridas, no hábiles. Los casos de antes de los avisos conservan su celular sin cifrar. No hay borrado automático de casos antiguos.

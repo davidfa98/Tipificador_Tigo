@@ -52,7 +52,9 @@ func (u *usersAPI) cedula() string {
 // el código y, si se creó, el usuario; si no, la respuesta de error.
 func (u *usersAPI) create(tok, role string, extra map[string]any) (int, map[string]any) {
 	u.t.Helper()
-	body := map[string]any{"username": u.cedula(), "full_name": "Agente " + u.f.tag + " Alcance", "role": role}
+	cedula := u.cedula()
+	body := map[string]any{"username": cedula, "full_name": "Agente " + u.f.tag + " Alcance", "role": role,
+		"email": "agente." + cedula + "@correo.com"}
 	for k, v := range extra {
 		body[k] = v
 	}

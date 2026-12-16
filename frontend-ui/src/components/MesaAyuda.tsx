@@ -2,28 +2,19 @@ import { useCallback, useRef, useState, type FormEvent } from 'react';
 import { Button, Form, Icon, Loader, Message, Modal } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, post } from '../api/client';
 import type { AuthConfig, HelpDeskOptions } from '../api/types';
-import {
-  normalizeCedula,
-  normalizeEmail,
-  normalizeName,
-  onlyDigits,
-  validCedula,
-  validEmail,
-  validName,
-  validPhone,
-} from '../lib/validation';
+import { normalizeCedula, normalizeName, onlyDigits, validCedula, validName, validPhone } from '../lib/validation';
 import Turnstile from './Turnstile';
 
 // Mesa de ayuda de la pantalla de ingreso: un botón que abre un formulario
 // corto para quien no puede entrar. No necesita sesión. El servidor solo
 // guarda el caso: no dice si la cédula tiene cuenta ni cambia nada de ella,
-// así que la respuesta es siempre la misma. Al correo le llegan el número de
-// caso y, al cerrarlo, la respuesta.
+// así que la respuesta es siempre la misma. El número de caso y la respuesta
+// le llegan al correo que tiene registrado su usuario, no a uno que se
+// escriba aquí.
 
 const CEDULA_RULE = 'Escribe la cédula solo con números, entre 5 y 12 dígitos.';
 const NAME_RULE = 'Escribe tu nombre completo, solo con letras.';
 const PHONE_RULE = 'Debe tener exactamente 10 dígitos.';
-const EMAIL_RULE = 'Escribe un correo válido, por ejemplo nombre@correo.com.';
 const NAME_MIN = 3;
 const NAME_MAX = 80;
 
@@ -44,8 +35,6 @@ export default function MesaAyuda({ siteKey, cedula: knownCedula = '', motivo: s
   const [cedula, setCedula] = useState('');
   const [nombre, setNombre] = useState('');
   const [telefono, setTelefono] = useState('');
-  const [correo, setCorreo] = useState('');
-  const [sentTo, setSentTo] = useState('');
   const [detalle, setDetalle] = useState('');
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -72,7 +61,6 @@ export default function MesaAyuda({ siteKey, cedula: knownCedula = '', motivo: s
     setCedula(normalizeCedula(knownCedula));
     setNombre('');
     setTelefono('');
-    setCorreo('');
     setDetalle('');
     setFields({});
     setError(null);
@@ -92,7 +80,6 @@ export default function MesaAyuda({ siteKey, cedula: knownCedula = '', motivo: s
   const detalleMax = options?.detalle_max ?? 500;
   const detalleLen = [...detalle.trim()].length;
   const nombreOk = validName(normalizeName(nombre), NAME_MIN, NAME_MAX);
-  const correoOk = validEmail(normalizeEmail(correo));
   const detalleShort = !!reason?.detalle_obligatorio && detalleLen < detalleMin;
   const waitingCheck = !!key && !token;
   const ready =
@@ -100,7 +87,6 @@ export default function MesaAyuda({ siteKey, cedula: knownCedula = '', motivo: s
     validCedula(cedula) &&
     nombreOk &&
     validPhone(telefono) &&
-    correoOk &&
     !detalleShort && detalleLen <= detalleMax && !waitingCheck;
 
   const submit = async (e: FormEvent) => {
@@ -118,11 +104,9 @@ export default function MesaAyuda({ siteKey, cedula: knownCedula = '', motivo: s
         cedula,
         nombre: nombre.trim(),
         telefono,
-        correo: normalizeEmail(correo),
         detalle: detalle.trim(),
         ...(token ? { turnstile_token: token } : {}),
       });
-      setSentTo(normalizeEmail(correo));
       setSent(true);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'validation_error') setFields(err.fields);
@@ -150,8 +134,9 @@ export default function MesaAyuda({ siteKey, cedula: knownCedula = '', motivo: s
         <Message.Content>
           <Message.Header>Recibimos tu solicitud</Message.Header>
           <p>
-            Te enviaremos el número de caso a <strong>{sentTo}</strong>. Si no lo ves en unos minutos, revisa la carpeta de
-            correo no deseado. Si ya tenías una solicitud abierta por este motivo, la seguimos con el mismo número.
+            Si tu usuario tiene un correo registrado, te enviaremos ahí el número de caso. Si no lo ves en unos minutos,
+            revisa la carpeta de correo no deseado. Si ya tenías una solicitud abierta por este motivo, la seguimos con el
+            mismo número.
           </p>
           <p>
             La mesa de ayuda confirmará tu identidad antes de cambiar algo en tu cuenta. Nunca te pediremos tu contraseña.
@@ -226,20 +211,6 @@ export default function MesaAyuda({ siteKey, cedula: knownCedula = '', motivo: s
             onChange={(_, d) => setTelefono(onlyDigits(d.value))}
             error={(telefono !== '' && !validPhone(telefono) ? PHONE_RULE : fields.telefono) || undefined}
           />
-          <Form.Input
-            id="tt-ayuda-correo"
-            required
-            type="email"
-            label="Correo electrónico"
-            placeholder="nombre@correo.com"
-            inputMode="email"
-            autoComplete="email"
-            maxLength={254}
-            value={correo}
-            onChange={(_, d) => setCorreo(d.value)}
-            error={(correo.trim() !== '' && !correoOk ? EMAIL_RULE : fields.correo) || undefined}
-          />
-          <p className="tt-hint tt-helpdesk-note">Ahí te llegan el número de caso y la respuesta. Puede ser tu correo personal.</p>
           <Form.TextArea
             id="tt-ayuda-detalle"
             required={!!reason?.detalle_obligatorio}

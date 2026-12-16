@@ -259,6 +259,8 @@ export interface UserView {
   id: number;
   username: string;
   full_name: string;
+  /** Correo registrado: ahí le llegan los avisos de la mesa de ayuda. null si aún no tiene. */
+  email: string | null;
   role: Role;
   tienda_id: number | null;
   tienda: string | null;

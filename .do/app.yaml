@@ -206,7 +206,7 @@ services:
       - key: APP_PUBLIC_URL
         scope: RUN_TIME
         value: ${APP_URL}
-      # Avisos de recibido a una misma dirección en 24 horas.
+      # Avisos de recibido a un mismo usuario en 24 horas.
       - key: HELPDESK_MAIL_PER_ADDRESS
         scope: RUN_TIME
         value: "3"

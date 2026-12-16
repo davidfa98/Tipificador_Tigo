@@ -238,13 +238,20 @@ export function cedulaNueva() {
 /** Cuerpo para crear un Asesor Call Center de esa entidad (el código de la operación). */
 export async function asesorCallDe(operacion = 'TIGO') {
   const cat = await catalogs();
-  return { username: cedulaNueva(), full_name: 'Usuario De Prueba', role: 'ASESOR_CALL', entidad_id: byCode(cat.OPERACION, operacion).id };
+  const username = cedulaNueva();
+  return {
+    username,
+    full_name: 'Usuario De Prueba',
+    email: `usuario.${username}@correo.com`,
+    role: 'ASESOR_CALL',
+    entidad_id: byCode(cat.OPERACION, operacion).id,
+  };
 }
 
 /**
  * Crea un Asesor Call Center de esa entidad con el Back de Accesos y lo deja
  * listo para trabajar: ingresa con la contraseña temporal y la cambia, como en
- * su primer ingreso. Devuelve { id, username, password, token, user, cookie }
+ * su primer ingreso. Devuelve { id, username, email, password, token, user, cookie }
  * y los atajos get, post, patch, put y del.
  */
 export async function nuevoAsesorCall(operacion = 'TIGO') {
@@ -265,6 +272,7 @@ export async function nuevoAsesorCall(operacion = 'TIGO') {
   const session = {
     id: created.body.user.id,
     username,
+    email: created.body.user.email,
     password,
     token: changed.body.access_token,
     user: changed.body.user,
