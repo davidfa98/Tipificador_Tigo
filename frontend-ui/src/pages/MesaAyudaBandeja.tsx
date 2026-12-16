@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button, Confirm, Form, Header, Icon, Label, Message, Modal, Pagination, Segment, Table } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, post } from '../api/client';
-import type { HelpDeskAccount, HelpDeskCase, HelpDeskEstado, HelpDeskTray } from '../api/types';
+import type { HelpDeskAccount, HelpDeskCase, HelpDeskEstado, HelpDeskNotice, HelpDeskTray } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import { CallLink, Field } from '../components/SolicitudCard';
 import { ROLE_LABEL, ago, entidadLabel, formatDateTime } from '../lib/format';
@@ -26,6 +26,54 @@ const NOTA_ACCION: Record<Accion, string> = {
 };
 
 const abierto = (c: HelpDeskCase) => c.estado === 'ABIERTO' || c.estado === 'EN_PROCESO';
+
+/** Número de caso que la persona recibe por correo: MA-000123. */
+const numeroCaso = (id: number) => `MA-${String(id).padStart(6, '0')}`;
+
+const AVISO_TIPO: Record<HelpDeskNotice['tipo'], string> = {
+  RECIBIDO: 'Aviso de recibido',
+  CERRADO: 'Aviso de cierre',
+};
+
+/** Cómo va cada correo que se le envía a la persona por su caso. */
+function AvisosCorreo({ avisos, activo }: { avisos: HelpDeskNotice[]; activo: boolean }) {
+  if (avisos.length === 0) return null;
+  return (
+    <ul className="tt-ayuda-avisos" aria-label="Avisos por correo">
+      {avisos.map((a) => (
+        <li key={a.tipo}>
+          <span className="tt-ayuda-aviso-tipo">{AVISO_TIPO[a.tipo]}</span>
+          {a.estado === 'ENVIADO' ? (
+            <>
+              <Label size="mini" className="tt-estado tt-estado-gestionado">
+                <Icon name="check" />
+                Enviado
+              </Label>
+              <span className="tt-sub">{formatDateTime(a.enviado_at)}</span>
+            </>
+          ) : a.estado === 'PENDIENTE' ? (
+            <>
+              <Label size="mini" className="tt-estado tt-estado-pendiente">
+                <Icon name="clock outline" />
+                {activo ? 'Enviando' : 'En espera'}
+              </Label>
+              {!activo && <span className="tt-sub">Sale cuando se active el envío de correos.</span>}
+              {activo && a.error && <span className="tt-sub">Se reintenta: {a.error}</span>}
+            </>
+          ) : (
+            <>
+              <Label size="mini" className="tt-estado">
+                <Icon name={a.estado === 'FALLIDO' ? 'warning circle' : 'ban'} />
+                {a.estado === 'FALLIDO' ? 'No se pudo enviar' : 'No se envió'}
+              </Label>
+              {a.error && <span className="tt-sub">{a.error}</span>}
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function EstadoCaso({ estado }: { estado: HelpDeskEstado }) {
   const e = ESTADO[estado];
@@ -204,6 +252,15 @@ export default function MesaAyudaBandeja() {
   return (
     <>
       {error && <Message negative content={error} onDismiss={() => setError(null)} />}
+      {data && !data.correo_activo && (
+        <Message info size="small" icon>
+          <Icon name="mail outline" />
+          <Message.Content>
+            Los avisos por correo aún no están activos. Los casos llegan igual y sus avisos quedan en espera hasta 24
+            horas: salen en cuanto se configure el envío.
+          </Message.Content>
+        </Message>
+      )}
       <Segment className="tt-card" loading={!data && !error}>
         <div className="tt-users-tools tt-ayuda-tools">
           <div className="tt-segmented tt-segmented-light" role="tablist" aria-label="Casos de la mesa de ayuda">
@@ -259,7 +316,9 @@ export default function MesaAyudaBandeja() {
                   <Table.Row key={c.id}>
                     <Table.Cell className="tt-rt-title">
                       {c.nombre}
-                      <div className="tt-sub">Cédula {c.cedula}</div>
+                      <div className="tt-sub">
+                        {numeroCaso(c.id)} · Cédula {c.cedula}
+                      </div>
                     </Table.Cell>
                     <Table.Cell data-label="Motivo">
                       {c.motivo_label}
@@ -324,7 +383,7 @@ export default function MesaAyudaBandeja() {
 
       <Modal open={!!caso} onClose={cerrarVentana} size="small" closeIcon>
         <Modal.Header>
-          Caso {caso?.id} · {caso?.motivo_label}
+          Caso {caso ? numeroCaso(caso.id) : ''} · {caso?.motivo_label}
         </Modal.Header>
         {caso && (
           <Modal.Content scrolling>
@@ -352,6 +411,10 @@ export default function MesaAyudaBandeja() {
             <div className="tt-contactos">
               <CallLink label="Celular de contacto" phone={caso.telefono} />
             </div>
+            <dl className="tt-datos">
+              <Field label="Correo para los avisos">{caso.correo ?? 'No lo dejó (caso anterior a los avisos)'}</Field>
+            </dl>
+            <AvisosCorreo avisos={caso.avisos} activo={!!data?.correo_activo} />
             {caso.detalle && (
               <div className="tt-observacion">
                 <div className="tt-field-label">Lo que contó</div>
@@ -501,6 +564,12 @@ export default function MesaAyudaBandeja() {
                   }}
                   error={fields.nota || undefined}
                 />
+                {caso.correo && (
+                  <p className="tt-hint">
+                    <Icon name="mail outline" />
+                    La persona recibe esta nota por correo. No escribas contraseñas ni datos internos.
+                  </p>
+                )}
               </Form>
             ) : (
               caso.nota && (

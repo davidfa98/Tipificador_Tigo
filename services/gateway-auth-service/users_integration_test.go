@@ -53,7 +53,8 @@ func testApp(t *testing.T) (*app, context.Context) {
 		t.Fatal(err)
 	}
 	// La base de pruebas puede venir de una versión anterior del esquema.
-	steps := append(dbschema.Common(), dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk)
+	steps := append(dbschema.Common(), dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk,
+		dbschema.HelpDeskMail)
 	if pending := dbschema.Apply(ctx, pool, steps, time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 )
 
@@ -36,6 +37,9 @@ import (
 //     (HELPDESK_MAX_PER_DAY), para que un ataque repartido no llene la tabla.
 //   - Un solo caso abierto por cédula y motivo: insistir no crea otro ni
 //     reemplaza los datos de contacto del primero, solo suma un reintento.
+//   - El celular y el correo se guardan cifrados. Al correo le llegan los
+//     avisos del caso (mesa_ayuda_correo.go), con su número de caso: la
+//     respuesta de esta ruta sigue siendo la misma para todos.
 //   - La misma verificación anti-bot del ingreso (Turnstile), si está activa.
 //   - Solo acepta la petición de la propia interfaz (cabecera X-TT-Client):
 //     otro sitio no puede hacer que el navegador de un visitante envíe casos.
@@ -128,6 +132,7 @@ func (a *app) handleHelpDeskCase(w http.ResponseWriter, r *http.Request) {
 		Cedula         string `json:"cedula"`
 		Nombre         string `json:"nombre"`
 		Telefono       string `json:"telefono"`
+		Correo         string `json:"correo"`
 		Detalle        string `json:"detalle"`
 		TurnstileToken string `json:"turnstile_token"`
 	}
@@ -179,6 +184,11 @@ func (a *app) handleHelpDeskCase(w http.ResponseWriter, r *http.Request) {
 	if !governance.ValidPhone(telefono) {
 		errs["telefono"] = "Debe tener exactamente 10 dígitos."
 	}
+	// El correo es para los avisos del caso (mesa_ayuda_correo.go).
+	correo := governance.NormalizeEmail(helpDeskClean(in.Correo))
+	if !governance.ValidEmail(correo) {
+		errs["correo"] = "Escribe un correo válido, por ejemplo nombre@correo.com."
+	}
 	detalle := cleanHelpDeskText(in.Detalle)
 	switch n := utf8.RuneCountInString(detalle); {
 	case n > helpDeskDetailMax:
@@ -199,28 +209,62 @@ func (a *app) handleHelpDeskCase(w http.ResponseWriter, r *http.Request) {
 	if maxPerDay <= 0 {
 		maxPerDay = math.MaxInt32
 	}
-	// Una sola sentencia: cuenta los casos de las últimas 24 horas y, si aún
-	// caben, inserta el caso. Si la persona ya tiene uno abierto con ese
-	// motivo no crea otro: le suma un reintento y deja intactos sus datos.
-	var full bool
-	var created *bool
-	err := a.pool.QueryRow(ctx, `
-		WITH recientes AS (
-			SELECT count(*) AS n FROM mesa_ayuda_casos
-			 WHERE created_at > now() - interval '24 hours'),
-		caso AS (
-			INSERT INTO mesa_ayuda_casos (motivo, cedula, nombre, telefono_contacto, detalle, ip, user_agent)
-			SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text
-			  FROM recientes WHERE n < $8::bigint
-			ON CONFLICT (cedula, motivo) WHERE estado IN ('ABIERTO', 'EN_PROCESO')
-			DO UPDATE SET reintentos = mesa_ayuda_casos.reintentos + 1, ultimo_intento_at = now()
-			RETURNING reintentos = 0)
-		SELECT (SELECT n FROM recientes) >= $8::bigint, (SELECT * FROM caso)`,
-		reason.Code, cedula, nombre, telefono, detalleArg, cleanHelpDeskMeta(ip, helpDeskIPMax),
-		cleanHelpDeskMeta(r.UserAgent(), helpDeskUserAgentMax), maxPerDay).Scan(&full, &created)
+	perAddress := a.mailCfg.perAddress
+	if perAddress <= 0 {
+		perAddress = math.MaxInt32
+	}
+	// El celular y el correo se guardan cifrados. La huella del correo sirve
+	// para contar los avisos a esa dirección sin descifrarla.
+	telefonoCifrado, err := a.cipher.Encrypt(pii.Phone, telefono)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
+	}
+	correoCifrado, err := a.cipher.Encrypt(pii.Email, correo)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	// Una sola sentencia: cuenta los casos de las últimas 24 horas y, si aún
+	// caben, inserta el caso. Si la persona ya tiene uno abierto con ese
+	// motivo no crea otro: le suma un reintento y deja intactos sus datos.
+	// Solo un caso nuevo deja en la cola el aviso de recibido, y no se envía
+	// si esa dirección ya llegó al tope de avisos del día.
+	var full bool
+	var created *bool
+	var aviso *string
+	err = a.pool.QueryRow(ctx, `
+		WITH recientes AS (
+			SELECT count(*) AS n FROM mesa_ayuda_casos
+			 WHERE created_at > now() - interval '24 hours'),
+		mismo_correo AS (
+			SELECT count(*) AS n FROM mesa_ayuda_casos
+			 WHERE correo_hash = $10::text AND created_at > now() - interval '24 hours'),
+		caso AS (
+			INSERT INTO mesa_ayuda_casos (motivo, cedula, nombre, telefono_contacto, detalle, ip, user_agent,
+			                              correo, correo_hash)
+			SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $9::text, $10::text
+			  FROM recientes WHERE n < $8::bigint
+			ON CONFLICT (cedula, motivo) WHERE estado IN ('ABIERTO', 'EN_PROCESO')
+			DO UPDATE SET reintentos = mesa_ayuda_casos.reintentos + 1, ultimo_intento_at = now()
+			RETURNING id, reintentos = 0 AS nuevo),
+		aviso AS (
+			INSERT INTO mesa_ayuda_correos (caso_id, tipo, estado, error)
+			SELECT caso.id, 'RECIBIDO',
+			       CASE WHEN m.n >= $11::bigint THEN 'OMITIDO' ELSE 'PENDIENTE' END,
+			       CASE WHEN m.n >= $11::bigint THEN 'Tope de avisos a esta dirección en 24 horas.' END
+			  FROM caso, mismo_correo m WHERE caso.nuevo
+			RETURNING estado)
+		SELECT (SELECT n FROM recientes) >= $8::bigint, (SELECT nuevo FROM caso), (SELECT estado FROM aviso)`,
+		reason.Code, cedula, nombre, telefonoCifrado, detalleArg, cleanHelpDeskMeta(ip, helpDeskIPMax),
+		cleanHelpDeskMeta(r.UserAgent(), helpDeskUserAgentMax), maxPerDay,
+		correoCifrado, a.cipher.Index(pii.Email, correo), perAddress).Scan(&full, &created, &aviso)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if aviso != nil && *aviso == mailPendiente {
+		a.mailer.notify()
 	}
 	if created == nil && full {
 		slog.Warn("mesa de ayuda: se alcanzó el tope de casos en 24 horas", "tope", maxPerDay)

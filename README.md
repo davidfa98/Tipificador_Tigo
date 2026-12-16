@@ -181,7 +181,7 @@ Además de la cédula y la contraseña, la plataforma puede pedir un código de 
 
 ## Mesa de ayuda
 
-En la pantalla de ingreso, debajo del botón **Ingresar**, está el botón **Mesa de ayuda**. Abre un formulario corto para quien no puede entrar: motivo, cédula, nombre, celular de contacto y una descripción. También aparece en el paso del código de la verificación en dos pasos. No necesita sesión.
+En la pantalla de ingreso, debajo del botón **Ingresar**, está el botón **Mesa de ayuda**. Abre un formulario corto para quien no puede entrar: motivo, cédula, nombre, celular de contacto, correo y una descripción. El correo es obligatorio: ahí le llegan a la persona el número de caso y la respuesta (ver [Avisos por correo](#avisos-por-correo)). También aparece en el paso del código de la verificación en dos pasos. No necesita sesión.
 
 | Motivo | Descripción |
 | --- | --- |
@@ -200,18 +200,47 @@ Para agregar o cambiar un motivo se edita la lista `helpDeskReasons` de `service
 - **Cada caso trae la cuenta de esa cédula**, si existe: nombre en la plataforma, rol, tienda o entidad, si está activa o bloqueada, si tiene la verificación en dos pasos y su último ingreso. Así se compara con lo que escribió la persona antes de tocar nada. De una cuenta que quien atiende no administra solo se ve el rol.
 - **Atender ahí mismo.** "Lo atiendo yo" pone el caso `EN_PROCESO` a su nombre, para que los demás lo vean. Desde el caso se **restablece la contraseña** (también quita el bloqueo y cierra sus sesiones; la temporal se muestra una vez para dictarla por llamada) o se **reinicia la verificación en dos pasos** (queda en su historial con el número del caso).
 - **Solo cuentas que administra, activas y ajenas.** El Back de Accesos y el Líder atienden supervisores y asesores; el Administrador, todos. Nadie se atiende a sí mismo. Una cuenta desactivada no se restablece: su jefe pide la reactivación. El Back de Accesos solo reinicia la verificación desde un caso abierto: fuera de la bandeja sigue siendo del Administrador y el Líder.
-- **Cerrar** pide el resultado (resuelto o descartado) y una nota de qué se hizo, que se llena sola con lo que se hizo en el caso. Restablecer, reiniciar y cerrar los puede hacer cualquiera de los tres aunque otra persona tenga el caso, para que no quede atascado. Un caso cerrado no se reabre: si la persona vuelve a escribir, llega como caso nuevo.
+- **Cerrar** pide el resultado (resuelto o descartado) y una nota de qué se hizo, que se llena sola con lo que se hizo en el caso. La nota le llega a la persona en el aviso de cierre, así que la bandeja rechaza una nota que contenga una contraseña temporal. Restablecer, reiniciar y cerrar los puede hacer cualquiera de los tres aunque otra persona tenga el caso, para que no quede atascado. Un caso cerrado no se reabre: si la persona vuelve a escribir, llega como caso nuevo.
 
 **Lo que el formulario no hace, a propósito.** No restablece contraseñas, no desbloquea cuentas y no reinicia la verificación en dos pasos: solo guarda el caso. Sus datos los escribe cualquiera que abra la pantalla de ingreso, sin verificar. **Quien atienda un caso debe confirmar la identidad de la persona** (por ejemplo, con su supervisor) antes de cambiarle algo, y no entregar una contraseña temporal al celular del formulario sin esa confirmación. La bandeja lo recuerda encima de los botones.
 
 **Protecciones.**
 
-- **No revela si una cédula tiene cuenta.** No consulta la tabla de usuarios, responde siempre lo mismo y no entrega número de caso ni avisa si ya había uno.
+- **No revela si una cédula tiene cuenta.** No consulta la tabla de usuarios, responde siempre lo mismo y no entrega el número de caso en la respuesta (le llega por correo) ni avisa si ya había uno.
 - **Límite por dirección IP:** `HELPDESK_RATE_PER_HOUR` (20) envíos por hora, por copia del servicio. Una sede completa sale a internet por una sola dirección: súbelo si su gente llega al tope.
 - **Tope diario:** `HELPDESK_MAX_PER_DAY` (1000) casos nuevos en 24 horas entre todas las direcciones.
 - **Un caso abierto por cédula y motivo.** Insistir no crea otro ni cambia el celular del primero (así nadie desvía un caso ajeno a su número); suma un reintento en `reintentos` y `ultimo_intento_at`.
 - La misma verificación anti-bot del ingreso (Turnstile), si está activa.
-- Solo acepta el envío desde la propia interfaz, valida y limpia cada campo, y no escribe la cédula ni el celular en los registros del servicio.
+- Solo acepta el envío desde la propia interfaz, valida y limpia cada campo, y no escribe la cédula, el celular ni el correo en los registros del servicio.
+- **El celular y el correo se guardan cifrados** con `DATA_ENCRYPTION_KEY`, como los teléfonos de los clientes. Los casos de antes de este cambio conservan su celular sin cifrar y no tienen correo.
+
+### Avisos por correo
+
+Cada caso tiene un número, `MA-000123`, que la persona recibe por correo. Los avisos son solo informativos: salen de `no-responder@avisos.gestioncancelaciones.com`, que no recibe respuestas.
+
+| Aviso | Cuándo | Qué dice |
+| --- | --- | --- |
+| Recibido | Al llegar un caso nuevo | Número de caso, motivo, fecha y el ANS de 2 horas hábiles. En los motivos de acceso, que la llamarán al celular terminado en los 3 últimos dígitos que dejó |
+| Cierre | Al cerrar el caso | Si quedó resuelto o se cerró, la nota de quien lo atendió y el botón para ingresar |
+
+Todos llevan el recordatorio de que nunca se le pedirá ni enviará su contraseña. En **Usuarios > Mesa de ayuda** cada caso muestra el correo y cómo va cada aviso: enviado, en cola, no se pudo enviar o no se envió (con el motivo).
+
+**Cómo se envían.** Con [Resend](https://resend.com), por su API web: DigitalOcean bloquea los puertos de correo. El plan gratuito alcanza para 3.000 correos al mes y 100 al día; el Pro, 20 USD al mes por 50.000. Guardar el caso no espera al proveedor: el aviso queda en la tabla `mesa_ayuda_correos` y el servicio lo envía en segundo plano. Si el proveedor falla, reintenta al minuto, a los 5, 15 y 60 minutos y a las 3 horas; un rechazo definitivo (por ejemplo, una dirección inválida) o el último intento lo dejan como fallido. Con dos copias del servicio cada aviso lo envía una sola, y la llave de idempotencia evita duplicados si una copia se cae a mitad de un envío.
+
+**Para activarlos:**
+
+1. Crear la cuenta en Resend y agregar el dominio `avisos.gestioncancelaciones.com` (Domains > Add domain). Si el dominio está en Cloudflare, "Sign in to Cloudflare" crea los registros DNS solo; si no, se copian a mano. Luego, Verify DNS Records.
+2. Crear una API key con permiso de solo envío (Sending access).
+3. En DigitalOcean, en el componente `gateway-auth-service`, agregar `RESEND_API_KEY` con la llave, marcada como **Encrypt**. Nunca en el repositorio ni en un chat.
+4. Opcional: un registro TXT `_dmarc.avisos` con `v=DMARC1; p=none`, que mejora la entrega.
+
+Sin `RESEND_API_KEY` no se envía nada: los casos llegan igual, la bandeja avisa que los correos no están activos y los avisos esperan en cola. Un aviso que pasa 24 horas sin salir ya no se envía. Variables: `MAIL_FROM` (remitente, del dominio verificado), `APP_PUBLIC_URL` (para el botón del aviso de cierre; en DigitalOcean es `${APP_URL}`), `HELPDESK_MAIL_PER_ADDRESS` y `MAIL_TIMEOUT_SECONDS`.
+
+**Para que nadie lo use para enviar correos a otros.** El correo lo escribe cualquiera en un formulario público, así que:
+
+- Solo un caso nuevo manda aviso de recibido. Insistir con la misma cédula y motivo no manda otro ni cambia el correo del caso.
+- Tope de `HELPDESK_MAIL_PER_ADDRESS` (3) avisos de recibido a una misma dirección en 24 horas, cuente como se escriba. Pasado el tope el caso llega igual, sin aviso, y su aviso de cierre tampoco sale.
+- El correo no copia lo que escribió la persona: solo su nombre (validado, sin números ni símbolos), el motivo de la lista y datos del caso. Sigue valiendo el límite por dirección IP y el tope diario del formulario.
 
 ## Reglas de negocio
 
@@ -482,4 +511,4 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Límites en memoria:** los límites de intentos y el turno de ingreso se cuentan en cada copia. Con dos copias, el tope efectivo por dirección IP es el doble.
 - **Retención de datos:** no hay archivado automático de solicitudes antiguas. Conviene definir una política antes de que la base crezca.
 - **Informes:** no hay exportación a Excel, por decisión del proyecto, para no cargar la base de datos.
-- **Mesa de ayuda:** no hay aviso cuando llega un caso: se ve al abrir la bandeja. El ANS de 2 horas se marca por horas corridas, no hábiles. El celular de contacto del caso se guarda sin cifrar; conviene cifrarlo con `DATA_ENCRYPTION_KEY`, como los teléfonos de los clientes. No hay borrado automático de casos antiguos.
+- **Mesa de ayuda:** al equipo no le llega aviso cuando entra un caso: se ve al abrir la bandeja (la persona sí recibe su correo). El ANS de 2 horas se marca por horas corridas, no hábiles. Los casos de antes de los avisos conservan su celular sin cifrar. No hay borrado automático de casos antiguos.

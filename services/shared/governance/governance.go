@@ -203,8 +203,8 @@ func ValidPattern(pattern string) bool {
 // NormalizeEmail recorta y pasa a minúsculas.
 func NormalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
-// ValidEmail valida el formato de un correo electrónico. Hoy ningún campo del
-// formulario lo usa; queda disponible para futuras extensiones.
+// ValidEmail valida el formato de un correo electrónico. Lo usa la mesa de
+// ayuda del ingreso, para enviar los avisos del caso.
 func ValidEmail(s string) bool { return len(s) <= 254 && emailRe.MatchString(s) }
 
 // CedulaRuleMessage describe la regla de la cédula con la que se ingresa.

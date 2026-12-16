@@ -19,7 +19,7 @@ test('el Back de Accesos atiende un caso desde Usuarios', async () => {
   const context = await contexto(browser, { userKey: ACCESOS });
   try {
     const pedido = await call('POST', '/api/mesa-ayuda/casos', {
-      body: { motivo: 'USUARIO_BLOQUEADO', cedula: asesor.username, nombre: 'Persona De Prueba', telefono: '3001234567', detalle: '' },
+      body: { motivo: 'USUARIO_BLOQUEADO', cedula: asesor.username, nombre: 'Persona De Prueba', telefono: '3001234567', correo: `persona.${asesor.username}@correo.com`, detalle: '' },
     });
     assert.equal(pedido.status, 201);
 
@@ -39,6 +39,11 @@ test('el Back de Accesos atiende un caso desde Usuarios', async () => {
 
     const modal = page.locator('.ui.modal.visible');
     await modal.getByText('Cuenta en la plataforma').waitFor();
+    // El correo de la persona y cómo va su aviso de recibido.
+    await modal.getByText(`persona.${asesor.username}@correo.com`).waitFor();
+    await modal.getByText('Aviso de recibido').waitFor();
+    // El encabezado lleva el número de caso que la persona recibió.
+    assert.match(await modal.locator('.header').first().innerText(), /Caso MA-\d{6}/);
     await modal.getByText('Antes de cambiar algo confirma que es la persona').waitFor();
     await modal.getByRole('button', { name: /^Restablecer contraseña/ }).click();
     await page.locator('.ui.modal.visible').getByRole('button', { name: 'Restablecer', exact: true }).click();

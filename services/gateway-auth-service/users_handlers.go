@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,9 +174,20 @@ func (a *app) resolveTienda(ctx context.Context, role string, tienda, regional *
 }
 
 // tempPassword genera una contraseña temporal legible que cumple la política.
+// Alfabeto de las contraseñas temporales: sin letras ni números que se
+// confundan al dictarlas (l, i, o, 0, 1).
+const (
+	tempPasswordLetters = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ"
+	tempPasswordDigits  = "23456789"
+)
+
+// tempPasswordRe reconoce una contraseña temporal dentro de un texto: la mesa
+// de ayuda no deja escribirla en la nota de cierre, que llega por correo.
+var tempPasswordRe = regexp.MustCompile(`(?:[` + tempPasswordLetters + `]{3}[` + tempPasswordDigits + `]){3}`)
+
 func tempPassword() (string, error) {
-	const letters = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ"
-	const digits = "23456789"
+	const letters = tempPasswordLetters
+	const digits = tempPasswordDigits
 	buf := make([]byte, 12)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err

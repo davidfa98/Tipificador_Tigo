@@ -162,6 +162,11 @@ func TestBandejaAtiendeRestableceYCierra(t *testing.T) {
 	if code != http.StatusUnprocessableEntity || fieldError(out, "resultado") == "" || fieldError(out, "nota") == "" {
 		t.Fatalf("cerrar sin resultado ni nota: %d %v", code, out)
 	}
+	// La nota le llega a la persona por correo: no puede llevar la contraseña.
+	code, out = tf.action(back, id, "cerrar", map[string]string{"resultado": "RESUELTO", "nota": "Su clave es " + temporal})
+	if code != http.StatusUnprocessableEntity || !strings.Contains(fieldError(out, "nota"), "contraseña") {
+		t.Fatalf("la nota con la contraseña debía rechazarse: %d %v", code, out)
+	}
 	code, out = tf.action(back, id, "cerrar", map[string]string{"resultado": "RESUELTO", "nota": "  Contraseña   entregada por llamada. "})
 	if c := casoDe(out); code != http.StatusOK || c["estado"] != "RESUELTO" || c["nota"] != "Contraseña entregada por llamada." ||
 		c["atendido_at"] == nil {

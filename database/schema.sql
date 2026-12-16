@@ -725,3 +725,68 @@ BEGIN
   ALTER TABLE mesa_ayuda_casos ENABLE ROW LEVEL SECURITY;
 END
 $$;
+
+-- -----------------------------------------------------------------------------
+-- 7.1 Avisos por correo de la mesa de ayuda
+-- El correo de la persona (obligatorio en los casos nuevos) se guarda cifrado
+-- con DATA_ENCRYPTION_KEY, junto con su huella para contar los envíos a una
+-- misma dirección; el celular también se guarda cifrado. mesa_ayuda_correos
+-- es la cola de avisos (recibido y cierre) que gateway-auth-service envía en
+-- segundo plano. La tabla activa RLS aquí mismo.
+--
+-- gateway-auth-service aplica este mismo bloque al arrancar
+-- (services/shared/dbschema/helpdesk.go).
+-- -----------------------------------------------------------------------------
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE mesa_ayuda_casos
+    ADD COLUMN IF NOT EXISTS correo      TEXT,
+    ADD COLUMN IF NOT EXISTS correo_hash TEXT;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'mesa_ayuda_casos_telefono_chk'
+       AND conrelid = 'mesa_ayuda_casos'::regclass
+       AND pg_get_constraintdef(oid) LIKE '%enc:v1:%') THEN
+    ALTER TABLE mesa_ayuda_casos DROP CONSTRAINT IF EXISTS mesa_ayuda_casos_telefono_chk;
+    ALTER TABLE mesa_ayuda_casos ADD CONSTRAINT mesa_ayuda_casos_telefono_chk CHECK (
+      telefono_contacto ~ '^[0-9]{10}$' OR telefono_contacto ~ '^enc:v1:[A-Za-z0-9_-]{24,}$');
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'mesa_ayuda_casos_correo_chk'
+       AND conrelid = 'mesa_ayuda_casos'::regclass) THEN
+    ALTER TABLE mesa_ayuda_casos ADD CONSTRAINT mesa_ayuda_casos_correo_chk CHECK (
+      (correo IS NULL AND correo_hash IS NULL)
+      OR (correo IS NOT NULL AND correo_hash IS NOT NULL
+          AND correo ~ '^enc:v1:[A-Za-z0-9_-]{24,}$' AND correo_hash ~ '^[0-9a-f]{32}$'));
+  END IF;
+  CREATE INDEX IF NOT EXISTS mesa_ayuda_casos_correo_idx
+    ON mesa_ayuda_casos (correo_hash, created_at) WHERE correo_hash IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS mesa_ayuda_correos (
+    id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    caso_id            BIGINT      NOT NULL REFERENCES mesa_ayuda_casos (id) ON DELETE CASCADE,
+    tipo               TEXT        NOT NULL,
+    estado             TEXT        NOT NULL DEFAULT 'PENDIENTE',
+    intentos           INTEGER     NOT NULL DEFAULT 0,
+    proximo_intento_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    proveedor_id       TEXT,
+    error              TEXT,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    enviado_at         TIMESTAMPTZ,
+    CONSTRAINT mesa_ayuda_correos_tipo_chk CHECK (tipo IN ('RECIBIDO', 'CERRADO')),
+    CONSTRAINT mesa_ayuda_correos_estado_chk CHECK (estado IN (
+      'PENDIENTE', 'ENVIADO', 'FALLIDO', 'OMITIDO')),
+    CONSTRAINT mesa_ayuda_correos_enviado_chk CHECK ((estado = 'ENVIADO') = (enviado_at IS NOT NULL)),
+    CONSTRAINT mesa_ayuda_correos_error_chk CHECK (error IS NULL OR length(error) <= 500),
+    CONSTRAINT mesa_ayuda_correos_proveedor_chk CHECK (
+      proveedor_id IS NULL OR length(proveedor_id) <= 200)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS mesa_ayuda_correos_caso_tipo_key
+    ON mesa_ayuda_correos (caso_id, tipo);
+  CREATE INDEX IF NOT EXISTS mesa_ayuda_correos_pendientes_idx
+    ON mesa_ayuda_correos (proximo_intento_at, id) WHERE estado = 'PENDIENTE';
+  ALTER TABLE mesa_ayuda_correos ENABLE ROW LEVEL SECURITY;
+END
+$$;
