@@ -17,7 +17,7 @@ const CASOS = [
   { nombre: 'Formulario', user: 'asesorTiendaBogota', path: '/formulario', texto: 'Nueva solicitud de cancelación' },
   { nombre: 'Gestión', user: 'asesorCallTigo', path: '/gestion', texto: 'Cola de pendientes' },
   { nombre: 'Búsqueda', user: 'asesorTiendaBogota', path: '/busqueda' },
-  { nombre: 'Informes', user: 'supCallTigo', path: '/informes', texto: 'Informes de supervisión' },
+  { nombre: 'Informes', user: 'supCallTigo', path: '/informes', texto: 'Informes de operación' },
 ];
 
 for (const c of CASOS) {
