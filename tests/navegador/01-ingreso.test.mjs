@@ -71,7 +71,7 @@ test('la verificación en dos pasos sigue siendo un solo código de 6 dígitos',
   await codigo.fill(totp(secreto));
   await page.waitForURL('**/informes');
   await reposo(page);
-  assert.equal(await page.getByText('Informes de supervisión').count(), 1);
+  assert.equal(await page.getByText('Informes de operación').count(), 1);
   await salir(page);
   await context.close();
 });

@@ -21,6 +21,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/sla"
 )
 
 const serviceName = "search-reporting-service"
@@ -38,6 +39,8 @@ type app struct {
 	// Desactivada, un usuario de Call Center sin entidad no alcanza nada.
 	mixto bool
 	cache *httpx.SnapshotCache
+	// sla: umbrales del semáforo y del nivel de servicio de los informes.
+	sla sla.Config
 	// searchLimiter y detailLimiter limitan las búsquedas y las consultas de
 	// detalle por usuario y por minuto, para que la búsqueda no sirva para
 	// recorrer la base cliente por cliente.
@@ -100,6 +103,7 @@ func run() error {
 		loc:                      loc,
 		supervisorTiendaOwnStore: strings.EqualFold(config.Get("REPORT_SCOPE_SUPERVISOR_TIENDA", "REGIONAL"), "TIENDA"),
 		mixto:                    scope.MixtoEnabled(),
+		sla:                      sla.FromEnv(),
 		cache:                    httpx.NewSnapshotCache(config.Seconds("REPORT_CACHE_SECONDS", 30)),
 		searchLimiter:            ratelimit.New(config.Int("SEARCH_RATE_PER_MINUTE", 30), time.Minute),
 		detailLimiter:            ratelimit.New(config.Int("SEARCH_DETAIL_RATE_PER_MINUTE", 60), time.Minute),

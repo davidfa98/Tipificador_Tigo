@@ -5,6 +5,7 @@ import type { AgentSummary, MineResponse, QueueSnapshot, SolicitudDetail } from 
 import { useUser } from '../auth/AuthContext';
 import { MoreRows, useRowLimit } from '../components/MoreRows';
 import PageHeader from '../components/PageHeader';
+import Semaforo from '../components/Semaforo';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
 import { StatTile, StatTiles } from '../components/StatTile';
 import { ago } from '../lib/format';
@@ -383,7 +384,10 @@ export default function Gestion() {
                         <span className="tt-id">#{s.id}</span> {s.nombre_cliente}
                       </div>
                       <div className="tt-sub">
-                        {s.producto} · {s.operacion} · {s.tienda} · {ago(s.created_at, now)}
+                        {s.producto} · {s.operacion} · {s.tienda}
+                      </div>
+                      <div className="tt-sub-semaforo">
+                        <Semaforo createdAt={s.created_at} now={now} />
                       </div>
                     </div>
                     <Button size="small" basic primary loading={busy === `take-${s.id}`} disabled={!!busy || hasActive} onClick={() => takeManual(s.id)}>

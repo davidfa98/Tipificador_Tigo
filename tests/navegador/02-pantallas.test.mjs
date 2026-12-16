@@ -14,7 +14,7 @@ const PANTALLAS = [
   { nombre: 'Formulario', user: 'asesorTiendaBogota', path: '/formulario', otra: '/busqueda', api: '/api/catalogs', texto: 'Nueva solicitud de cancelación' },
   { nombre: 'Gestión', user: 'asesorCallTigo', path: '/gestion', otra: '/busqueda', api: '/api/queue', texto: 'Cola de pendientes' },
   { nombre: 'Búsqueda', user: 'asesorTiendaBogota', path: '/busqueda', otra: '/formulario', api: '/api/search', buscar: '3001234567' },
-  { nombre: 'Informes', user: 'lider', path: '/informes', otra: '/busqueda', api: '/api/reports/dashboard', texto: 'Informes de supervisión' },
+  { nombre: 'Informes', user: 'lider', path: '/informes', otra: '/busqueda', api: '/api/reports/dashboard', texto: 'Informes de operación' },
   { nombre: 'Usuarios', user: 'lider', path: '/usuarios', otra: '/busqueda', api: '/api/users', texto: 'Nuevo usuario' },
   { nombre: 'Catálogos', user: 'lider', path: '/catalogos', otra: '/busqueda', api: '/api/catalogs/items' },
 ];

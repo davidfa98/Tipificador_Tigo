@@ -21,6 +21,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/config"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/sla"
 )
 
 const (
@@ -73,6 +74,9 @@ type profile struct {
 	MixtoEnabled       bool     `json:"mixto_enabled"`
 	MustChangePassword bool     `json:"must_change_password"`
 	CreatableRoles     []string `json:"creatable_roles"`
+	// Semaforo: umbrales del semáforo de antigüedad que pinta la interfaz en
+	// Gestión, Búsqueda e Informes.
+	Semaforo sla.Config `json:"semaforo"`
 	// Modules son los módulos que el rol puede usar según la matriz de permisos
 	// vigente. La interfaz arma el menú con esta lista; el backend la hace
 	// cumplir en cada petición.
@@ -125,7 +129,7 @@ func (a *app) profileOf(ctx context.Context, u userRecord) (profile, error) {
 	return profile{ID: u.ID, Username: u.Username, FullName: u.FullName, Role: u.Role, TiendaID: u.TiendaID,
 		Tienda: u.Tienda, RegionalID: u.RegionalID, Regional: u.Regional, EntidadID: u.EntidadID, Entidad: u.Entidad,
 		MixtoEnabled: a.mixto, MustChangePassword: u.MustChangePassword, CreatableRoles: roles,
-		Modules: matrix.Modules(u.Role)}, nil
+		Semaforo: sla.FromEnv(), Modules: matrix.Modules(u.Role)}, nil
 }
 
 func hashToken(token string) string {

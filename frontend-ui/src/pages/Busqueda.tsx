@@ -5,6 +5,7 @@ import { errorMessage, get, post } from '../api/client';
 import type { Solicitud, SolicitudDetail } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import EstadoLabel from '../components/EstadoLabel';
+import Semaforo from '../components/Semaforo';
 import PageHeader from '../components/PageHeader';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
 import { formatDateTime, usesEntidad } from '../lib/format';
@@ -215,7 +216,12 @@ export default function Busqueda() {
                         <EstadoLabel estado={r.estado_gestion} />
                         {r.resultado && <div className="tt-sub">{r.resultado}</div>}
                       </Table.Cell>
-                      <Table.Cell data-label="Registrada">{formatDateTime(r.created_at)}</Table.Cell>
+                      <Table.Cell data-label="Registrada">
+                        {formatDateTime(r.created_at)}
+                        <div className="tt-sub-semaforo">
+                          <Semaforo createdAt={r.created_at} estado={r.estado_gestion} />
+                        </div>
+                      </Table.Cell>
                       <Table.Cell collapsing className="tt-rt-actions">
                         <Button size="tiny" basic primary type="button" onClick={(e) => { e.stopPropagation(); void openDetail(r.id); }}>
                           Ver

@@ -39,7 +39,7 @@ test('los supervisores consultan e informan, pero no gestionan usuarios ni catá
     const usuarios = [];
     page.on('request', (r) => /\/api\/users/.test(r.url()) && usuarios.push(r.url()));
     await page.goto(`${BASE}/informes`);
-    await page.getByText('Informes de supervisión').waitFor();
+    await page.getByText('Informes de operación').waitFor();
     assert.deepEqual(await enlaces(page), ['/busqueda', '/informes'], `menú de ${userKey}`);
     for (const ruta of ['/usuarios', '/gestion', '/catalogos']) {
       await page.goto(BASE + ruta);
