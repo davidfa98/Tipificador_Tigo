@@ -195,6 +195,21 @@ services:
       - key: HELPDESK_MAX_PER_DAY
         scope: RUN_TIME
         value: "1000"
+      # Avisos por correo de la mesa de ayuda (Resend). Para activarlos agrega
+      # en el panel RESEND_API_KEY (secreta, marcada como Encrypt). Sin ella
+      # los casos llegan igual y sus avisos esperan en cola hasta 24 horas.
+      # El remitente debe ser del dominio verificado en Resend.
+      - key: MAIL_FROM
+        scope: RUN_TIME
+        value: "Mesa de ayuda <no-responder@avisos.gestioncancelaciones.com>"
+      # Dirección pública de la app, para el botón "Ingresar" del aviso de cierre.
+      - key: APP_PUBLIC_URL
+        scope: RUN_TIME
+        value: ${APP_URL}
+      # Avisos de recibido a una misma dirección en 24 horas.
+      - key: HELPDESK_MAIL_PER_ADDRESS
+        scope: RUN_TIME
+        value: "3"
       # Cédula del primer Administrador, solo números. Solo se usa si todavía no
       # existe ningún Administrador (por ejemplo, con una base recién creada).
       - key: BOOTSTRAP_ADMIN_USERNAME

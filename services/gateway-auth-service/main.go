@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"time"
+	_ "time/tzdata" // zona horaria embebida: la imagen no trae tzdata (fechas de los avisos por correo)
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -70,6 +71,10 @@ type app struct {
 	mfa mfaConfig
 	// helpdesk son los límites de la mesa de ayuda del ingreso (mesa_ayuda.go).
 	helpdesk *helpDesk
+	// mailCfg y mailer son los avisos por correo de la mesa de ayuda
+	// (mesa_ayuda_correo.go). Sin RESEND_API_KEY no se envían.
+	mailCfg mailConfig
+	mailer  *helpDeskMailer
 }
 
 func main() {
@@ -148,6 +153,8 @@ func run() error {
 	// Mesa de ayuda del ingreso: envíos por dirección IP y por hora, y tope de
 	// casos nuevos en 24 horas entre todas las direcciones.
 	a.helpdesk = newHelpDesk(config.Int("HELPDESK_RATE_PER_HOUR", 20), config.Int("HELPDESK_MAX_PER_DAY", 1000))
+	a.mailCfg = mailConfigFromEnv()
+	a.mailer = newHelpDeskMailer(pool, cipher, a.mailCfg, a.helpDeskLabels)
 
 	if err := a.bootstrapAdmin(ctx); err != nil {
 		return err
@@ -160,15 +167,17 @@ func run() error {
 	// usuario con letras: se reintenta hasta que lo corrijan y mientras tanto
 	// ese usuario no ingresa. El rol Back de Accesos tampoco frena el arranque:
 	// mientras la base no lo admita solo falla crear un usuario con ese rol. Y
-	// la tabla de la mesa de ayuda tampoco es indispensable: si queda
-	// pendiente, solo ese formulario falla hasta que se cree.
+	// las tablas de la mesa de ayuda y de sus avisos por correo tampoco son
+	// indispensables: si quedan pendientes, solo el formulario y la bandeja de
+	// la mesa de ayuda fallan hasta que se creen.
 	steps := append([]dbschema.Step{dbschema.CedulaUsernames}, dbschema.Common()...)
-	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk)
+	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk, dbschema.HelpDeskMail)
 	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.TwoStepVerification.Name}
 	if err := dbschema.Prepare(ctx, pool, steps, required, started, schemaRetryEvery); err != nil {
 		return err
 	}
 	go a.cleanupSessionsLoop(ctx)
+	go a.mailer.run(ctx)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Health(serviceName, pool))

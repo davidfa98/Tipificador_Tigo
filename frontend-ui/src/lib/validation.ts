@@ -53,6 +53,19 @@ export function validCedula(s: string): boolean {
   return /^[0-9]{5,12}$/.test(s);
 }
 
+// Misma regla que governance.ValidEmail en el backend.
+const EMAIL_RE =
+  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$/;
+
+/** Correo en minúsculas y sin espacios en los extremos. */
+export function normalizeEmail(s: string): string {
+  return s.trim().toLowerCase();
+}
+
+export function validEmail(s: string): boolean {
+  return s.length <= 254 && EMAIL_RE.test(s);
+}
+
 export function passwordProblem(password: string, username: string): string {
   if ([...password].length < 8) return 'La contraseña debe tener al menos 8 caracteres.';
   if (new TextEncoder().encode(password).length > 72) return 'La contraseña no puede superar 72 caracteres.';

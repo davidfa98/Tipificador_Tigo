@@ -1,0 +1,329 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
+)
+
+// Pruebas de integración de los avisos por correo. Requieren
+// TEST_DATABASE_URL. El proveedor es un servidor de prueba que responde como
+// Resend: ningún correo sale de verdad.
+
+// mailbox es el proveedor de prueba. Guarda cada correo por su llave de
+// idempotencia, que lleva el id del aviso.
+type mailbox struct {
+	mu     sync.Mutex
+	status int
+	sent   map[string][]map[string]any
+	auth   map[string]string
+	n      int
+}
+
+func (mb *mailbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	body := map[string]any{}
+	_ = json.Unmarshal(raw, &body)
+	mb.mu.Lock()
+	defer mb.mu.Unlock()
+	key := r.Header.Get("Idempotency-Key")
+	mb.sent[key] = append(mb.sent[key], body)
+	mb.auth[key] = r.Header.Get("Authorization")
+	w.Header().Set("Content-Type", "application/json")
+	if mb.status != http.StatusOK {
+		w.WriteHeader(mb.status)
+		_, _ = fmt.Fprintf(w, `{"statusCode":%d,"message":"respuesta de prueba %d"}`, mb.status, mb.status)
+		return
+	}
+	mb.n++
+	_, _ = fmt.Fprintf(w, `{"id":"prueba-%d"}`, mb.n)
+}
+
+func (mb *mailbox) respond(status int) {
+	mb.mu.Lock()
+	mb.status = status
+	mb.mu.Unlock()
+}
+
+// to devuelve los correos que recibió el proveedor para el aviso id.
+func (mb *mailbox) to(aviso int64) []map[string]any {
+	mb.mu.Lock()
+	defer mb.mu.Unlock()
+	return mb.sent[fmt.Sprintf("mesa-ayuda-aviso-%d", aviso)]
+}
+
+// useMailbox enciende los avisos de a contra un proveedor de prueba.
+func useMailbox(t *testing.T, a *app, perAddress int) (*mailbox, *helpDeskMailer) {
+	t.Helper()
+	mb := &mailbox{status: http.StatusOK, sent: map[string][]map[string]any{}, auth: map[string]string{}}
+	srv := httptest.NewServer(mb)
+	t.Cleanup(srv.Close)
+	loc, err := time.LoadLocation("America/Bogota")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mailCfg = mailConfig{
+		apiKey: "re_prueba", apiURL: srv.URL, from: mailDefaultFrom, appURL: "https://gestion.example.com",
+		perAddress: perAddress, timeout: 5 * time.Second, loc: loc,
+	}
+	a.mailer = newHelpDeskMailer(a.pool, a.cipher, a.mailCfg, a.helpDeskLabels)
+	return mb, a.mailer
+}
+
+// notice es un aviso de la cola, leído de la base.
+type notice struct {
+	id        int64
+	estado    string
+	intentos  int
+	proveedor *string
+	err       *string
+	enviado   *time.Time
+	espera    time.Duration
+}
+
+func readNotice(t *testing.T, a *app, caso int64, tipo string) notice {
+	t.Helper()
+	var n notice
+	var secs float64
+	err := a.pool.QueryRow(t.Context(), `
+		SELECT id, estado, intentos, proveedor_id, error, enviado_at,
+		       extract(epoch FROM proximo_intento_at - now())::float8
+		  FROM mesa_ayuda_correos WHERE caso_id = $1::bigint AND tipo = $2`, caso, tipo).
+		Scan(&n.id, &n.estado, &n.intentos, &n.proveedor, &n.err, &n.enviado, &secs)
+	if err != nil {
+		t.Fatalf("aviso %s del caso %d: %v", tipo, caso, err)
+	}
+	n.espera = time.Duration(secs * float64(time.Second))
+	return n
+}
+
+// postCase envía un caso con el correo dado y devuelve su id.
+func postCase(t *testing.T, a *app, cedula, correo string) int64 {
+	t.Helper()
+	body := helpDeskCase(cedula)
+	body["correo"] = correo
+	if code, out, _ := helpDeskPost(t, a, "198.51.100.30", body); code != http.StatusCreated {
+		t.Fatalf("el caso debía recibirse: %d %v", code, out)
+	}
+	var id int64
+	if err := a.pool.QueryRow(t.Context(), `SELECT max(id) FROM mesa_ayuda_casos WHERE cedula = $1`, cedula).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// Un caso nuevo manda el aviso de recibido; al cerrarlo, el de cierre con la
+// nota. La bandeja muestra el correo y cómo va cada aviso.
+func TestAvisosAlRecibirYAlCerrar(t *testing.T) {
+	tf := newTrayFixture(t)
+	_, _, back := tf.user(auth.RoleBack)
+	// Sin proveedor la bandeja lo dice.
+	if code, out := request(t, tf.h, back, http.MethodGet, "/api/mesa-ayuda/bandeja", nil); code != http.StatusOK || out["correo_activo"] != false {
+		t.Fatalf("sin proveedor, correo_activo debía ser false: %d %v", code, out["correo_activo"])
+	}
+	mb, mailer := useMailbox(t, tf.a, 3)
+	cedula := fmt.Sprintf("%d97", tf.f.base)
+	id := tf.newCase(cedula, "OLVIDE_CONTRASENA")
+	numero := helpDeskCaseNumber(id)
+
+	recibido := readNotice(t, tf.a, id, mailTipoRecibido)
+	if recibido.estado != mailPendiente || recibido.intentos != 0 {
+		t.Fatalf("el aviso de recibido debía quedar en cola: %+v", recibido)
+	}
+	mailer.drain(t.Context())
+	sent := mb.to(recibido.id)
+	if len(sent) != 1 {
+		t.Fatalf("el aviso de recibido debía enviarse una vez: %d", len(sent))
+	}
+	got := sent[0]
+	to, _ := got["to"].([]any)
+	if len(to) != 1 || to[0] != "ana.perez@correo.com" || got["from"] != mailDefaultFrom ||
+		got["subject"] != "Recibimos tu solicitud · Caso "+numero ||
+		!strings.Contains(fmt.Sprint(got["text"]), "celular terminado en 567") ||
+		mb.auth[fmt.Sprintf("mesa-ayuda-aviso-%d", recibido.id)] != "Bearer re_prueba" {
+		t.Fatalf("aviso de recibido mal armado: %v", got)
+	}
+	recibido = readNotice(t, tf.a, id, mailTipoRecibido)
+	if recibido.estado != mailEnviado || recibido.intentos != 1 || recibido.proveedor == nil ||
+		recibido.enviado == nil || recibido.err != nil {
+		t.Fatalf("el aviso debía quedar enviado: %+v", recibido)
+	}
+
+	// La bandeja muestra el correo, el celular y el aviso enviado.
+	code, out := request(t, tf.h, back, http.MethodGet, "/api/mesa-ayuda/bandeja", nil)
+	if code != http.StatusOK || out["correo_activo"] != true {
+		t.Fatalf("con proveedor, correo_activo debía ser true: %d %v", code, out["correo_activo"])
+	}
+	caso := tf.tray(back, "abiertos", id)
+	avisos, _ := caso["avisos"].([]any)
+	if caso["correo"] != "ana.perez@correo.com" || caso["telefono"] != "3001234567" || len(avisos) != 1 {
+		t.Fatalf("la bandeja debía mostrar el correo y el aviso: %v", caso)
+	}
+	if a := avisos[0].(map[string]any); a["tipo"] != mailTipoRecibido || a["estado"] != mailEnviado || a["enviado_at"] == nil {
+		t.Fatalf("aviso en la bandeja: %v", a)
+	}
+
+	// Al cerrar sale el aviso de cierre, con la nota de quien atendió.
+	nota := "Te restablecimos la contraseña y te la dimos por llamada."
+	code, out = tf.action(back, id, "cerrar", map[string]string{"resultado": "RESUELTO", "nota": nota})
+	if code != http.StatusOK {
+		t.Fatalf("cerrar: %d %v", code, out)
+	}
+	if avisos, _ := casoDe(out)["avisos"].([]any); len(avisos) != 2 || avisos[1].(map[string]any)["estado"] != mailPendiente {
+		t.Fatalf("al cerrar debía quedar en cola el aviso de cierre: %v", casoDe(out)["avisos"])
+	}
+	mailer.drain(t.Context())
+	cerrado := readNotice(t, tf.a, id, mailTipoCerrado)
+	sent = mb.to(cerrado.id)
+	if cerrado.estado != mailEnviado || len(sent) != 1 || sent[0]["subject"] != "Tu caso "+numero+" quedó resuelto" ||
+		!strings.Contains(fmt.Sprint(sent[0]["text"]), nota) || !strings.Contains(fmt.Sprint(sent[0]["html"]), "https://gestion.example.com") {
+		t.Fatalf("aviso de cierre: %+v %v", cerrado, sent)
+	}
+	// Nada más que enviar: otra vuelta no repite avisos.
+	mailer.drain(t.Context())
+	if len(mb.to(recibido.id)) != 1 || len(mb.to(cerrado.id)) != 1 {
+		t.Fatal("una vuelta más no debía repetir avisos")
+	}
+}
+
+// Si el proveedor falla, el aviso espera y se reintenta; un rechazo
+// definitivo o demasiados intentos lo dejan FALLIDO, y uno que pasa 24 horas
+// sin salir ya no se envía.
+func TestAvisosReintentanFallanYVencen(t *testing.T) {
+	f := newHelpDeskFixture(t)
+	mb, mailer := useMailbox(t, f.a, 0)
+
+	// El proveedor no está disponible: queda para dentro de un minuto.
+	caso := postCase(t, f.a, f.cedula(), "reintento@correo.com")
+	mb.respond(http.StatusServiceUnavailable)
+	mailer.drain(t.Context())
+	n := readNotice(t, f.a, caso, mailTipoRecibido)
+	if n.estado != mailPendiente || n.intentos != 1 || n.err == nil || !strings.Contains(*n.err, "503") ||
+		n.espera < 50*time.Second || n.espera > 70*time.Second {
+		t.Fatalf("el aviso debía esperar un minuto para reintentar: %+v", n)
+	}
+	mb.respond(http.StatusOK)
+	mailer.drain(t.Context())
+	if len(mb.to(n.id)) != 1 {
+		t.Fatal("antes del minuto no debía reintentarse")
+	}
+	if _, err := f.a.pool.Exec(t.Context(), `UPDATE mesa_ayuda_correos SET proximo_intento_at = now() WHERE id = $1::bigint`, n.id); err != nil {
+		t.Fatal(err)
+	}
+	mailer.drain(t.Context())
+	if n = readNotice(t, f.a, caso, mailTipoRecibido); n.estado != mailEnviado || n.intentos != 2 || n.err != nil || len(mb.to(n.id)) != 2 {
+		t.Fatalf("el reintento debía enviarlo: %+v", n)
+	}
+
+	// Un rechazo de validación no se reintenta.
+	caso = postCase(t, f.a, f.cedula(), "rechazo@correo.com")
+	mb.respond(http.StatusUnprocessableEntity)
+	mailer.drain(t.Context())
+	if n = readNotice(t, f.a, caso, mailTipoRecibido); n.estado != mailFallido || n.intentos != 1 ||
+		n.err == nil || !strings.Contains(*n.err, "respuesta de prueba 422") {
+		t.Fatalf("un rechazo definitivo debía dejarlo FALLIDO: %+v", n)
+	}
+
+	// Después del último intento queda FALLIDO.
+	caso = postCase(t, f.a, f.cedula(), "intentos@correo.com")
+	n = readNotice(t, f.a, caso, mailTipoRecibido)
+	if _, err := f.a.pool.Exec(t.Context(), `UPDATE mesa_ayuda_correos SET intentos = $2 WHERE id = $1::bigint`,
+		n.id, len(mailBackoff)); err != nil {
+		t.Fatal(err)
+	}
+	mb.respond(http.StatusInternalServerError)
+	mailer.drain(t.Context())
+	if n = readNotice(t, f.a, caso, mailTipoRecibido); n.estado != mailFallido || n.intentos != len(mailBackoff)+1 {
+		t.Fatalf("agotados los intentos debía quedar FALLIDO: %+v", n)
+	}
+
+	// Un aviso que pasó 24 horas en cola ya no se envía.
+	mb.respond(http.StatusOK)
+	caso = postCase(t, f.a, f.cedula(), "vencido@correo.com")
+	n = readNotice(t, f.a, caso, mailTipoRecibido)
+	if _, err := f.a.pool.Exec(t.Context(), `UPDATE mesa_ayuda_correos SET created_at = now() - interval '25 hours' WHERE id = $1::bigint`, n.id); err != nil {
+		t.Fatal(err)
+	}
+	mailer.drain(t.Context())
+	if n = readNotice(t, f.a, caso, mailTipoRecibido); n.estado != mailOmitido || n.intentos != 0 ||
+		n.err == nil || *n.err != "Venció sin enviarse." || len(mb.to(n.id)) != 0 {
+		t.Fatalf("el aviso vencido debía omitirse sin enviarse: %+v", n)
+	}
+}
+
+// Hay tope de avisos de recibido por dirección en 24 horas, cuente como se
+// escriba la dirección. Pasado el tope el caso se recibe igual, sin aviso, y
+// al cerrarlo tampoco se avisa.
+func TestAvisosTopePorDireccion(t *testing.T) {
+	tf := newTrayFixture(t)
+	_, _, back := tf.user(auth.RoleBack)
+	mb, mailer := useMailbox(t, tf.a, 2)
+	var casos []int64
+	for i, correo := range []string{" TOPE.prueba@correo.com", "tope.prueba@correo.com", "Tope.Prueba@Correo.com "} {
+		cedula := fmt.Sprintf("%d%d1", tf.f.base, i)
+		tf.cedulas = append(tf.cedulas, cedula)
+		casos = append(casos, postCase(t, tf.a, cedula, correo))
+	}
+	for i, want := range []string{mailPendiente, mailPendiente, mailOmitido} {
+		if n := readNotice(t, tf.a, casos[i], mailTipoRecibido); n.estado != want {
+			t.Errorf("caso %d: el aviso debía quedar %s: %+v", i+1, want, n)
+		}
+	}
+	if n := readNotice(t, tf.a, casos[2], mailTipoRecibido); n.err == nil || !strings.Contains(*n.err, "Tope de avisos") {
+		t.Errorf("el aviso omitido debía decir por qué: %+v", n)
+	}
+	// Otra dirección no se ve afectada.
+	otra := fmt.Sprintf("%d91", tf.f.base)
+	tf.cedulas = append(tf.cedulas, otra)
+	if n := readNotice(t, tf.a, postCase(t, tf.a, otra, "otra.direccion@correo.com"), mailTipoRecibido); n.estado != mailPendiente {
+		t.Errorf("otra dirección debía recibir su aviso: %+v", n)
+	}
+	// Al cerrar el caso que no recibió aviso, tampoco sale el de cierre.
+	code, out := tf.action(back, casos[2], "cerrar", map[string]string{"resultado": "DESCARTADO", "nota": "Solicitud repetida"})
+	if code != http.StatusOK {
+		t.Fatalf("cerrar: %d %v", code, out)
+	}
+	cerrado := readNotice(t, tf.a, casos[2], mailTipoCerrado)
+	if cerrado.estado != mailOmitido || cerrado.err == nil || *cerrado.err != "Tampoco se envió el aviso de recibido." {
+		t.Fatalf("el aviso de cierre debía omitirse: %+v", cerrado)
+	}
+	mailer.drain(t.Context())
+	if len(mb.to(cerrado.id)) != 0 {
+		t.Fatal("no debía enviarse el aviso de cierre omitido")
+	}
+}
+
+// Los casos de antes de los avisos no tienen correo y su celular quedó sin
+// cifrar: se ven y se cierran igual, sin aviso.
+func TestBandejaCasosSinCorreo(t *testing.T) {
+	tf := newTrayFixture(t)
+	_, _, back := tf.user(auth.RoleBack)
+	useMailbox(t, tf.a, 3)
+	cedula := fmt.Sprintf("%d96", tf.f.base)
+	tf.cedulas = append(tf.cedulas, cedula)
+	var id int64
+	if err := tf.a.pool.QueryRow(t.Context(), `
+		INSERT INTO mesa_ayuda_casos (motivo, cedula, nombre, telefono_contacto)
+		VALUES ('OLVIDE_CONTRASENA', $1, 'Caso Antiguo', '3105550000') RETURNING id`, cedula).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	caso := tf.tray(back, "abiertos", id)
+	if caso == nil || caso["correo"] != nil || caso["telefono"] != "3105550000" {
+		t.Fatalf("el caso antiguo debía verse con su celular y sin correo: %v", caso)
+	}
+	if avisos, _ := caso["avisos"].([]any); len(avisos) != 0 {
+		t.Fatalf("el caso antiguo no tiene avisos: %v", avisos)
+	}
+	code, out := tf.action(back, id, "cerrar", map[string]string{"resultado": "RESUELTO", "nota": "Se atendió por llamada"})
+	if avisos, _ := casoDe(out)["avisos"].([]any); code != http.StatusOK || len(avisos) != 0 {
+		t.Fatalf("cerrar un caso sin correo no debía encolar avisos: %d %v", code, out)
+	}
+}

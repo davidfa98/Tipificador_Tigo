@@ -14,6 +14,7 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 )
 
 // Bandeja de la mesa de ayuda.
@@ -36,7 +37,8 @@ import (
 //     propia y solo con el caso abierto. Así el Back de Accesos puede
 //     reiniciar la verificación de supervisores y asesores, pero solo cuando
 //     la persona la pidió por la mesa de ayuda.
-//   - Cerrar (RESUELTO o DESCARTADO) pide una nota. Restablecer, reiniciar y
+//   - Cerrar (RESUELTO o DESCARTADO) pide una nota, que le llega a la persona
+//     en el aviso de cierre (mesa_ayuda_correo.go). Restablecer, reiniciar y
 //     cerrar los puede hacer cualquiera de ellos aunque otra persona tenga el
 //     caso, para que nunca quede atascado.
 //   - Un caso cerrado no se reabre. Si la persona vuelve a escribir con el
@@ -78,8 +80,21 @@ type helpDeskCaseView struct {
 	AtendidoPor   *string    `json:"atendido_por"`
 	AtendidoAt    *time.Time `json:"atendido_at"`
 	Nota          *string    `json:"nota"`
+	// Correo: al que llegan los avisos del caso. null en los casos anteriores
+	// a los avisos.
+	Correo *string `json:"correo"`
+	// Avisos: los correos del caso (recibido y cierre) y cómo van.
+	Avisos []helpDeskNotice `json:"avisos"`
 	// Cuenta: el usuario cuya cédula es la del caso. null si no hay ninguno.
 	Cuenta *helpDeskAccount `json:"cuenta"`
+}
+
+// helpDeskNotice es un aviso por correo de un caso.
+type helpDeskNotice struct {
+	Tipo      string     `json:"tipo"`
+	Estado    string     `json:"estado"`
+	EnviadoAt *time.Time `json:"enviado_at"`
+	Error     *string    `json:"error"`
 }
 
 // helpDeskAccount es la cuenta de la cédula del caso. Si quien atiende no la
@@ -124,7 +139,12 @@ SELECT c.id, c.motivo, c.cedula, c.nombre, c.telefono_contacto, c.detalle, c.est
        c.ultimo_intento_at, c.created_at, c.atendido_por_user_id, ap.full_name, c.atendido_at, c.nota_atencion,
        u.id, u.full_name, u.role, t.label, r.label, e.label, u.is_active,
        (u.locked_until IS NOT NULL AND u.locked_until > now()), u.must_change_password,
-       u.mfa_enrolled_at IS NOT NULL, ` + mfaRequiredExpr("$1") + `, u.last_login_at
+       u.mfa_enrolled_at IS NOT NULL, ` + mfaRequiredExpr("$1") + `, u.last_login_at,
+       c.correo,
+       (SELECT coalesce(json_agg(json_build_object('tipo', m.tipo, 'estado', m.estado,
+                                                   'enviado_at', m.enviado_at, 'error', m.error)
+                                 ORDER BY m.id), '[]')
+          FROM mesa_ayuda_correos m WHERE m.caso_id = c.id)
   FROM mesa_ayuda_casos c
   LEFT JOIN users ap ON ap.id = c.atendido_por_user_id
   LEFT JOIN users u ON u.username = c.cedula
@@ -133,13 +153,23 @@ SELECT c.id, c.motivo, c.cedula, c.nombre, c.telefono_contacto, c.detalle, c.est
   LEFT JOIN catalog_items r ON r.id = t.parent_id
   LEFT JOIN catalog_items e ON e.id = u.entidad_id `
 
-func scanHelpDeskCase(row pgx.Row) (helpDeskCaseView, helpDeskAccountRow, error) {
+// scanHelpDeskCase lee un caso y descifra su celular y su correo.
+func (a *app) scanHelpDeskCase(row pgx.Row) (helpDeskCaseView, helpDeskAccountRow, error) {
 	var v helpDeskCaseView
 	var u helpDeskAccountRow
 	err := row.Scan(&v.ID, &v.Motivo, &v.Cedula, &v.Nombre, &v.Telefono, &v.Detalle, &v.Estado, &v.Reintentos,
 		&v.UltimoIntentoAt, &v.CreatedAt, &v.AtendidoPorID, &v.AtendidoPor, &v.AtendidoAt, &v.Nota,
 		&u.ID, &u.FullName, &u.Role, &u.Tienda, &u.Regional, &u.Entidad, &u.IsActive,
-		&u.Locked, &u.MustChange, &u.MFAEnrolled, &u.MFARequired, &u.LastLoginAt)
+		&u.Locked, &u.MustChange, &u.MFAEnrolled, &u.MFARequired, &u.LastLoginAt, &v.Correo, &v.Avisos)
+	if err != nil {
+		return v, u, err
+	}
+	// Los casos anteriores al cifrado tienen el celular en claro: Decrypt
+	// los devuelve tal cual.
+	if v.Telefono, err = a.cipher.Decrypt(pii.Phone, v.Telefono); err != nil {
+		return v, u, err
+	}
+	v.Correo, err = a.cipher.DecryptPtr(pii.Email, v.Correo)
 	return v, u, err
 }
 
@@ -235,7 +265,7 @@ func (a *app) handleHelpDeskTray(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		labels := a.helpDeskLabels()
 		for rows.Next() {
-			v, u, err := scanHelpDeskCase(rows)
+			v, u, err := a.scanHelpDeskCase(rows)
 			if err != nil {
 				httpx.Internal(w, r, err)
 				return
@@ -250,17 +280,19 @@ func (a *app) handleHelpDeskTray(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"casos": casos, "total": total, "abiertos": abiertos,
 		"estado": filtro, "page": page, "page_size": pageSize,
+		// correo_activo: los avisos por correo se están enviando.
+		"correo_activo": a.mailer.enabled(),
 	})
 }
 
 // loadHelpDeskCase lee un caso. Con lock, lo bloquea hasta el final de tx
 // para que nadie lo cierre mientras se atiende.
-func loadHelpDeskCase(ctx context.Context, q pgx.Tx, id int64, lock bool) (helpDeskCaseView, helpDeskAccountRow, error) {
+func (a *app) loadHelpDeskCase(ctx context.Context, q pgx.Tx, id int64, lock bool) (helpDeskCaseView, helpDeskAccountRow, error) {
 	sql := helpDeskCaseSelect + `WHERE c.id = $2::bigint`
 	if lock {
 		sql += ` FOR UPDATE OF c`
 	}
-	return scanHelpDeskCase(q.QueryRow(ctx, sql, mfaDefaultRequired, id))
+	return a.scanHelpDeskCase(q.QueryRow(ctx, sql, mfaDefaultRequired, id))
 }
 
 // helpDeskProblem es una respuesta de error de la bandeja.
@@ -298,7 +330,7 @@ func (a *app) attendCase(w http.ResponseWriter, r *http.Request, account bool,
 	}
 	var out map[string]any
 	err := db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
-		v, u, err := loadHelpDeskCase(ctx, tx, id, true)
+		v, u, err := a.loadHelpDeskCase(ctx, tx, id, true)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errHelpDeskNotFound
 		}
@@ -350,7 +382,7 @@ func (a *app) helpDeskFailed(w http.ResponseWriter, r *http.Request, err error) 
 // con extra.
 func (a *app) respondHelpDeskCase(w http.ResponseWriter, r *http.Request, id int64, extra map[string]any) {
 	ctx := r.Context()
-	v, u, err := scanHelpDeskCase(a.pool.QueryRow(ctx, helpDeskCaseSelect+`WHERE c.id = $2::bigint`, mfaDefaultRequired, id))
+	v, u, err := a.scanHelpDeskCase(a.pool.QueryRow(ctx, helpDeskCaseSelect+`WHERE c.id = $2::bigint`, mfaDefaultRequired, id))
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -442,21 +474,45 @@ func (a *app) handleHelpDeskClose(w http.ResponseWriter, r *http.Request) {
 	nota := cleanHelpDeskText(in.Nota)
 	if n := utf8.RuneCountInString(nota); n < helpDeskNoteMin || n > helpDeskNoteMax {
 		errs["nota"] = fmt.Sprintf("Escribe qué se hizo (%d a %d caracteres).", helpDeskNoteMin, helpDeskNoteMax)
+	} else if tempPasswordRe.MatchString(nota) {
+		// La nota le llega a la persona en el aviso de cierre: una contraseña
+		// nunca viaja por correo.
+		errs["nota"] = "Quita la contraseña de la nota: la nota le llega a la persona por correo."
 	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, errs)
 		return
 	}
-	tag, err := a.pool.Exec(ctx, `
-		UPDATE mesa_ayuda_casos
-		   SET estado = $2, atendido_por_user_id = $3::bigint, atendido_at = now(), nota_atencion = $4
-		 WHERE id = $1::bigint AND estado = ANY($5::text[])`,
-		id, in.Resultado, c.UserID, nota, helpDeskOpen)
+	// Al cerrar queda en la cola el aviso de cierre, si el caso tiene correo.
+	// Si el de recibido no se envió por el tope de la dirección, este tampoco.
+	var closed int
+	var aviso *string
+	err := a.pool.QueryRow(ctx, `
+		WITH caso AS (
+			UPDATE mesa_ayuda_casos
+			   SET estado = $2, atendido_por_user_id = $3::bigint, atendido_at = now(), nota_atencion = $4
+			 WHERE id = $1::bigint AND estado = ANY($5::text[])
+			RETURNING id, correo IS NOT NULL AS con_correo),
+		aviso AS (
+			INSERT INTO mesa_ayuda_correos (caso_id, tipo, estado, error)
+			SELECT caso.id, 'CERRADO',
+			       CASE WHEN r.estado = 'OMITIDO' THEN 'OMITIDO' ELSE 'PENDIENTE' END,
+			       CASE WHEN r.estado = 'OMITIDO' THEN 'Tampoco se envió el aviso de recibido.' END
+			  FROM caso
+			  LEFT JOIN mesa_ayuda_correos r ON r.caso_id = caso.id AND r.tipo = 'RECIBIDO'
+			 WHERE caso.con_correo
+			ON CONFLICT (caso_id, tipo) DO NOTHING
+			RETURNING estado)
+		SELECT (SELECT count(*) FROM caso), (SELECT estado FROM aviso)`,
+		id, in.Resultado, c.UserID, nota, helpDeskOpen).Scan(&closed, &aviso)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if aviso != nil && *aviso == mailPendiente {
+		a.mailer.notify()
+	}
+	if closed == 0 {
 		var exists bool
 		if err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mesa_ayuda_casos WHERE id = $1::bigint)`, id).
 			Scan(&exists); err != nil {

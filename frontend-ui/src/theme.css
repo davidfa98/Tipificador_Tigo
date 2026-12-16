@@ -985,6 +985,25 @@ code {
 .tt-ayuda-tomado {
   margin-right: 12px;
 }
+.tt-ayuda-avisos {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+.tt-ayuda-avisos li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding: 6px 0;
+}
+.tt-ayuda-avisos li + li {
+  border-top: 1px dashed var(--tt-border);
+}
+.tt-ayuda-avisos .tt-ayuda-aviso-tipo {
+  min-width: 9.5em;
+  font-weight: 700;
+}
 .ui.pagination.menu.tt-pagination {
   border-radius: 12px;
   border-color: var(--tt-border);
@@ -1443,6 +1462,9 @@ code {
 }
 .tt-helpdesk-intro {
   margin-bottom: 16px;
+}
+.ui.form .tt-helpdesk-note {
+  margin: -8px 0 14px;
 }
 .ui.form .tt-helpdesk-tip {
   margin: -6px 0 14px;

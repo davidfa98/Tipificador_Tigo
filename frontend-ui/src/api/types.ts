@@ -430,6 +430,8 @@ export interface HelpDeskCase {
   cedula: string;
   nombre: string;
   telefono: string;
+  /** Correo para los avisos. Los casos de antes de los avisos no lo tienen. */
+  correo: string | null;
   detalle: string | null;
   estado: HelpDeskEstado;
   reintentos: number;
@@ -441,6 +443,17 @@ export interface HelpDeskCase {
   nota: string | null;
   /** La cuenta de esa cédula, o null si no hay ninguna. */
   cuenta: HelpDeskAccount | null;
+  /** Los avisos por correo del caso, del más antiguo al más reciente. */
+  avisos: HelpDeskNotice[];
+}
+
+/** Un aviso por correo de un caso: el de recibido o el de cierre. */
+export interface HelpDeskNotice {
+  tipo: 'RECIBIDO' | 'CERRADO';
+  estado: 'PENDIENTE' | 'ENVIADO' | 'FALLIDO' | 'OMITIDO';
+  enviado_at: string | null;
+  /** Por qué falló o no se envió. */
+  error: string | null;
 }
 
 /** Una página de la bandeja de la mesa de ayuda. */
@@ -452,4 +465,6 @@ export interface HelpDeskTray {
   estado: 'abiertos' | 'cerrados';
   page: number;
   page_size: number;
+  /** Los avisos por correo se están enviando (hay proveedor configurado). */
+  correo_activo: boolean;
 }

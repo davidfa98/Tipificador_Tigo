@@ -34,11 +34,20 @@ test('desde el ingreso se pide ayuda sin iniciar sesión', async () => {
   await page.locator('#tt-ayuda-telefono').fill('30012');
   await page.getByText('Debe tener exactamente 10 dígitos.').waitFor();
 
-  // Enter dentro del formulario envía el caso, no el ingreso que está detrás.
   await page.locator('#tt-ayuda-telefono').fill('3001234567');
+
+  // El correo es obligatorio y se revisa mientras se escribe.
+  const enviar = page.getByRole('button', { name: 'Enviar' });
+  assert.equal(await enviar.isDisabled(), true, 'sin correo no se puede enviar');
+  await page.locator('#tt-ayuda-correo').fill('persona.prueba@correo');
+  await page.getByText('Escribe un correo válido, por ejemplo nombre@correo.com.').waitFor();
+  assert.equal(await enviar.isDisabled(), true);
+  await page.locator('#tt-ayuda-correo').fill(`Persona.${cedula}@Correo.com`);
+
+  // Enter dentro del formulario envía el caso, no el ingreso que está detrás.
   const [respuesta] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith('/api/mesa-ayuda/casos')),
-    page.locator('#tt-ayuda-telefono').press('Enter'),
+    page.locator('#tt-ayuda-correo').press('Enter'),
   ]);
   assert.equal(respuesta.status(), 201);
   assert.deepEqual(respuesta.request().postDataJSON(), {
@@ -46,9 +55,12 @@ test('desde el ingreso se pide ayuda sin iniciar sesión', async () => {
     cedula,
     nombre: 'Persona De Prueba',
     telefono: '3001234567',
+    correo: `persona.${cedula}@correo.com`,
     detalle: '',
   });
   await page.getByText('Recibimos tu solicitud').waitFor();
+  // Le dice a dónde llega el número de caso.
+  await page.getByText(`persona.${cedula}@correo.com`).waitFor();
 
   // Sigue en el ingreso y sin sesión: pedir ayuda no intenta entrar.
   await page.getByRole('button', { name: 'Cerrar' }).click();
