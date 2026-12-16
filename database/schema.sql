@@ -728,11 +728,12 @@ $$;
 
 -- -----------------------------------------------------------------------------
 -- 7.1 Avisos por correo de la mesa de ayuda
--- El correo de la persona (obligatorio en los casos nuevos) se guarda cifrado
--- con DATA_ENCRYPTION_KEY, junto con su huella para contar los envíos a una
--- misma dirección; el celular también se guarda cifrado. mesa_ayuda_correos
--- es la cola de avisos (recibido y cierre) que gateway-auth-service envía en
--- segundo plano. La tabla activa RLS aquí mismo.
+-- El correo del caso es el que tenía registrado el usuario de esa cédula al
+-- llegar el caso (ver 7.2); se guarda cifrado con DATA_ENCRYPTION_KEY, junto
+-- con su huella para contar los envíos a una misma dirección. El celular
+-- también se guarda cifrado. mesa_ayuda_correos es la cola de avisos
+-- (recibido y cierre) que gateway-auth-service envía en segundo plano. La
+-- tabla activa RLS aquí mismo.
 --
 -- gateway-auth-service aplica este mismo bloque al arrancar
 -- (services/shared/dbschema/helpdesk.go).
@@ -788,5 +789,35 @@ BEGIN
   CREATE INDEX IF NOT EXISTS mesa_ayuda_correos_pendientes_idx
     ON mesa_ayuda_correos (proximo_intento_at, id) WHERE estado = 'PENDIENTE';
   ALTER TABLE mesa_ayuda_correos ENABLE ROW LEVEL SECURITY;
+END
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 7.2 Correo de los usuarios
+-- Lo registra quien administra al usuario, cifrado con DATA_ENCRYPTION_KEY y
+-- con su huella. La mesa de ayuda solo le avisa a este correo: nadie puede
+-- pedir que los avisos de una cédula lleguen a otra dirección. Un correo
+-- pertenece a un solo usuario.
+--
+-- gateway-auth-service aplica este mismo bloque al arrancar
+-- (services/shared/dbschema/useremail.go).
+-- -----------------------------------------------------------------------------
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS email      TEXT,
+    ADD COLUMN IF NOT EXISTS email_hash TEXT;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'users_email_chk' AND conrelid = 'users'::regclass) THEN
+    ALTER TABLE users ADD CONSTRAINT users_email_chk CHECK (
+      (email IS NULL AND email_hash IS NULL)
+      OR (email IS NOT NULL AND email_hash IS NOT NULL
+          AND email ~ '^enc:v1:[A-Za-z0-9_-]{24,}$' AND email_hash ~ '^[0-9a-f]{32}$'));
+  END IF;
+  CREATE UNIQUE INDEX IF NOT EXISTS users_email_hash_key
+    ON users (email_hash) WHERE email_hash IS NOT NULL;
 END
 $$;

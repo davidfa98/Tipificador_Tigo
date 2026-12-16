@@ -89,7 +89,7 @@ func TestAvisoDeRecibido(t *testing.T) {
 		for _, want := range []string{
 			"Ana María Pérez", "MA-000123", "Olvidé mi contraseña", "16 de diciembre de 2026, 3:05 p. m.",
 			"2 horas hábiles", "celular terminado en 567", "Nunca te pediremos tu contraseña", "no lo respondas",
-			"Si no hiciste esta solicitud",
+			"Si no hiciste esta solicitud, avísale a tu supervisor",
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: falta %q", name, want)

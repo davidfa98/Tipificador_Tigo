@@ -24,9 +24,11 @@ import (
 
 // Avisos por correo de la mesa de ayuda.
 //
-// Al recibir un caso nuevo, la persona recibe un correo con el número de caso;
-// al cerrarlo, otro con el resultado y la nota de quien lo atendió. Son solo
-// informativos: salen de una dirección que no recibe respuestas.
+// Al recibir un caso nuevo, el usuario de esa cédula recibe un correo con el
+// número de caso; al cerrarlo, otro con el resultado y la nota de quien lo
+// atendió. Van al correo que tiene registrado (el caso lo copia al llegar), no
+// a uno que escriba quien llena el formulario. Son solo informativos: salen de
+// una dirección que no recibe respuestas.
 //
 //   - Se envían en segundo plano, desde la cola mesa_ayuda_correos. Guardar el
 //     caso no espera al proveedor: si el proveedor falla, el formulario sigue
@@ -34,11 +36,12 @@ import (
 //   - Proveedor: Resend, por su API web (DigitalOcean bloquea los puertos de
 //     correo). Sin RESEND_API_KEY no se envía nada y los avisos quedan
 //     pendientes; un aviso que pasa 24 horas sin salir ya no se envía.
-//   - El correo lo escribe cualquiera en un formulario público. Para que nadie
-//     lo use para mandar mensajes con el dominio de la plataforma: solo se
-//     avisa al crear un caso nuevo (insistir no envía otro), hay tope de avisos
-//     por dirección en 24 horas y el correo no copia el texto libre de la
-//     persona. Nunca lleva contraseñas.
+//   - El formulario es público: cualquiera puede escribir una cédula ajena.
+//     Por eso el aviso saluda con el nombre registrado y le dice al dueño qué
+//     hacer si él no envió la solicitud; solo se avisa al crear un caso nuevo
+//     (insistir no envía otro), hay tope de avisos por dirección en 24 horas
+//     y el correo no copia el texto libre del formulario. Nunca lleva
+//     contraseñas.
 //   - Con varias copias del servicio, cada aviso lo toma una sola (FOR UPDATE
 //     SKIP LOCKED) y la llave de idempotencia evita duplicados si una copia se
 //     cae a mitad de un envío.
@@ -370,9 +373,14 @@ var errMailNoAddress = errors.New("el caso no tiene correo")
 func (m *helpDeskMailer) compose(ctx context.Context, j mailJob) (mailMessage, error) {
 	var c mailCase
 	var correo *string
+	// Se saluda con el nombre registrado del usuario, no con el que se
+	// escribió en el formulario.
 	err := m.pool.QueryRow(ctx, `
-		SELECT id, motivo, nombre, telefono_contacto, correo, estado, nota_atencion, created_at, atendido_at
-		  FROM mesa_ayuda_casos WHERE id = $1::bigint`, j.caso).
+		SELECT c.id, c.motivo, coalesce(u.full_name, c.nombre), c.telefono_contacto, c.correo, c.estado,
+		       c.nota_atencion, c.created_at, c.atendido_at
+		  FROM mesa_ayuda_casos c
+		  LEFT JOIN users u ON u.username = c.cedula
+		 WHERE c.id = $1::bigint`, j.caso).
 		Scan(&c.ID, &c.Motivo, &c.Nombre, &c.Telefono, &correo, &c.Estado, &c.Nota, &c.CreatedAt, &c.AtendidoAt)
 	if err != nil {
 		return mailMessage{}, err
@@ -470,7 +478,7 @@ func renderHelpDeskMail(tipo string, c mailCase, cfg mailConfig) (mailMessage, e
 					"te llamaremos al celular terminado en %s para dártela.", lastDigits(c.Telefono, 3)))
 		}
 		d.Boton = ""
-		d.Pie = "Si no hiciste esta solicitud, ignora este mensaje."
+		d.Pie = "Si no hiciste esta solicitud, avísale a tu supervisor: alguien la envió con tu cédula."
 	case tipo == mailTipoCerrado && c.Estado == helpDeskEstadoResuelto:
 		d.Asunto = "Tu caso " + numero + " quedó resuelto"
 		d.Resumen = "La mesa de ayuda resolvió tu caso " + numero + "."

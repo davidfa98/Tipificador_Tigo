@@ -23,13 +23,17 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/db"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/governance"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
+	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/scope"
 )
 
 type userView struct {
-	ID       int64   `json:"id"`
-	Username string  `json:"username"`
-	FullName string  `json:"full_name"`
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	FullName string `json:"full_name"`
+	// Email es el correo registrado, descifrado. Ahí le llegan los avisos de
+	// la mesa de ayuda. null en usuarios creados antes de pedirlo.
+	Email    *string `json:"email"`
 	Role     string  `json:"role"`
 	TiendaID *int64  `json:"tienda_id"`
 	Tienda   *string `json:"tienda"`
@@ -48,7 +52,7 @@ type userView struct {
 }
 
 const userViewSelect = `
-SELECT u.id, u.username, u.full_name, u.role, u.tienda_id, t.label, t.parent_id, r.label,
+SELECT u.id, u.username, u.full_name, u.email, u.role, u.tienda_id, t.label, t.parent_id, r.label,
        u.entidad_id, e.label, u.is_active, u.must_change_password,
        (u.locked_until IS NOT NULL AND u.locked_until > now()), u.last_login_at, u.created_at
   FROM users u
@@ -56,11 +60,46 @@ SELECT u.id, u.username, u.full_name, u.role, u.tienda_id, t.label, t.parent_id,
   LEFT JOIN catalog_items r ON r.id = t.parent_id
   LEFT JOIN catalog_items e ON e.id = u.entidad_id `
 
-func scanUserView(row pgx.Row) (userView, error) {
+// scanUserView lee una fila de userViewSelect y descifra el correo.
+func (a *app) scanUserView(row pgx.Row) (userView, error) {
 	var v userView
-	err := row.Scan(&v.ID, &v.Username, &v.FullName, &v.Role, &v.TiendaID, &v.Tienda, &v.RegionalID, &v.Regional,
+	err := row.Scan(&v.ID, &v.Username, &v.FullName, &v.Email, &v.Role, &v.TiendaID, &v.Tienda, &v.RegionalID, &v.Regional,
 		&v.EntidadID, &v.Entidad, &v.IsActive, &v.MustChangePassword, &v.Locked, &v.LastLoginAt, &v.CreatedAt)
+	if err != nil {
+		return v, err
+	}
+	v.Email, err = a.cipher.DecryptPtr(pii.Email, v.Email)
 	return v, err
+}
+
+// Mensajes del correo de un usuario.
+const (
+	emailRuleMessage = "Escribe un correo válido, por ejemplo nombre@correo.com."
+	emailTaken       = "Ya existe un usuario con ese correo."
+	// usersEmailKey es el índice que no deja repetir un correo.
+	usersEmailKey = "users_email_hash_key"
+)
+
+// userEmail normaliza y valida el correo de un usuario y lo devuelve cifrado,
+// con su huella. Si no es válido devuelve ok en false.
+func (a *app) userEmail(raw string) (encrypted, hash string, ok bool, err error) {
+	email := governance.NormalizeEmail(raw)
+	if !governance.ValidEmail(email) {
+		return "", "", false, nil
+	}
+	encrypted, err = a.cipher.Encrypt(pii.Email, email)
+	if err != nil {
+		return "", "", false, err
+	}
+	return encrypted, a.cipher.Index(pii.Email, email), true, nil
+}
+
+// duplicateUserField dice qué campo repite otro usuario: la cédula o el correo.
+func duplicateUserField(constraint string) map[string]string {
+	if constraint == usersEmailKey {
+		return map[string]string{"email": emailTaken}
+	}
+	return map[string]string{"username": cedulaTaken}
 }
 
 // optionalID distingue, en un cuerpo JSON, un campo que no vino (no se cambia)
@@ -348,7 +387,7 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		v, err := scanUserView(rows)
+		v, err := a.scanUserView(rows)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
@@ -375,6 +414,8 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 		FullName string `json:"full_name"`
+		// Email es obligatorio: ahí le llegan los avisos de la mesa de ayuda.
+		Email    string `json:"email"`
 		Role     string `json:"role"`
 		TiendaID *int64 `json:"tienda_id"`
 		// Regional elegida en el formulario. No se guarda (la regional es la
@@ -413,6 +454,14 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if n := len([]rune(fullName)); n < 3 || n > 80 {
 		errs["full_name"] = "Escribe el nombre completo (3 a 80 caracteres)."
 	}
+	email, emailHash, emailOK, err := a.userEmail(in.Email)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if !emailOK {
+		errs["email"] = emailRuleMessage
+	}
 	if tienda.field != "" {
 		errs["tienda_id"] = tienda.field
 	}
@@ -431,18 +480,18 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	err = a.pool.QueryRow(r.Context(), `
 		INSERT INTO users (username, password_hash, full_name, role, tienda_id, entidad_id,
-		                   must_change_password, created_by_user_id)
-		VALUES ($1, $2, $3, $4, $5::bigint, $6::bigint, TRUE, $7::bigint) RETURNING id`,
-		username, hash, fullName, in.Role, tienda.id, entidad.id, c.UserID).Scan(&id)
-	if _, dup := db.IsUniqueViolation(err); dup {
-		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
+		                   must_change_password, created_by_user_id, email, email_hash)
+		VALUES ($1, $2, $3, $4, $5::bigint, $6::bigint, TRUE, $7::bigint, $8, $9) RETURNING id`,
+		username, hash, fullName, in.Role, tienda.id, entidad.id, c.UserID, email, emailHash).Scan(&id)
+	if constraint, dup := db.IsUniqueViolation(err); dup {
+		httpx.FieldErrors(w, duplicateUserField(constraint))
 		return
 	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	v, err := scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", id))
+	v, err := a.scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", id))
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -461,7 +510,7 @@ func (a *app) loadManaged(w http.ResponseWriter, r *http.Request) (userView, boo
 	if !ok {
 		return userView{}, false
 	}
-	v, err := scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", id))
+	v, err := a.scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.Error(w, http.StatusNotFound, "not_found", "El usuario no existe.")
 		return userView{}, false
@@ -486,6 +535,9 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username *string `json:"username"`
 		FullName *string `json:"full_name"`
+		// Email: el correo nuevo, o ausente para no cambiarlo. No se puede
+		// dejar vacío.
+		Email    *string `json:"email"`
 		IsActive *bool   `json:"is_active"`
 		TiendaID *int64  `json:"tienda_id"`
 		// Regional elegida junto con la tienda; ver handleCreateUser.
@@ -537,6 +589,21 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			errs["full_name"] = "Escribe el nombre completo (3 a 80 caracteres)."
 		}
 	}
+	// El correo solo se cambia si la petición lo trae (null en la base deja
+	// el que tenía).
+	var email, emailHash *string
+	if in.Email != nil {
+		enc, hash, ok, err := a.userEmail(*in.Email)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if !ok {
+			errs["email"] = emailRuleMessage
+		} else {
+			email, emailHash = &enc, &hash
+		}
+	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, errs)
 		return
@@ -551,13 +618,14 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	_, err := a.pool.Exec(r.Context(), `
 		WITH upd AS (
 			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint, username = $5,
-			                 entidad_id = $6::bigint
+			                 entidad_id = $6::bigint,
+			                 email = coalesce($7::text, email), email_hash = coalesce($8::text, email_hash)
 			 WHERE id = $1::bigint)
 		UPDATE user_sessions SET revoked_at = now()
 		 WHERE user_id = $1::bigint AND revoked_at IS NULL AND NOT $3::boolean`,
-		target.ID, fullName, isActive, tienda.id, username, entidad.id)
-	if _, dup := db.IsUniqueViolation(err); dup {
-		httpx.FieldErrors(w, map[string]string{"username": cedulaTaken})
+		target.ID, fullName, isActive, tienda.id, username, entidad.id, email, emailHash)
+	if constraint, dup := db.IsUniqueViolation(err); dup {
+		httpx.FieldErrors(w, duplicateUserField(constraint))
 		return
 	}
 	if err != nil {
@@ -567,7 +635,7 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !isActive {
 		a.sessions.Forget()
 	}
-	v, err := scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", target.ID))
+	v, err := a.scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", target.ID))
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -575,6 +643,10 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !sameID(target.EntidadID, v.EntidadID) {
 		slog.Info("entidad de usuario cambiada", "por", c.UserID, "usuario", target.ID,
 			"antes", a.entidadLabel(target.Entidad), "ahora", a.entidadLabel(v.Entidad))
+	}
+	// Sin la dirección en el registro: es un dato personal.
+	if !sameStr(target.Email, v.Email) {
+		slog.Info("correo de usuario cambiado", "por", c.UserID, "usuario", target.ID)
 	}
 	if !sameID(target.TiendaID, v.TiendaID) {
 		slog.Info("tienda de usuario cambiada", "por", c.UserID, "usuario", target.ID,
@@ -585,6 +657,10 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func sameID(a, b *int64) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+func sameStr(a, b *string) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 

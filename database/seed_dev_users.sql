@@ -12,6 +12,10 @@
 -- tienda quedan limitados a la regional de su tienda.
 --
 -- Solo el Administrador, el Líder y el Back de Accesos administran usuarios.
+--
+-- No tienen correo: se guarda cifrado con DATA_ENCRYPTION_KEY y no se puede
+-- escribir aquí. Para probar los avisos de la mesa de ayuda, pónselo a uno en
+-- Usuarios > Editar.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;

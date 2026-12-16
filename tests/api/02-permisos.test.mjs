@@ -179,7 +179,10 @@ test('nadie apaga ni excluye la verificación en dos pasos del Administrador', a
   assert.equal(reiniciar.status, 403, 'un Líder no reinicia la verificación de un Administrador');
 });
 
-const nuevo = (role, extra = {}) => ({ username: cedulaNueva(), full_name: 'Usuario De Prueba', role, ...extra });
+const nuevo = (role, extra = {}) => {
+  const username = cedulaNueva();
+  return { username, full_name: 'Usuario De Prueba', email: `usuario.${username}@correo.com`, role, ...extra };
+};
 
 const OPERATIVOS = ['SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'];
 const ADMINISTRAN = ['ADMINISTRADOR', 'LIDER', 'BACK'];
@@ -223,6 +226,7 @@ test('solo el Administrador, el Líder y el Back de Accesos crean usuarios', asy
 });
 
 test('el Líder y el Back de Accesos crean usuarios de cualquier entidad y regional', async () => {
+  const tigo = byCode(cat.OPERACION, 'TIGO').id;
   const tiendas = [cat.TIENDA.find((t) => t.parent_id != null)];
   const otra = cat.TIENDA.find((t) => t.parent_id != null && t.parent_id !== tiendas[0].parent_id);
   if (otra) tiendas.push(otra);
@@ -241,6 +245,17 @@ test('el Líder y el Back de Accesos crean usuarios de cualquier entidad y regio
       assert.equal(res.body.user.regional_id, t.parent_id);
       creados.push(res.body.user.id);
     }
+    // El correo es obligatorio y de una sola persona: ahí le llegan los avisos
+    // de la mesa de ayuda.
+    const sinCorreo = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, email: '' }));
+    assert.equal(sinCorreo.status, 422, `${quien}: usuario sin correo respondió ${sinCorreo.status}`);
+    assert.ok(sinCorreo.body.error.fields.email);
+    const conCorreo = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo }));
+    assert.equal(conCorreo.status, 201);
+    creados.push(conCorreo.body.user.id);
+    const repetido = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, email: conCorreo.body.user.email.toUpperCase() }));
+    assert.equal(repetido.status, 422, `${quien}: correo repetido respondió ${repetido.status}`);
+    assert.equal(repetido.body.error.fields.email, 'Ya existe un usuario con ese correo.');
     // La entidad y la tienda siguen siendo obligatorias: nadie queda sin alcance.
     const sinEntidad = await s.post('/api/users', nuevo('ASESOR_CALL'));
     assert.equal(sinEntidad.status, 422, `${quien}: asesor de call sin entidad respondió ${sinEntidad.status}`);

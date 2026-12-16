@@ -50,8 +50,8 @@ const (
 	// BackupCode es un código de respaldo de la verificación en dos pasos. Solo
 	// se guarda su huella.
 	BackupCode Field = "mfa_backup"
-	// Email es un correo electrónico, como el de quien pide ayuda en la mesa
-	// de ayuda del ingreso.
+	// Email es un correo electrónico: el que registra cada usuario y que la
+	// mesa de ayuda copia a sus casos para avisarle.
 	Email Field = "correo"
 )
 

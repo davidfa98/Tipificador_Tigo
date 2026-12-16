@@ -32,8 +32,25 @@ func newHelpDeskFixture(t *testing.T) *helpDeskFixture {
 	f := &helpDeskFixture{t: t, a: a, ctx: ctx, base: 6_000_000_000 + time.Now().UnixNano()%1_000_000_000*10}
 	t.Cleanup(func() {
 		_, _ = a.pool.Exec(ctx, `DELETE FROM mesa_ayuda_casos WHERE cedula = ANY($1::text[])`, f.used)
+		_, _ = a.pool.Exec(ctx, `DELETE FROM users WHERE username = ANY($1::text[])`, f.used)
 	})
 	return f
+}
+
+// user crea un usuario con esa cédula y, si correo no es vacío, ese correo
+// registrado. Devuelve su id.
+func (f *helpDeskFixture) user(cedula, fullName, correo string) int64 {
+	f.t.Helper()
+	var id int64
+	if err := f.a.pool.QueryRow(f.ctx, `
+		INSERT INTO users (username, password_hash, full_name, role, must_change_password)
+		VALUES ($1, 'x', $2, $3, FALSE) RETURNING id`, cedula, fullName, auth.RoleLider).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	if correo != "" {
+		setEmail(f.t, f.a, f.ctx, id, correo)
+	}
+	return id
 }
 
 // cedula devuelve una cédula que ninguna otra prueba usa.
@@ -82,27 +99,22 @@ func TestMesaDeAyudaGuardaElCaso(t *testing.T) {
 	if code != http.StatusCreated || !reflect.DeepEqual(out, map[string]any{"recibido": true}) {
 		t.Fatalf("el caso debía recibirse: %d %v", code, out)
 	}
-	var motivo, nombre, telefonoCifrado, correoCifrado, correoHash, estado, ip, ua string
-	var detalle *string
+	var motivo, nombre, telefonoCifrado, estado, ip, ua string
+	var correo, detalle *string
 	var reintentos int
 	var id int64
 	err := f.a.pool.QueryRow(f.ctx, `
-		SELECT id, motivo, nombre, telefono_contacto, correo, correo_hash, detalle, estado, reintentos, ip, user_agent
+		SELECT id, motivo, nombre, telefono_contacto, correo, detalle, estado, reintentos, ip, user_agent
 		  FROM mesa_ayuda_casos WHERE cedula = $1`, cedula).
-		Scan(&id, &motivo, &nombre, &telefonoCifrado, &correoCifrado, &correoHash, &detalle, &estado, &reintentos, &ip, &ua)
+		Scan(&id, &motivo, &nombre, &telefonoCifrado, &correo, &detalle, &estado, &reintentos, &ip, &ua)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// El celular y el correo quedan cifrados: en la tabla no se leen.
-	if !pii.IsEncrypted(telefonoCifrado) || !pii.IsEncrypted(correoCifrado) ||
-		strings.Contains(telefonoCifrado, "3001234567") || strings.Contains(correoCifrado, "correo.com") {
-		t.Fatalf("el celular y el correo debían guardarse cifrados: %q %q", telefonoCifrado, correoCifrado)
+	// El celular queda cifrado: en la tabla no se lee.
+	if !pii.IsEncrypted(telefonoCifrado) || strings.Contains(telefonoCifrado, "3001234567") {
+		t.Fatalf("el celular debía guardarse cifrado: %q", telefonoCifrado)
 	}
 	telefono, err := f.a.cipher.Decrypt(pii.Phone, telefonoCifrado)
-	if err != nil {
-		t.Fatal(err)
-	}
-	correo, err := f.a.cipher.Decrypt(pii.Email, correoCifrado)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +122,9 @@ func TestMesaDeAyudaGuardaElCaso(t *testing.T) {
 		estado != "ABIERTO" || reintentos != 0 || ip != "198.51.100.90" || ua != "Navegador de prueba" {
 		t.Errorf("caso mal guardado: %s | %s | %s | %s | %d | %s | %s", motivo, nombre, telefono, estado, reintentos, ip, ua)
 	}
-	// El correo se guarda en minúsculas y sin espacios, con su huella.
-	if correo != "ana.perez@correo.com" || correoHash != f.a.cipher.Index(pii.Email, "ana.perez@correo.com") {
-		t.Errorf("correo mal guardado: %q %q", correo, correoHash)
-	}
-	// Queda en cola el aviso de recibido, y solo ese.
-	if got := f.notices(id); !reflect.DeepEqual(got, []string{"RECIBIDO:PENDIENTE"}) {
-		t.Errorf("debía quedar en cola solo el aviso de recibido: %v", got)
+	// La cédula no tiene usuario: el caso se guarda sin correo y sin avisos.
+	if correo != nil || len(f.notices(id)) != 0 {
+		t.Errorf("sin usuario no debía haber correo ni avisos: %v %v", correo, f.notices(id))
 	}
 	if detalle == nil || *detalle != "No recuerdo la clave.\nLa cambié ayer." {
 		t.Errorf("detalle mal guardado: %v", detalle)
@@ -202,6 +210,7 @@ func TestMesaDeAyudaNoRevelaNiCambiaCuentas(t *testing.T) {
 func TestMesaDeAyudaUnCasoAbiertoPorPersonaYMotivo(t *testing.T) {
 	f := newHelpDeskFixture(t)
 	cedula := f.cedula()
+	f.user(cedula, "Ana Registrada Pérez", "unico."+cedula+"@correo.com")
 	const ip = "198.51.100.92"
 	first, firstOut, _ := helpDeskPost(t, f.a, ip, helpDeskCase(cedula))
 	if first != http.StatusCreated {
@@ -216,29 +225,24 @@ func TestMesaDeAyudaUnCasoAbiertoPorPersonaYMotivo(t *testing.T) {
 			t.Fatalf("insistir debía responder igual que el primer envío: %d %v", code, out)
 		}
 	}
-	again["correo"] = "otra.persona@correo.com"
-	if code, out, _ := helpDeskPost(t, f.a, "203.0.113.93", again); code != first || !reflect.DeepEqual(out, firstOut) {
-		t.Fatalf("insistir con otro correo debía responder igual: %d %v", code, out)
-	}
 	var n, reintentos int
 	var id int64
-	var nombre, telefono, correo, caseIP string
+	var nombre, telefono, caseIP string
 	var last *time.Time
 	if err := f.a.pool.QueryRow(f.ctx, `
-		SELECT count(*) OVER (), id, reintentos, nombre, telefono_contacto, correo, ip, ultimo_intento_at
-		  FROM mesa_ayuda_casos WHERE cedula = $1`, cedula).Scan(&n, &id, &reintentos, &nombre, &telefono, &correo, &caseIP, &last); err != nil {
+		SELECT count(*) OVER (), id, reintentos, nombre, telefono_contacto, ip, ultimo_intento_at
+		  FROM mesa_ayuda_casos WHERE cedula = $1`, cedula).Scan(&n, &id, &reintentos, &nombre, &telefono, &caseIP, &last); err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 || reintentos != 3 || last == nil {
-		t.Errorf("debía quedar un solo caso con 3 reintentos: casos=%d reintentos=%d último=%v", n, reintentos, last)
+	if n != 1 || reintentos != 2 || last == nil {
+		t.Errorf("debía quedar un solo caso con 2 reintentos: casos=%d reintentos=%d último=%v", n, reintentos, last)
 	}
 	telefono, _ = f.a.cipher.Decrypt(pii.Phone, telefono)
-	correo, _ = f.a.cipher.Decrypt(pii.Email, correo)
-	if nombre != "Ana María Pérez" || telefono != "3001234567" || correo != "ana.perez@correo.com" || caseIP != ip {
-		t.Errorf("insistir no debía cambiar los datos del caso: %s | %s | %s | %s", nombre, telefono, correo, caseIP)
+	if nombre != "Ana María Pérez" || telefono != "3001234567" || caseIP != ip {
+		t.Errorf("insistir no debía cambiar los datos del caso: %s | %s | %s", nombre, telefono, caseIP)
 	}
 	// Insistir tampoco manda otro aviso: sería una forma de llenar de
-	// correos la bandeja de alguien.
+	// correos la bandeja del dueño de la cédula.
 	if got := f.notices(id); !reflect.DeepEqual(got, []string{"RECIBIDO:PENDIENTE"}) {
 		t.Errorf("insistir no debía encolar otro aviso: %v", got)
 	}

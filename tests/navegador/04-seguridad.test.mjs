@@ -81,6 +81,13 @@ test('el Back de Accesos solo ve Usuarios, y desde ahí crea supervisores y ases
   await page.locator('#tt-usuarios-rol [role="option"]', { hasText: 'Asesor Tienda' }).click();
   await page.locator('#tt-usuarios-regional').waitFor();
   assert.equal(await page.locator('#tt-usuarios-regional.disabled').count(), 0, 'la regional se puede elegir');
+  // El correo es obligatorio: sin uno válido no se puede crear.
+  await page.locator('#tt-usuarios-nombre-completo').fill('Persona De Prueba');
+  await page.locator('#tt-usuarios-usuario').fill('1234567');
+  const crear = page.getByRole('button', { name: 'Crear usuario' });
+  await page.locator('#tt-usuarios-correo').fill('persona.prueba@correo');
+  await page.getByText('Escribe un correo válido, por ejemplo nombre@correo.com.').waitFor();
+  assert.equal(await crear.isDisabled(), true, 'sin un correo válido no se crea');
   await reposo(page);
   assert.deepEqual(ajenas, [], 'la pantalla del Back de Accesos no llama a otros módulos');
   await context.close();
