@@ -399,30 +399,10 @@ func (a *app) handleMFAReset(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	err := db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			UPDATE users SET mfa_secret = NULL, mfa_enrolled_at = NULL, mfa_last_step = NULL,
-			                 mfa_failed_attempts = 0, locked_until = NULL
-			 WHERE id = $1::bigint`, target.ID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM mfa_backup_codes WHERE user_id = $1::bigint`, target.ID); err != nil {
-			return err
-		}
-		// Se cierran sus sesiones abiertas; si se reinicia la propia, se
-		// conserva la actual.
-		if _, err := tx.Exec(ctx, `
-			UPDATE user_sessions SET revoked_at = now()
-			 WHERE user_id = $1::bigint AND revoked_at IS NULL AND id::text <> $2`,
-			target.ID, c.SessionID); err != nil {
-			return err
-		}
-		detalle := "No tenía la verificación configurada"
-		if target.EnrolledAt != nil {
-			detalle = "Secreto y códigos de respaldo borrados"
-		}
-		role := target.Role
-		return mfaAudit(ctx, tx, mfaEvent{Actor: c.UserID, Target: &target.ID, Role: &role,
-			Accion: mfaReinicio, Detalle: detalle, IP: httpx.ClientIP(r)})
+		return resetMFA(ctx, tx, mfaResetRequest{
+			Actor: c.UserID, KeepSession: c.SessionID, Target: target.ID, Role: target.Role,
+			Enrolled: target.EnrolledAt != nil, IP: httpx.ClientIP(r),
+		})
 	})
 	if err != nil {
 		httpx.Internal(w, r, err)
@@ -431,6 +411,55 @@ func (a *app) handleMFAReset(w http.ResponseWriter, r *http.Request) {
 	a.sessions.Forget()
 	slog.Info("verificación en dos pasos reiniciada", "por", c.UserID, "usuario", target.ID)
 	a.respondMFAUser(w, r, target.ID)
+}
+
+// mfaResetRequest describe un reinicio de la verificación de un usuario.
+type mfaResetRequest struct {
+	Actor int64
+	// KeepSession es la sesión que no se cierra: la de quien reinicia su
+	// propia verificación. Vacío cierra todas.
+	KeepSession string
+	Target      int64
+	Role        string
+	// Enrolled: el usuario tenía la verificación configurada.
+	Enrolled bool
+	// Origen se agrega al historial, por ejemplo el caso de la mesa de ayuda.
+	Origen string
+	IP     string
+}
+
+// resetMFA reinicia la verificación de un usuario dentro de tx: borra su
+// secreto y sus códigos de respaldo, quita el bloqueo por intentos, cierra sus
+// sesiones abiertas y lo deja en el historial. Quien llama debe olvidar las
+// sesiones recordadas (a.sessions.Forget) cuando la transacción termine.
+func resetMFA(ctx context.Context, tx pgx.Tx, req mfaResetRequest) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE users SET mfa_secret = NULL, mfa_enrolled_at = NULL, mfa_last_step = NULL,
+		                 mfa_failed_attempts = 0, locked_until = NULL
+		 WHERE id = $1::bigint`, req.Target); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM mfa_backup_codes WHERE user_id = $1::bigint`, req.Target); err != nil {
+		return err
+	}
+	// Se cierran sus sesiones abiertas; si se reinicia la propia, se conserva
+	// la actual.
+	if _, err := tx.Exec(ctx, `
+		UPDATE user_sessions SET revoked_at = now()
+		 WHERE user_id = $1::bigint AND revoked_at IS NULL AND id::text <> $2`,
+		req.Target, req.KeepSession); err != nil {
+		return err
+	}
+	detalle := "No tenía la verificación configurada"
+	if req.Enrolled {
+		detalle = "Secreto y códigos de respaldo borrados"
+	}
+	if req.Origen != "" {
+		detalle += " (" + req.Origen + ")"
+	}
+	role := req.Role
+	return mfaAudit(ctx, tx, mfaEvent{Actor: req.Actor, Target: &req.Target, Role: &role,
+		Accion: mfaReinicio, Detalle: detalle, IP: req.IP})
 }
 
 func (a *app) respondMFAUser(w http.ResponseWriter, r *http.Request, id int64) {

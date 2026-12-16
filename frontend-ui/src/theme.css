@@ -379,6 +379,21 @@ code {
   outline: 3px solid var(--tt-cyan);
   outline-offset: 2px;
 }
+/* Sobre fondo blanco (dentro de una tarjeta). */
+.tt-segmented.tt-segmented-light {
+  background: var(--tt-surface);
+  box-shadow: inset 0 0 0 1px var(--tt-border);
+}
+.tt-segmented-light .tt-segmented-item {
+  color: var(--tt-text);
+}
+.tt-segmented-light .tt-segmented-item:hover {
+  background: rgba(1, 25, 185, 0.06);
+}
+.tt-segmented-light .tt-segmented-item.active {
+  background: var(--tt-blue);
+  color: var(--tt-white);
+}
 
 /* ---------- Indicadores ---------- */
 .tt-tiles-block {
@@ -939,6 +954,36 @@ code {
   display: flex;
   justify-content: center;
   margin-top: 16px;
+}
+
+/* ---------- Usuarios: bandeja de la mesa de ayuda ---------- */
+.tt-ayuda-tools {
+  justify-content: space-between;
+  align-items: center;
+}
+.tt-ayuda-tools + .tt-hint {
+  margin: 10px 0 4px;
+}
+.tt-ayuda-estado {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.ui.header.tt-ayuda-seccion {
+  border-top: 1px solid var(--tt-border);
+  margin-top: 18px;
+  padding-top: 16px;
+}
+.ui.message.tt-ayuda-aviso {
+  margin-top: 14px;
+}
+.tt-ayuda-temporal {
+  margin-top: 16px;
+}
+.tt-ayuda-tomado {
+  margin-right: 12px;
 }
 .ui.pagination.menu.tt-pagination {
   border-radius: 12px;

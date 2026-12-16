@@ -227,6 +227,9 @@ func (a *app) routes(mux *http.ServeMux) {
 	// Mesa de ayuda del ingreso. Rutas públicas: quien no puede entrar no
 	// tiene sesión (mesa_ayuda.go).
 	a.routesHelpDesk(mux)
+	// Bandeja de la mesa de ayuda, donde se atienden esos casos. Con sesión y
+	// el módulo Usuarios (mesa_ayuda_bandeja.go).
+	a.routesHelpDeskTray(mux)
 }
 
 // httpsOnly refuerza el uso de HTTPS en producción (COOKIE_SECURE=true): pide

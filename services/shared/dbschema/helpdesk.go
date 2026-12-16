@@ -13,9 +13,9 @@ package dbschema
 //   - motivo: el código de la causa. La lista vigente vive en
 //     gateway-auth-service (mesa_ayuda.go); aquí solo se exige el formato, para
 //     que agregar una causa no pida cambiar la base.
-//   - estado: ABIERTO al llegar. EN_PROCESO, RESUELTO y DESCARTADO quedan
-//     listos para el flujo interno de gestión, junto con quién lo atendió,
-//     cuándo y su nota.
+//   - estado: ABIERTO al llegar. EN_PROCESO, RESUELTO y DESCARTADO los pone
+//     la bandeja de Usuarios (gateway-auth-service, mesa_ayuda_bandeja.go),
+//     junto con quién lo atendió, cuándo y su nota.
 //   - Un caso abierto por persona y motivo (mesa_ayuda_casos_abierto_key): si
 //     insiste, no se crea otro; se cuenta en reintentos y ultimo_intento_at.
 //     Los datos de contacto del caso no se reemplazan.
