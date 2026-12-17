@@ -34,6 +34,10 @@ La interfaz se adapta sola al tamaño de la pantalla, sin instalar nada: se entr
 
 Todo el tema visual (paleta Tigo, encabezados, tarjetas y reglas de celular) vive en `frontend-ui/src/theme.css`.
 
+El ingreso y sus variantes (verificación en dos pasos, recuperar la contraseña y cambio obligatorio) comparten `frontend-ui/src/components/AuthShell.tsx`: fondo azul con los círculos de la marca girando en órbitas alrededor del logo, y el formulario en una tarjeta blanca con el saludo y la fecha. La animación es solo CSS (`transform` y `opacity`), así que la mueve el compositor del navegador sin ejecutar código en cada cuadro; se queda quieta si el sistema pide reducir el movimiento y descansa sola tras tres minutos sin actividad.
+
+![Ingreso en escritorio](docs/capturas/escritorio-1-ingreso.png)
+
 ![Ingreso y gestión en celular](docs/capturas/celular-1-ingreso-y-gestion.png)
 
 ![Gestión en escritorio](docs/capturas/escritorio-2-gestion.png)
