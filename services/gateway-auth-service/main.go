@@ -159,6 +159,11 @@ func run() error {
 	a.mailCfg = mailConfigFromEnv()
 	a.mailer = newHelpDeskMailer(pool, cipher, a.mailCfg, a.helpDeskLabels)
 	a.resets = newPasswordReset()
+	if a.mailCfg.enabled() && a.mailCfg.appURL == "" {
+		// Sin la dirección pública no se puede armar el enlace: la pantalla
+		// responde igual pero ningún correo de recuperación sale.
+		slog.Error("recuperación de contraseña desactivada: falta APP_PUBLIC_URL (en DigitalOcean, ${APP_URL})")
+	}
 
 	if err := a.bootstrapAdmin(ctx); err != nil {
 		return err

@@ -292,8 +292,10 @@ func (a *app) sendResetLink(ctx context.Context, cedula, ip string) {
 		e.UserID, e.Accion = &userID, resetInactivo
 	case email == nil:
 		e.UserID, e.Accion = &userID, resetSinCorreo
-	case !a.mailer.enabled() || a.mailCfg.appURL == "":
-		e.UserID, e.Accion, e.Detalle = &userID, resetEnvioFallido, "El envío de correos no está configurado"
+	case !a.mailer.enabled():
+		e.UserID, e.Accion, e.Detalle = &userID, resetEnvioFallido, "El envío de correos no está configurado: falta RESEND_API_KEY"
+	case a.mailCfg.appURL == "":
+		e.UserID, e.Accion, e.Detalle = &userID, resetEnvioFallido, "No se puede armar el enlace: falta APP_PUBLIC_URL"
 	}
 	if e.Accion != "" {
 		a.resetLog(ctx, e)
