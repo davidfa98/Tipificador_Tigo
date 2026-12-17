@@ -169,6 +169,15 @@ export async function getRevalidated<T>(path: string): Promise<T> {
   return data;
 }
 
+/**
+ * Lo último que getRevalidated guardó de esa lectura en esta sesión, sin pedir
+ * nada al servidor. Sirve para pintar de una vez lo que cambia muy poco (los
+ * catálogos) mientras se confirma con el servidor que sigue igual.
+ */
+export function peekRevalidated<T>(path: string): T | undefined {
+  return revalidated.get(path)?.data as T | undefined;
+}
+
 export const get = <T>(path: string) => api<T>('GET', path);
 export const post = <T>(path: string, body?: unknown) => api<T>('POST', path, body);
 export const patch = <T>(path: string, body?: unknown) => api<T>('PATCH', path, body);
