@@ -177,11 +177,40 @@ func TestAvisoEscapaLoQueEscribenLasPersonas(t *testing.T) {
 			t.Errorf("el HTML no debía llevar %q", unwanted)
 		}
 	}
-	if !strings.Contains(m.HTML, "&lt;img") || !strings.Contains(m.HTML, "background:#00F52D") {
+	if !strings.Contains(m.HTML, "&lt;img") || !strings.Contains(m.HTML, "background-color:#00F52D") {
 		t.Errorf("la nota debía ir escapada y el color de acento intacto")
 	}
 	if !strings.Contains(m.Text, nota) {
 		t.Errorf("el texto simple debía llevar la nota tal cual")
+	}
+}
+
+// Los filtros de correo no deseado leen el color del texto y el del fondo de
+// cada bloque. Solo entienden el fondo escrito como background-color (o
+// bgcolor): con la forma corta "background" no lo ven, toman el texto blanco
+// del encabezado y del botón por texto oculto y le suben el puntaje de spam.
+func TestPlantillaDeclaraLosFondosComoLosLeenLosFiltros(t *testing.T) {
+	c := testMailCase(t, "OLVIDE_CONTRASENA", helpDeskEstadoResuelto)
+	cierre, err := renderHelpDeskMail(mailTipoCerrado, c, testMailConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enlace, err := renderResetMail("Ana Pérez", "https://gestion.example.com/restablecer#token=abc123", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []mailMessage{cierre, enlace} {
+		if strings.Contains(m.HTML, "background:") {
+			t.Errorf("%q: algún fondo quedó con la forma corta background", m.Subject)
+		}
+		for _, want := range []string{
+			`<td bgcolor="#0119B9" style="background-color:#0119B9;`, // encabezado, texto blanco
+			`background-color:#0119B9;color:#ffffff;`,                // botón, texto blanco
+		} {
+			if !strings.Contains(m.HTML, want) {
+				t.Errorf("%q: falta el fondo declarado %q", m.Subject, want)
+			}
+		}
 	}
 }
 

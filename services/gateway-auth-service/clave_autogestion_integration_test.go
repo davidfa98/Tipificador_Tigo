@@ -186,6 +186,22 @@ func (rf *resetFixture) mails(userID int64) int {
 	return n
 }
 
+// mailsTo devuelve los asuntos de todos los correos enviados a una dirección.
+func (rf *resetFixture) mailsTo(correo string) []string {
+	rf.mb.mu.Lock()
+	defer rf.mb.mu.Unlock()
+	var asuntos []string
+	for _, envios := range rf.mb.sent {
+		for _, m := range envios {
+			if to, _ := m["to"].([]any); len(to) == 1 && to[0] == correo {
+				asunto, _ := m["subject"].(string)
+				asuntos = append(asuntos, asunto)
+			}
+		}
+	}
+	return asuntos
+}
+
 // token pide el enlace y lo saca del correo, como lo haría el usuario.
 func (rf *resetFixture) token(ip string, userID int64, cedula string) string {
 	rf.t.Helper()
@@ -340,8 +356,9 @@ func TestClaveLaRespuestaNoDelataSiLaCedulaExiste(t *testing.T) {
 }
 
 // El enlace sirve una sola vez. En la base solo queda la huella del token.
-// Al usarlo cambia la contraseña con las reglas de siempre, se cierran todas
-// las sesiones del usuario y le llega el aviso por correo.
+// Al usarlo cambia la contraseña con las reglas de siempre y se cierran todas
+// las sesiones del usuario. El cambio no envía un correo de confirmación: el
+// único correo de todo el flujo es el del enlace.
 func TestClaveElEnlaceSirveUnaSolaVez(t *testing.T) {
 	rf := newResetFixture(t)
 	id, cedula := rf.user("Un Uso", rf.mail("uso"))
@@ -416,22 +433,10 @@ func TestClaveElEnlaceSirveUnaSolaVez(t *testing.T) {
 		t.Fatalf("ingreso con la contraseña nueva: %d %v", code, out)
 	}
 
-	// El aviso llega al correo registrado.
-	aviso := rf.sent(fmt.Sprintf("clave-aviso-%d", ls[0].id))
-	if len(aviso) != 1 {
-		t.Fatalf("se esperaba un aviso de cambio, llegaron %d", len(aviso))
-	}
-	const frase = "Tu contraseña fue cambiada. Si no fuiste tú, contacta la mesa de ayuda."
-	text, _ := aviso[0]["text"].(string)
-	html, _ := aviso[0]["html"].(string)
-	if to, _ := aviso[0]["to"].([]any); len(to) != 1 || to[0] != rf.mail("uso") {
-		t.Errorf("el aviso debía ir al correo registrado: %v", aviso[0]["to"])
-	}
-	if aviso[0]["subject"] != "Tu contraseña fue cambiada" || !strings.Contains(text, frase) || !strings.Contains(html, frase) {
-		t.Errorf("el aviso no dice lo acordado: %v\n%s", aviso[0]["subject"], text)
-	}
-	if strings.Contains(text, tok) || strings.Contains(text, resetNewPassword) {
-		t.Error("el aviso no debe llevar ni el enlace ni la contraseña")
+	// Cambiar la contraseña no envía nada más: al correo registrado solo le
+	// llegó el enlace.
+	if got := rf.mailsTo(rf.mail("uso")); len(got) != 1 || got[0] != "Crea tu contraseña nueva" {
+		t.Errorf("al usuario solo debía llegarle el correo del enlace, le llegaron: %q", got)
 	}
 
 	if rf.auditCedula(cedula, resetSolicitud) != 1 || rf.audit(id, resetEnviado) != 1 || rf.audit(id, resetCambiada) != 1 {
@@ -796,8 +801,8 @@ func TestClaveEnlaceQueNoLlegaNoQuedaVivo(t *testing.T) {
 	}
 }
 
-// Los correos usan la plantilla de la mesa de ayuda, sin el recuadro del caso.
-func TestClaveCorreosConLaPlantillaDeLaMesaDeAyuda(t *testing.T) {
+// El correo usa la plantilla de la mesa de ayuda, sin el recuadro del caso.
+func TestClaveCorreoConLaPlantillaDeLaMesaDeAyuda(t *testing.T) {
 	const link = "https://gestion.example.com/restablecer#token=abc123"
 	msg, err := renderResetMail("Ana Pérez <b>", link, 15*time.Minute)
 	if err != nil {
@@ -811,18 +816,7 @@ func TestClaveCorreosConLaPlantillaDeLaMesaDeAyuda(t *testing.T) {
 	if strings.Contains(msg.HTML, "<b>") || !strings.Contains(msg.Text, link) || !strings.Contains(msg.Text, "15 minutos") {
 		t.Error("el correo del enlace debe escapar el nombre y llevar el enlace en la versión de texto")
 	}
-	loc, _ := time.LoadLocation("America/Bogota")
-	notice, err := renderResetNotice("Ana Pérez", time.Date(2026, 12, 17, 15, 4, 0, 0, time.UTC), mailConfig{appURL: "https://gestion.example.com", loc: loc})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const frase = "Tu contraseña fue cambiada. Si no fuiste tú, contacta la mesa de ayuda."
-	if !strings.Contains(notice.HTML, frase) || !strings.Contains(notice.Text, frase) || !strings.Contains(notice.HTML, "#0119B9") {
-		t.Error("el aviso de cambio no dice lo acordado o no usa la plantilla")
-	}
-	for _, m := range []mailMessage{msg, notice} {
-		if strings.Contains(m.HTML, "Caso") || strings.Contains(m.Text, "Caso") {
-			t.Errorf("%q: no debe llevar el recuadro del caso de la mesa de ayuda", m.Subject)
-		}
+	if strings.Contains(msg.HTML, "Caso") || strings.Contains(msg.Text, "Caso") {
+		t.Error("el correo del enlace no debe llevar el recuadro del caso de la mesa de ayuda")
 	}
 }

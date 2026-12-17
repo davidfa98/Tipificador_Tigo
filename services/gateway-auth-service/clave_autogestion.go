@@ -48,13 +48,15 @@ import (
 //   - La contraseña nueva cumple las mismas reglas de siempre. Quien tiene
 //     enrolada la verificación en dos pasos debe dar además el código de su
 //     app: el correo solo no alcanza para entrar a su cuenta.
-//   - Al cambiarla se cierran todas las sesiones del usuario, se levanta el
-//     bloqueo por intentos fallidos y se le avisa por correo.
+//   - Al cambiarla se cierran todas las sesiones del usuario y se levanta el
+//     bloqueo por intentos fallidos. No se envía un correo de confirmación: la
+//     pantalla ya lo confirma y el cambio queda en la auditoría.
 //   - Todo queda en password_reset_audit, con la cédula como huella.
 //
-// Los correos salen por la misma plataforma (Resend) y con la misma plantilla
-// de la mesa de ayuda. No pasan por su cola porque el enlace no se puede
-// guardar: se envían en segundo plano con unos pocos reintentos.
+// El correo del enlace sale por la misma plataforma (Resend) y con la misma
+// plantilla de la mesa de ayuda. No pasa por su cola porque el enlace no se
+// puede guardar: se envía en segundo plano con unos pocos reintentos. Es el
+// único correo de este flujo: uno por solicitud.
 
 // Acciones de la auditoría. Deben coincidir con password_reset_audit_accion_chk.
 const (
@@ -423,31 +425,12 @@ func renderResetMail(nombre, link string, ttl time.Duration) (mailMessage, error
 	})
 }
 
-// renderResetNotice arma el aviso de que la contraseña cambió.
-func renderResetNotice(nombre string, when time.Time, cfg mailConfig) (mailMessage, error) {
-	return renderMail(mailData{
-		Asunto:  "Tu contraseña fue cambiada",
-		Resumen: "Tu contraseña fue cambiada. Si no fuiste tú, contacta la mesa de ayuda.",
-		Titulo:  "Tu contraseña fue cambiada",
-		Acento:  colorVerde,
-		Nombre:  nombre,
-		Intro:   "Tu contraseña fue cambiada. Si no fuiste tú, contacta la mesa de ayuda.",
-		Datos:   []mailDato{{"Fecha", mailDate(when, cfg.loc)}},
-		Parrafos: []string{
-			"Por seguridad cerramos todas las sesiones que tenías abiertas. Ingresa de nuevo con tu contraseña nueva.",
-		},
-		Boton: cfg.appURL,
-		Pie:   "La mesa de ayuda está en el botón Mesa de ayuda de la pantalla de ingreso.",
-	})
-}
-
 // resetLink es un enlace vigente con los datos de su cuenta.
 type resetLink struct {
 	ID          int64
 	UserID      int64
 	Username    string
 	FullName    string
-	Email       *string
 	MFASecret   *string
 	MFAEnrolled bool
 	Locked      bool
@@ -466,12 +449,12 @@ func (a *app) loadResetLink(ctx context.Context, token string) (resetLink, error
 		return l, pgx.ErrNoRows
 	}
 	err := a.pool.QueryRow(ctx, `
-		SELECT pr.id, u.id, u.username, u.full_name, u.email, u.mfa_secret, u.mfa_enrolled_at IS NOT NULL,
+		SELECT pr.id, u.id, u.username, u.full_name, u.mfa_secret, u.mfa_enrolled_at IS NOT NULL,
 		       (u.locked_until IS NOT NULL AND u.locked_until > now()), pr.expires_at
 		  FROM password_resets pr JOIN users u ON u.id = pr.user_id
 		 WHERE pr.token_hash = $1 AND pr.used_at IS NULL AND pr.revoked_at IS NULL
 		   AND pr.expires_at > now() AND u.is_active`, hashToken(token)).
-		Scan(&l.ID, &l.UserID, &l.Username, &l.FullName, &l.Email, &l.MFASecret, &l.MFAEnrolled, &l.Locked, &l.ExpiresAt)
+		Scan(&l.ID, &l.UserID, &l.Username, &l.FullName, &l.MFASecret, &l.MFAEnrolled, &l.Locked, &l.ExpiresAt)
 	return l, err
 }
 
@@ -554,7 +537,6 @@ func (a *app) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	now := time.Now()
 	err = db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
 		// El enlace se gasta aquí, en una sola sentencia condicionada: si
 		// otro intento ya lo usó, o venció o se anuló mientras tanto, no
@@ -615,13 +597,6 @@ func (a *app) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 	// Las sesiones revocadas dejan de valer de inmediato en esta copia.
 	a.sessions.Forget()
 	slog.Info("contraseña cambiada por autogestión", "usuario", l.UserID, "desbloqueada", l.Locked)
-	if l.Email != nil {
-		a.resets.async(func() {
-			bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			a.sendResetNotice(bg, l, now)
-		})
-	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"message": "Tu contraseña fue cambiada. Ya puedes ingresar con ella.", "unlocked": l.Locked,
 	})
@@ -678,24 +653,6 @@ func (a *app) resetMFA(w http.ResponseWriter, r *http.Request, l resetLink, code
 	httpx.Error(w, http.StatusUnauthorized, "invalid_mfa_code",
 		"El código no es correcto. Revisa la app e intenta de nuevo con el código que se ve ahora.")
 	return 0, false
-}
-
-// sendResetNotice avisa al usuario que su contraseña cambió.
-func (a *app) sendResetNotice(ctx context.Context, l resetLink, when time.Time) {
-	if !a.mailer.enabled() {
-		return
-	}
-	to, err := a.cipher.Decrypt(pii.Email, *l.Email)
-	if err == nil {
-		var msg mailMessage
-		if msg, err = renderResetNotice(l.FullName, when, a.mailCfg); err == nil {
-			msg.To, msg.IdempotencyKey = to, fmt.Sprintf("clave-aviso-%d", l.ID)
-			err = a.sendMail(ctx, msg)
-		}
-	}
-	if err != nil {
-		slog.Error("autogestión de contraseña: no se pudo enviar el aviso de cambio", "usuario", l.UserID, "err", err)
-	}
 }
 
 // cleanupPasswordResets borra los enlaces viejos. La auditoría se conserva.
