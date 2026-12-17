@@ -32,24 +32,60 @@ test('el asesor de tienda no ve Gestión, ni por el menú ni por la dirección',
   await context.close();
 });
 
-test('los supervisores consultan e informan, pero no gestionan usuarios ni catálogos', async () => {
-  for (const userKey of ['supTiendaBogota', 'supCallTigo']) {
-    const context = await contexto(browser, { userKey });
-    const { page } = await pagina(context);
-    const usuarios = [];
-    page.on('request', (r) => /\/api\/users/.test(r.url()) && usuarios.push(r.url()));
-    await page.goto(`${BASE}/informes`);
-    await page.getByText('Informes de operación').waitFor();
-    assert.deepEqual(await enlaces(page), ['/busqueda', '/informes'], `menú de ${userKey}`);
-    for (const ruta of ['/usuarios', '/gestion', '/catalogos']) {
-      await page.goto(BASE + ruta);
-      await page.waitForURL('**/informes');
-    }
-    await reposo(page);
-    assert.equal(await page.getByText('Nuevo usuario').count(), 0);
-    assert.deepEqual(usuarios, [], `la pantalla de ${userKey} no llama a la lista de usuarios`);
-    await context.close();
+test('el Supervisor Tienda consulta e informa, pero no gestiona usuarios ni catálogos', async () => {
+  const context = await contexto(browser, { userKey: 'supTiendaBogota' });
+  const { page } = await pagina(context);
+  const usuarios = [];
+  page.on('request', (r) => /\/api\/users/.test(r.url()) && usuarios.push(r.url()));
+  await page.goto(`${BASE}/informes`);
+  await page.getByText('Informes de operación').waitFor();
+  assert.deepEqual(await enlaces(page), ['/busqueda', '/informes']);
+  for (const ruta of ['/usuarios', '/gestion', '/catalogos']) {
+    await page.goto(BASE + ruta);
+    await page.waitForURL('**/informes');
   }
+  await reposo(page);
+  assert.equal(await page.getByText('Nuevo usuario').count(), 0);
+  assert.deepEqual(usuarios, [], 'la pantalla del Supervisor Tienda no llama a la lista de usuarios');
+  await context.close();
+});
+
+test('el Supervisor Call crea y consulta asesores de su entidad, sin editarlos ni ver la mesa de ayuda', async () => {
+  const context = await contexto(browser, { userKey: 'supCallTigo' });
+  const { page } = await pagina(context);
+  const ajenas = [];
+  page.on('request', (r) => /\/api\/(mesa-ayuda\/bandeja|permissions|mfa\/(settings|users|audit)|queue|gestion)/.test(r.url()) && ajenas.push(r.url()));
+  await page.goto(`${BASE}/informes`);
+  await page.getByText('Informes de operación').waitFor();
+  assert.deepEqual(await enlaces(page), ['/busqueda', '/informes', '/usuarios']);
+  for (const ruta of ['/gestion', '/catalogos', '/formulario']) {
+    await page.goto(BASE + ruta);
+    await page.waitForURL('**/informes');
+  }
+  await page.goto(`${BASE}/usuarios`);
+  await page.getByRole('button', { name: 'Nuevo usuario' }).waitFor();
+  await page.locator('table tbody tr').first().waitFor();
+  // Solo la lista: ni Mesa de ayuda, ni permisos, ni verificación en dos pasos.
+  assert.equal(await page.getByRole('tab').count(), 0);
+  // La lista es de consulta: sin Editar, Restablecer contraseña ni Desactivar.
+  for (const accion of ['Editar', 'Restablecer contraseña', 'Desactivar', 'Activar']) {
+    assert.equal(await page.getByRole('button', { name: accion, exact: true }).count(), 0, `el Supervisor Call ve el botón ${accion}`);
+  }
+  // Sin filtros para salirse de su entidad o de su operación.
+  assert.equal(await page.locator('#tt-usuarios-filtro-entidad-call, #tt-usuarios-filtro-entidad').count(), 0);
+  const filas = await page.locator('table tbody tr').allInnerTexts();
+  for (const fila of filas) assert.match(fila, /Asesor Call Center[\s\S]*Emtelco[\s\S]*Operación Tigo/, `fila fuera de su alcance: ${fila}`);
+  // Al crear, el rol, la entidad y la operación ya vienen puestos y no se cambian.
+  await page.getByRole('button', { name: 'Nuevo usuario' }).click();
+  await page.locator('#tt-usuarios-entidad-call').waitFor();
+  assert.equal((await page.locator('#tt-usuarios-rol').innerText()).trim(), 'Asesor Call Center');
+  assert.equal((await page.locator('#tt-usuarios-entidad-call').innerText()).trim(), 'Emtelco');
+  assert.equal((await page.locator('#tt-usuarios-entidad').innerText()).trim(), 'Tigo');
+  assert.equal(await page.locator('#tt-usuarios-entidad-call.disabled').count(), 1, 'la entidad no se puede cambiar');
+  assert.equal(await page.locator('#tt-usuarios-entidad.disabled').count(), 1, 'la operación no se puede cambiar');
+  await reposo(page);
+  assert.deepEqual(ajenas, [], 'la pantalla del Supervisor Call no llama a la mesa de ayuda ni a otros módulos');
+  await context.close();
 });
 
 test('el Back de Accesos solo ve Usuarios, y desde ahí crea supervisores y asesores', async () => {
@@ -76,7 +112,14 @@ test('el Back de Accesos solo ve Usuarios, y desde ahí crea supervisores y ases
   assert.deepEqual(roles.map((r) => r.trim()).sort(), ['Asesor Call Center', 'Asesor Tienda', 'Supervisor Call', 'Supervisor Tienda']);
   await page.locator('#tt-usuarios-rol [role="option"]', { hasText: 'Asesor Call Center' }).click();
   await page.locator('#tt-usuarios-entidad').waitFor();
-  assert.equal(await page.locator('#tt-usuarios-entidad.disabled').count(), 0, 'la entidad se puede elegir');
+  assert.equal(await page.locator('#tt-usuarios-entidad.disabled').count(), 0, 'la operación se puede elegir');
+  // La entidad de Call Center: a un asesor solo se le ofrecen los aliados.
+  assert.equal(await page.locator('#tt-usuarios-entidad-call.disabled').count(), 0, 'la entidad se puede elegir');
+  await page.locator('#tt-usuarios-entidad-call').click();
+  const entidades = (await page.locator('#tt-usuarios-entidad-call [role="option"]').allInnerTexts()).map((e) => e.trim());
+  assert.ok(entidades.includes('ABAI') && entidades.includes('Emtelco'), `entidades para un asesor: ${entidades}`);
+  assert.equal(entidades.some((e) => e.startsWith('Tigo')), false, 'a un asesor no se le ofrece la entidad general');
+  await page.locator('#tt-usuarios-entidad-call [role="option"]', { hasText: 'ABAI' }).click();
   await page.locator('#tt-usuarios-rol').click();
   await page.locator('#tt-usuarios-rol [role="option"]', { hasText: 'Asesor Tienda' }).click();
   await page.locator('#tt-usuarios-regional').waitFor();

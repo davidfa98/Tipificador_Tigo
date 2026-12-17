@@ -113,6 +113,7 @@ test('los mensajes de error no repiten la cédula ni los teléfonos', async () =
     producto_id: cat.PRODUCTO[0].id, nombre_cliente: 'Persona Con Datos Reservados',
     tipo_documento_id: byCode(cat.TIPO_DOCUMENTO, 'CC').id, numero_documento: DOCUMENTO,
     numero_contacto_1: TELEFONO, numero_contacto_2: '', numero_qr: QR,
+    motivo_escalamiento_id: cat.MOTIVO_ESCALAMIENTO[0].id,
   };
   const repetida = await tienda.post('/api/solicitudes', base);
   assert.equal(repetida.status, 409, 'el cliente ya tiene una solicitud abierta');

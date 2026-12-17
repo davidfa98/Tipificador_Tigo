@@ -85,8 +85,10 @@ func seed(t *testing.T, a *app, ctx context.Context, nAgents, nLeads int) fixtur
 	for i := 0; i < nAgents; i++ {
 		var id int64
 		if err := a.pool.QueryRow(ctx, `
-			INSERT INTO users (username, password_hash, full_name, role)
-			VALUES ($1, 'x', 'Agente De Prueba', 'ASESOR_CALL') RETURNING id`,
+			INSERT INTO users (username, password_hash, full_name, role, entidad_call_id)
+			VALUES ($1, 'x', 'Agente De Prueba', 'ASESOR_CALL',
+			        (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND alcance_general ORDER BY id LIMIT 1))
+			RETURNING id`,
 			fmt.Sprintf("%09d%02d", tag, i)).Scan(&id); err != nil {
 			t.Fatal(err)
 		}

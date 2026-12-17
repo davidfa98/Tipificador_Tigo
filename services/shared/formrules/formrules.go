@@ -5,6 +5,7 @@ package formrules
 
 import (
 	"context"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,6 +30,9 @@ type Input struct {
 	NumeroContacto1 string `json:"numero_contacto_1"`
 	NumeroContacto2 string `json:"numero_contacto_2"`
 	NumeroQR        string `json:"numero_qr"`
+	// Motivo de escalamiento (catálogo) y, si es «Otro motivo», cuál.
+	MotivoEscalamientoID   int64  `json:"motivo_escalamiento_id"`
+	MotivoEscalamientoOtro string `json:"motivo_escalamiento_otro"`
 }
 
 // Normalized es el formulario ya limpio y listo para guardar.
@@ -43,10 +47,14 @@ type Normalized struct {
 	NumeroContacto1 string  `json:"numero_contacto_1"`
 	NumeroContacto2 *string `json:"numero_contacto_2"`
 	NumeroQR        string  `json:"numero_qr"`
+	// MotivoEscalamientoOtro solo va cuando el motivo es «Otro motivo».
+	MotivoEscalamientoID   int64   `json:"motivo_escalamiento_id"`
+	MotivoEscalamientoOtro *string `json:"motivo_escalamiento_otro"`
 }
 
 type catalogRow struct {
 	catalogType string
+	code        string
 	parentID    *int64
 	pattern     *string
 }
@@ -56,21 +64,23 @@ type catalogRow struct {
 func Validate(ctx context.Context, q Querier, in Input, userTienda *int64) (Normalized, map[string]string, error) {
 	errs := map[string]string{}
 	out := Normalized{
-		RegionalID:      in.RegionalID,
-		TiendaID:        in.TiendaID,
-		OperacionID:     in.OperacionID,
-		ProductoID:      in.ProductoID,
-		TipoDocumentoID: in.TipoDocumentoID,
-		NombreCliente:   governance.NormalizeName(in.NombreCliente),
-		NumeroDocumento: governance.NormalizeDocument(in.NumeroDocumento),
-		NumeroContacto1: governance.NormalizePhone(in.NumeroContacto1),
-		NumeroQR:        governance.NormalizePhone(in.NumeroQR),
+		RegionalID:           in.RegionalID,
+		TiendaID:             in.TiendaID,
+		OperacionID:          in.OperacionID,
+		ProductoID:           in.ProductoID,
+		TipoDocumentoID:      in.TipoDocumentoID,
+		MotivoEscalamientoID: in.MotivoEscalamientoID,
+		NombreCliente:        governance.NormalizeName(in.NombreCliente),
+		NumeroDocumento:      governance.NormalizeDocument(in.NumeroDocumento),
+		NumeroContacto1:      governance.NormalizePhone(in.NumeroContacto1),
+		NumeroQR:             governance.NormalizePhone(in.NumeroQR),
 	}
 
 	// Catálogos: deben existir, estar activos y ser del tipo correcto.
-	ids := []int64{in.RegionalID, in.TiendaID, in.OperacionID, in.ProductoID, in.TipoDocumentoID}
+	ids := []int64{in.RegionalID, in.TiendaID, in.OperacionID, in.ProductoID, in.TipoDocumentoID,
+		in.MotivoEscalamientoID}
 	rows, err := q.Query(ctx,
-		`SELECT id, catalog_type, parent_id, validation_pattern
+		`SELECT id, catalog_type, code, parent_id, validation_pattern
 		   FROM catalog_items WHERE id = ANY($1::bigint[]) AND is_active`, ids)
 	if err != nil {
 		return out, nil, err
@@ -79,7 +89,7 @@ func Validate(ctx context.Context, q Querier, in Input, userTienda *int64) (Norm
 	for rows.Next() {
 		var id int64
 		var c catalogRow
-		if err := rows.Scan(&id, &c.catalogType, &c.parentID, &c.pattern); err != nil {
+		if err := rows.Scan(&id, &c.catalogType, &c.code, &c.parentID, &c.pattern); err != nil {
 			rows.Close()
 			return out, nil, err
 		}
@@ -106,6 +116,21 @@ func Validate(ctx context.Context, q Querier, in Input, userTienda *int64) (Norm
 	check("operacion_id", in.OperacionID, "OPERACION")
 	check("producto_id", in.ProductoID, "PRODUCTO")
 	tipoDoc, tipoDocOK := check("tipo_documento_id", in.TipoDocumentoID, "TIPO_DOCUMENTO")
+
+	// Motivo de escalamiento: obligatorio y del catálogo activo. «Otro motivo»
+	// exige decir cuál; con cualquier otro motivo ese texto no se guarda.
+	if motivo, ok := check("motivo_escalamiento_id", in.MotivoEscalamientoID, "MOTIVO_ESCALAMIENTO"); ok &&
+		motivo.code == governance.EscalationOtherCode {
+		otro := governance.NormalizeSentence(in.MotivoEscalamientoOtro)
+		switch n := utf8.RuneCountInString(otro); {
+		case n == 0:
+			errs["motivo_escalamiento_otro"] = "Escribe cuál es el otro motivo."
+		case n > governance.EscalationOtherMaxLen:
+			errs["motivo_escalamiento_otro"] = "El motivo no puede superar 200 caracteres."
+		default:
+			out.MotivoEscalamientoOtro = &otro
+		}
+	}
 
 	if regionalOK && tiendaOK && (tienda.parentID == nil || *tienda.parentID != in.RegionalID) {
 		errs["tienda_id"] = "La tienda no pertenece a la regional seleccionada."

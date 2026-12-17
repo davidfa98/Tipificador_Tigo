@@ -128,16 +128,34 @@ test('el Supervisor Tienda solo recibe informes de su regional', async () => {
   assert.equal(res.body.general.creadas_en_rango, deSusTiendas, 'el total general cuenta solicitudes de fuera de su regional');
 });
 
-test('la lista de usuarios solo la ven quienes administran los accesos, completa', async () => {
+test('la lista de usuarios completa solo la ven quienes administran los accesos', async () => {
   const operativos = ['SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'];
-  // Los supervisores y los asesores no listan usuarios, ni los de su alcance.
-  for (const quien of ['supCallTigo', 'supCallColtel', 'supTiendaBogota', 'asesorCallTigo', 'asesorTiendaBogota']) {
+  // El Supervisor Tienda y los asesores no listan usuarios, ni los de su alcance.
+  for (const quien of ['supTiendaBogota', 'asesorCallTigo', 'asesorTiendaBogota']) {
     const s = await as(quien);
     for (const filtro of ['page_size=100', 'role=ASESOR_CALL', `entidad=${tigo}`, 'q=asesor']) {
       const res = await s.get(`/api/users?${filtro}`);
       assert.equal(res.status, 403, `${quien} listó usuarios con ${filtro}`);
       assert.equal(res.body.users, undefined);
     }
+  }
+  // El Supervisor Call solo ve a los Asesores Call de su entidad de Call
+  // Center y de su operación, pida el filtro que pida.
+  for (const quien of ['supCallTigo', 'supCallColtel']) {
+    const s = await as(quien);
+    const otraOperacion = s.user.entidad_id === tigo ? coltel : tigo;
+    const otraEntidad = cat.ENTIDAD.find((e) => !e.alcance_general && e.id !== s.user.entidad_call_id).id;
+    for (const filtro of ['page_size=100', 'role=SUPERVISOR_CALL', 'role=ASESOR_TIENDA', `entidad=${otraOperacion}`, `entidad_call=${otraEntidad}`, 'estado=inactivos', 'q=asesor']) {
+      const res = await s.get(`/api/users?${filtro}`);
+      assert.equal(res.status, 200, `${quien} ${filtro}: ${res.status}`);
+      for (const u of res.body.users) {
+        assert.equal(u.role, 'ASESOR_CALL', `${quien} ve a un ${u.role} con ${filtro}`);
+        assert.equal(u.entidad_call_id, s.user.entidad_call_id, `${quien} ve a ${u.username}, de otra entidad, con ${filtro}`);
+        assert.equal(u.entidad_id, s.user.entidad_id, `${quien} ve a ${u.username}, de otra operación, con ${filtro}`);
+      }
+    }
+    const propios = await s.get('/api/users?page_size=100');
+    assert.ok(propios.body.users.length > 0, `${quien} ve a los asesores de su entidad`);
   }
   // El Líder y el Back de Accesos ven a supervisores y asesores de todas las
   // entidades y regionales, y a nadie que administre usuarios.

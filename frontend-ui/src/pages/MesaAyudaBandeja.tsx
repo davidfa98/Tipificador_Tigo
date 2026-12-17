@@ -452,7 +452,7 @@ export default function MesaAyudaBandeja() {
                     </Field>
                   )}
                   {(cuenta.role === 'ASESOR_CALL' || cuenta.role === 'SUPERVISOR_CALL') && (
-                    <Field label="Entidad">{entidadLabel(cuenta.entidad, me.mixto_enabled)}</Field>
+                    <Field label="Operación">{entidadLabel(cuenta.entidad, me.mixto_enabled)}</Field>
                   )}
                   <Field label="Estado">
                     {cuenta.is_active ? 'Activa' : 'Desactivada'}

@@ -23,9 +23,86 @@ const (
 	tiendaBog, tiendaS int64 = 20, 21
 )
 
-// usuario arma el alcance de un usuario con ese rol.
+// Entidades de Call Center de la prueba: dos aliados y la general.
+const abai, emtelco, tigoGeneral int64 = 30, 31, 32
+
+// usuario arma el alcance de un usuario con ese rol. Los de Call Center quedan
+// en la entidad general, que no limita por entidad de Call Center: así cada
+// caso prueba solo la operación. Los aliados se prueban aparte.
 func usuario(role string, entidad *int64, tienda, regional *int64, mixto bool) Scope {
-	return Scope{UserID: 7, Role: role, EntidadID: entidad, TiendaID: tienda, RegionalID: regional, Mixto: mixto}
+	sc := Scope{UserID: 7, Role: role, EntidadID: entidad, TiendaID: tienda, RegionalID: regional, Mixto: mixto}
+	if auth.RoleUsesEntidad(role) {
+		sc.EntidadCallID, sc.EntidadCallGeneral = ptr(tigoGeneral), true
+	}
+	return sc
+}
+
+// aliado arma el alcance de un usuario de Call Center de un aliado.
+func aliado(role string, operacion *int64, entidadCall *int64) Scope {
+	return Scope{UserID: 7, Role: role, EntidadID: operacion, EntidadCallID: entidadCall}
+}
+
+// La entidad de Call Center: un aliado alcanza la cola compartida (las
+// solicitudes sin tomar, que no tienen entidad) y las gestiones de su entidad,
+// nunca las de otra; la entidad general, el Administrador, el Líder y los
+// roles de tienda alcanzan las de todas. La operación sigue limitando igual.
+func TestSolicitudesPorEntidadDeCallCenter(t *testing.T) {
+	type solicitud struct {
+		operacion int64
+		entidad   *int64
+	}
+	var (
+		enCola       = solicitud{tigo, nil}
+		deAbai       = solicitud{tigo, ptr(abai)}
+		deEmtelco    = solicitud{tigo, ptr(emtelco)}
+		coltelEnCola = solicitud{coltel, nil}
+		coltelAbai   = solicitud{coltel, ptr(abai)}
+		todas        = []solicitud{enCola, deAbai, deEmtelco, coltelEnCola, coltelAbai}
+	)
+	cases := []struct {
+		name string
+		sc   Scope
+		want []solicitud
+	}{
+		{"Asesor Call de ABAI en Tigo", aliado(auth.RoleAsesorCall, ptr(tigo), ptr(abai)), []solicitud{enCola, deAbai}},
+		{"Supervisor Call de ABAI en Tigo", aliado(auth.RoleSupervisorCall, ptr(tigo), ptr(abai)), []solicitud{enCola, deAbai}},
+		{"Supervisor Call de Emtelco en Tigo", aliado(auth.RoleSupervisorCall, ptr(tigo), ptr(emtelco)), []solicitud{enCola, deEmtelco}},
+		{"Asesor Call de ABAI en Coltel", aliado(auth.RoleAsesorCall, ptr(coltel), ptr(abai)), []solicitud{coltelEnCola, coltelAbai}},
+		{"Asesor Call de Emtelco en Coltel", aliado(auth.RoleAsesorCall, ptr(coltel), ptr(emtelco)), []solicitud{coltelEnCola}},
+		{"Supervisor Call de la entidad general", usuario(auth.RoleSupervisorCall, ptr(tigo), nil, nil, false), []solicitud{enCola, deAbai, deEmtelco}},
+		{"Supervisor Call sin entidad de Call Center: nada", aliado(auth.RoleSupervisorCall, ptr(tigo), nil), nil},
+		{"Asesor Call sin entidad de Call Center: nada", aliado(auth.RoleAsesorCall, ptr(tigo), nil), nil},
+		{"Asesor Call de ABAI sin operación: nada", aliado(auth.RoleAsesorCall, nil, ptr(abai)), nil},
+		{"Administrador: todas", usuario(auth.RoleAdministrador, nil, nil, nil, false), todas},
+		{"Líder: todas", usuario(auth.RoleLider, nil, nil, nil, false), todas},
+		{"Supervisor Tienda: las de su regional, de cualquier entidad", usuario(auth.RoleSupervisorTienda, nil, ptr(tiendaBog), ptr(bogota), false), todas},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.sc.Solicitudes()
+			var got []solicitud
+			for _, s := range todas {
+				if f.Covers(s.operacion, bogota, tiendaBog, s.entidad) {
+					got = append(got, s)
+				}
+			}
+			if !slices.EqualFunc(got, tc.want, func(a, b solicitud) bool {
+				return a.operacion == b.operacion && (a.entidad == nil) == (b.entidad == nil) &&
+					(a.entidad == nil || *a.entidad == *b.entidad)
+			}) {
+				t.Errorf("alcanza %d solicitudes, se esperaban %d", len(got), len(tc.want))
+			}
+			if (tc.sc.Unassigned() != "") != f.None {
+				t.Errorf("Unassigned = %q con None = %v", tc.sc.Unassigned(), f.None)
+			}
+			// La entidad a la que queda limitado: solo los aliados.
+			limite, ok := tc.sc.CallEntity()
+			esAliado := auth.RoleUsesEntidad(tc.sc.Role) && tc.sc.EntidadCallID != nil && !tc.sc.EntidadCallGeneral
+			if (limite != nil) != esAliado || (!ok && tc.sc.EntidadCallID != nil) {
+				t.Errorf("CallEntity = %v, %v", limite, ok)
+			}
+		})
+	}
 }
 
 // Qué solicitudes alcanza cada rol, entidad por entidad y regional por
@@ -75,7 +152,7 @@ func TestSolicitudesPorRolYEntidad(t *testing.T) {
 			f := tc.sc.Solicitudes()
 			var got []solicitud
 			for _, s := range todas {
-				if f.Covers(s.operacion, s.regional, s.tienda) {
+				if f.Covers(s.operacion, s.regional, s.tienda, nil) {
 					got = append(got, s)
 				}
 			}
@@ -108,12 +185,16 @@ func TestFilterWhere(t *testing.T) {
 		args  []any
 		key   string
 	}{
-		{"sin límite", Filter{}, "s", 3, "", nil, "o*r*t*"},
-		{"por entidad", Filter{OperacionID: ptr(tigo)}, "s", 3, " AND s.operacion_id = $3::bigint", []any{tigo}, "o1r*t*"},
-		{"por regional", Filter{RegionalID: ptr(bogota)}, "s", 1, " AND s.regional_id = $1::bigint", []any{bogota}, "o*r10t*"},
-		{"por tienda, sin alias", Filter{TiendaID: ptr(tiendaS)}, "", 2, " AND tienda_id = $2::bigint", []any{tiendaS}, "o*r*t21"},
+		{"sin límite", Filter{}, "s", 3, "", nil, "o*r*t*c*"},
+		{"por entidad", Filter{OperacionID: ptr(tigo)}, "s", 3, " AND s.operacion_id = $3::bigint", []any{tigo}, "o1r*t*c*"},
+		{"por regional", Filter{RegionalID: ptr(bogota)}, "s", 1, " AND s.regional_id = $1::bigint", []any{bogota}, "o*r10t*c*"},
+		{"por tienda, sin alias", Filter{TiendaID: ptr(tiendaS)}, "", 2, " AND tienda_id = $2::bigint", []any{tiendaS}, "o*r*t21c*"},
 		{"entidad y regional", Filter{OperacionID: ptr(coltel), RegionalID: ptr(sur)}, "x", 5,
-			" AND x.operacion_id = $5::bigint AND x.regional_id = $6::bigint", []any{coltel, sur}, "o2r11t*"},
+			" AND x.operacion_id = $5::bigint AND x.regional_id = $6::bigint", []any{coltel, sur}, "o2r11t*c*"},
+		// La entidad de Call Center deja pasar lo que nadie ha tomado.
+		{"entidad de Call Center", Filter{OperacionID: ptr(tigo), EntidadCallID: ptr(abai)}, "s", 2,
+			" AND s.operacion_id = $2::bigint AND (s.entidad_call_id IS NULL OR s.entidad_call_id = $3::bigint)",
+			[]any{tigo, abai}, "o1r*t*c30"},
 		{"nada", Filter{None: true, OperacionID: ptr(tigo)}, "s", 4, " AND FALSE", nil, "ninguna"},
 	}
 	keys := map[string]string{}
@@ -141,7 +222,7 @@ func TestEntityLabel(t *testing.T) {
 	}{
 		{Scope{Role: auth.RoleAsesorCall, EntidadID: ptr(tigo), Entidad: str("Tigo")}, "Tigo"},
 		{Scope{Role: auth.RoleSupervisorCall, EntidadID: ptr(coltel), Entidad: str("Coltel")}, "Coltel"},
-		{Scope{Role: auth.RoleAsesorCall}, "Sin entidad"},
+		{Scope{Role: auth.RoleAsesorCall}, "Sin operación"},
 		{Scope{Role: auth.RoleAsesorCall, Mixto: true}, "Mixto"},
 		{Scope{Role: auth.RoleAdministrador}, AllEntitiesLabel},
 		{Scope{Role: auth.RoleLider}, AllEntitiesLabel},
@@ -152,7 +233,7 @@ func TestEntityLabel(t *testing.T) {
 			t.Errorf("EntityLabel de %s (entidad %v, mixto %v) = %q, se esperaba %q", tc.sc.Role, tc.sc.Entidad, tc.sc.Mixto, got, tc.want)
 		}
 	}
-	if NoEntityLabel(true) != "Mixto" || NoEntityLabel(false) != "Sin entidad" {
+	if NoEntityLabel(true) != "Mixto" || NoEntityLabel(false) != "Sin operación" {
 		t.Error("el nombre del usuario sin entidad depende de si Mixto está activado")
 	}
 }
@@ -195,6 +276,9 @@ func TestLoad(t *testing.T) {
 	found := fakeQuerier{fakeRow{scan: func(dest ...any) {
 		*dest[0].(**int64) = ptr(coltel)
 		*dest[1].(**string) = str("Coltel")
+		*dest[6].(**int64) = ptr(abai)
+		*dest[7].(**string) = str("ABAI")
+		*dest[8].(*bool) = false
 	}}}
 	sc, err := Load(ctx, found, claims, false)
 	if err != nil {
@@ -203,8 +287,9 @@ func TestLoad(t *testing.T) {
 	if sc.UserID != 7 || sc.Role != auth.RoleAsesorCall || sc.EntidadID == nil || *sc.EntidadID != coltel || sc.Mixto {
 		t.Fatalf("alcance leído = %+v", sc)
 	}
-	if f := sc.Solicitudes(); f.OperacionID == nil || *f.OperacionID != coltel {
-		t.Fatalf("filtro = %+v, se esperaba solo Coltel", f)
+	if f := sc.Solicitudes(); f.OperacionID == nil || *f.OperacionID != coltel ||
+		f.EntidadCallID == nil || *f.EntidadCallID != abai {
+		t.Fatalf("filtro = %+v, se esperaba solo Coltel y solo ABAI", f)
 	}
 
 	gone, err := Load(ctx, fakeQuerier{fakeRow{err: pgx.ErrNoRows}}, claims, true)

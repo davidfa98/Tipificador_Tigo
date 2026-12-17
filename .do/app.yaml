@@ -202,7 +202,8 @@ services:
       - key: MAIL_FROM
         scope: RUN_TIME
         value: "Mesa de ayuda <no-responder@avisos.gestioncancelaciones.com>"
-      # Dirección pública de la app, para el botón "Ingresar" del aviso de cierre.
+      # Dirección pública de la app, para el botón "Ingresar" del aviso de cierre
+      # y para el enlace de recuperación de contraseña.
       - key: APP_PUBLIC_URL
         scope: RUN_TIME
         value: ${APP_URL}
@@ -210,6 +211,24 @@ services:
       - key: HELPDESK_MAIL_PER_ADDRESS
         scope: RUN_TIME
         value: "3"
+      # Recuperar la contraseña desde el ingreso. El enlace llega al correo
+      # registrado del usuario y usa RESEND_API_KEY y APP_PUBLIC_URL.
+      # Minutos que dura el enlace (sirve una sola vez).
+      - key: PASSWORD_RESET_MINUTES
+        scope: RUN_TIME
+        value: "15"
+      # Solicitudes de enlace por cédula y por dirección IP en una hora. Una
+      # sede completa sale por una sola dirección: sube el de la IP si hace falta.
+      - key: PASSWORD_RESET_PER_HOUR
+        scope: RUN_TIME
+        value: "3"
+      - key: PASSWORD_RESET_IP_PER_HOUR
+        scope: RUN_TIME
+        value: "3"
+      # Intentos de usar un enlace por dirección IP y por minuto, por copia.
+      - key: PASSWORD_RESET_ATTEMPTS_PER_MINUTE
+        scope: RUN_TIME
+        value: "20"
       # Cédula del primer Administrador, solo números. Solo se usa si todavía no
       # existe ningún Administrador (por ejemplo, con una base recién creada).
       - key: BOOTSTRAP_ADMIN_USERNAME

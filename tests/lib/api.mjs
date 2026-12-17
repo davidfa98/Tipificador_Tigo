@@ -30,7 +30,15 @@ export const USERS = {
   asesorTiendaMedellin: '1000000008',
   supCallColtel: '1000000009',
   back: '1000000010',
+  /** Supervisor Call de la entidad general (Tigo): ve todas las entidades. */
+  supCallGeneral: '1000000011',
 };
+
+/**
+ * Entidad de Call Center de los usuarios de prueba de cada operación: los de
+ * Tigo son de Emtelco y los de Coltel de ABAI (database/seed_dev_users.sql).
+ */
+export const ENTIDAD_DE = { TIGO: 'EMTELCO', COLTEL: 'ABAI' };
 
 /**
  * Quien crea y desactiva a los usuarios de un solo uso de las pruebas: el Back
@@ -205,12 +213,23 @@ export function uniqueDocument() {
   return String(600_000_000 + ((Date.now() % 300_000_000) + docSeq) % 399_999_999);
 }
 
-/** Registra una solicitud con el asesor de tienda indicado y devuelve su id. */
-export async function createSolicitud({ userKey = 'asesorTiendaBogota', operacion = 'TIGO', nombre = 'Cliente De Prueba', documento } = {}) {
+/**
+ * Cuerpo válido para registrar una solicitud con el asesor de tienda indicado.
+ * Devuelve { s, body }: la sesión del asesor y el cuerpo, para que una prueba
+ * pueda cambiarle un campo antes de enviarlo.
+ */
+export async function solicitudDe({
+  userKey = 'asesorTiendaBogota',
+  operacion = 'TIGO',
+  nombre = 'Cliente De Prueba',
+  documento,
+  motivo = 'CORTE_ANTES_DE_OPCION',
+  otroMotivo,
+} = {}) {
   const cat = await catalogs();
   const s = await as(userKey);
   const tienda = cat.TIENDA.find((t) => t.id === s.user.tienda_id);
-  const res = await s.post('/api/solicitudes', {
+  const body = {
     regional_id: tienda.parent_id,
     tienda_id: tienda.id,
     operacion_id: byCode(cat.OPERACION, operacion).id,
@@ -221,7 +240,16 @@ export async function createSolicitud({ userKey = 'asesorTiendaBogota', operacio
     numero_contacto_1: '3001234567',
     numero_contacto_2: '',
     numero_qr: '3109876543',
-  });
+    motivo_escalamiento_id: byCode(cat.MOTIVO_ESCALAMIENTO, motivo).id,
+    ...(otroMotivo !== undefined ? { motivo_escalamiento_otro: otroMotivo } : {}),
+  };
+  return { s, body };
+}
+
+/** Registra una solicitud con el asesor de tienda indicado y devuelve su id. */
+export async function createSolicitud(opciones = {}) {
+  const { s, body } = await solicitudDe(opciones);
+  const res = await s.post('/api/solicitudes', body);
   if (res.status !== 201) throw new Error(`registro de solicitud: ${res.status} ${JSON.stringify(res.body)}`);
   return res.body.solicitud.id;
 }
@@ -235,8 +263,12 @@ export function cedulaNueva() {
   return '88' + String(Math.floor(Math.random() * 1e8)).padStart(8, '0');
 }
 
-/** Cuerpo para crear un Asesor Call Center de esa entidad (el código de la operación). */
-export async function asesorCallDe(operacion = 'TIGO') {
+/**
+ * Cuerpo para crear un Asesor Call Center de esa operación (Tigo o Coltel) y
+ * esa entidad de Call Center (por defecto, la de los usuarios de prueba de la
+ * operación).
+ */
+export async function asesorCallDe(operacion = 'TIGO', entidad = ENTIDAD_DE[operacion]) {
   const cat = await catalogs();
   const username = cedulaNueva();
   return {
@@ -245,18 +277,19 @@ export async function asesorCallDe(operacion = 'TIGO') {
     email: `usuario.${username}@correo.com`,
     role: 'ASESOR_CALL',
     entidad_id: byCode(cat.OPERACION, operacion).id,
+    entidad_call_id: byCode(cat.ENTIDAD, entidad).id,
   };
 }
 
 /**
- * Crea un Asesor Call Center de esa entidad con el Back de Accesos y lo deja
+ * Crea un Asesor Call Center de esa operación y entidad con el Back de Accesos y lo deja
  * listo para trabajar: ingresa con la contraseña temporal y la cambia, como en
  * su primer ingreso. Devuelve { id, username, email, password, token, user, cookie }
  * y los atajos get, post, patch, put y del.
  */
-export async function nuevoAsesorCall(operacion = 'TIGO') {
+export async function nuevoAsesorCall(operacion = 'TIGO', entidad = ENTIDAD_DE[operacion]) {
   const accesos = await as(ACCESOS);
-  const body = await asesorCallDe(operacion);
+  const body = await asesorCallDe(operacion, entidad);
   const { username } = body;
   const created = await accesos.post('/api/users', body);
   if (created.status !== 201) throw new Error(`crear usuario: ${created.status} ${JSON.stringify(created.body)}`);

@@ -23,6 +23,29 @@ INSERT INTO catalog_items (catalog_type, code, label, sort_order) VALUES
   ('MOTIVO_CANCELACION', 'OTRO',            'Otro',                           99)
 ON CONFLICT (catalog_type, code) DO NOTHING;
 
+-- Motivos de escalamiento: por qué la tienda escala la solicitud al Call Center.
+-- "Otro motivo" (código OTRO_MOTIVO) es el que pide escribir cuál; ese código
+-- no se cambia.
+INSERT INTO catalog_items (catalog_type, code, label, sort_order) VALUES
+  ('MOTIVO_ESCALAMIENTO', 'CORTE_ANTES_DE_OPCION',   'La llamada se corta antes de elegir una opción', 10),
+  ('MOTIVO_ESCALAMIENTO', 'OPCION_NO_RECONOCIDA',    'El sistema no reconoce la opción marcada', 20),
+  ('MOTIVO_ESCALAMIENTO', 'CORTE_AL_PASAR_A_ASESOR', 'La llamada se corta al pasar con el asesor', 30),
+  ('MOTIVO_ESCALAMIENTO', 'CORTE_DESPUES_DE_ASESOR', 'La llamada se corta después de hablar con el asesor', 40),
+  ('MOTIVO_ESCALAMIENTO', 'ASESOR_NO_ESCUCHA',       'El asesor no escucha al cliente', 50),
+  ('MOTIVO_ESCALAMIENTO', 'CORTE_DURANTE_ASESOR',    'La llamada se corta durante la conversación con el asesor', 60),
+  ('MOTIVO_ESCALAMIENTO', 'OTRO_MOTIVO',             'Otro motivo', 70)
+ON CONFLICT (catalog_type, code) DO NOTHING;
+
+-- Entidades de Call Center: a cuál pertenece cada Asesor Call y Supervisor
+-- Call. ABAI y Emtelco son aliados y solo ven lo suyo; Tigo es la entidad
+-- general (alcance_general) y ve a todas. Las nuevas las crea el Administrador
+-- desde Catálogos.
+INSERT INTO catalog_items (catalog_type, code, label, sort_order, alcance_general) VALUES
+  ('ENTIDAD', 'ABAI',    'ABAI',    10, FALSE),
+  ('ENTIDAD', 'EMTELCO', 'Emtelco', 20, FALSE),
+  ('ENTIDAD', 'TIGO',    'Tigo',    30, TRUE)
+ON CONFLICT (catalog_type, code) DO NOTHING;
+
 -- Tiendas con su regional. La relación es simulada; ajústala según la operación.
 INSERT INTO catalog_items (catalog_type, code, label, sort_order, parent_id)
 SELECT 'TIENDA', t.code, t.label, t.sort_order, r.id

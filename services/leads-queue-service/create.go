@@ -162,19 +162,25 @@ func (a *app) createSolicitud(ctx context.Context, n formrules.Normalized, userI
 				regional_id, tienda_id, operacion_id, producto_id, nombre_cliente, tipo_documento_id,
 				numero_documento, numero_documento_hash, numero_contacto_1, numero_contacto_1_hash,
 				numero_contacto_2, numero_contacto_2_hash, numero_qr, numero_qr_hash, estado_gestion,
-				created_by_user_id)
+				created_by_user_id, motivo_escalamiento_id, motivo_escalamiento_otro)
 			VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5, $6::bigint,
-			        $7, $8, $9, $10, $11, $12, $13, $14, 'PENDIENTE', $15::bigint)
+			        $7, $8, $9, $10, $11, $12, $13, $14, 'PENDIENTE', $15::bigint, $16::bigint, $17)
 			RETURNING id`,
 			n.RegionalID, n.TiendaID, n.OperacionID, n.ProductoID, n.NombreCliente, n.TipoDocumentoID,
 			data.documento, data.documentoHash, data.contacto1, data.contacto1Hash,
-			data.contacto2, data.contacto2Hash, data.qr, data.qrHash, userID).Scan(&id); err != nil {
+			data.contacto2, data.contacto2Hash, data.qr, data.qrHash, userID,
+			n.MotivoEscalamientoID, n.MotivoEscalamientoOtro).Scan(&id); err != nil {
 			return err
 		}
+		// El motivo queda también en el historial, con el texto que tenía el
+		// catálogo ese día.
 		_, err = tx.Exec(ctx, `
 			INSERT INTO gestion_historial (solicitud_id, agent_id, accion, estado_anterior, estado_nuevo, observacion)
-			VALUES ($1::bigint, $2::bigint, 'CREACION', NULL, 'PENDIENTE', 'Solicitud registrada en tienda')`,
-			id, userID)
+			SELECT $1::bigint, $2::bigint, 'CREACION', NULL, 'PENDIENTE',
+			       'Solicitud registrada en tienda. Motivo de escalamiento: ' || c.label
+			       || COALESCE(' (' || $4::text || ')', '')
+			  FROM catalog_items c WHERE c.id = $3::bigint`,
+			id, userID, n.MotivoEscalamientoID, n.MotivoEscalamientoOtro)
 		return err
 	})
 	if isDuplicateViolation(err) {

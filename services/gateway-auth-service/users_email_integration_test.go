@@ -85,8 +85,11 @@ func TestCorreoDeLosUsuarios(t *testing.T) {
 		t.Errorf("ponerle correo a un usuario anterior: %d %v", code, user)
 	}
 
-	// Un supervisor no administra usuarios: tampoco su correo.
-	_, sup := f.addCall("Supervisor "+f.tag, auth.RoleSupervisorCall, &tigo)
+	// Un supervisor no edita usuarios: tampoco su correo, ni el de su entidad.
+	supID, sup := f.addCall("Supervisor "+f.tag, auth.RoleSupervisorCall, &tigo)
+	abai, _, _ := callEntities(t, a, ctx)
+	f.setEntidadCall(supID, &abai)
+	f.setEntidadCall(id, &abai)
 	if code, _ := api.patch(sup, id, map[string]any{"email": "otro." + f.tag + "@correo.com"}); code != http.StatusForbidden {
 		t.Errorf("un supervisor no debía cambiar correos: %d", code)
 	}

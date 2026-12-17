@@ -42,8 +42,12 @@ type userView struct {
 	Regional   *string `json:"regional"`
 	// Entidad: la operación a la que queda limitado un usuario de Call Center.
 	// Sin entidad (null) es Mixto, que está desactivado: queda por asignar.
-	EntidadID          *int64     `json:"entidad_id"`
-	Entidad            *string    `json:"entidad"`
+	EntidadID *int64  `json:"entidad_id"`
+	Entidad   *string `json:"entidad"`
+	// Entidad de Call Center (ABAI, Emtelco, Tigo) de un Asesor Call o
+	// Supervisor Call. No es la operación: esa va en EntidadID.
+	EntidadCallID      *int64     `json:"entidad_call_id"`
+	EntidadCall        *string    `json:"entidad_call"`
 	IsActive           bool       `json:"is_active"`
 	MustChangePassword bool       `json:"must_change_password"`
 	Locked             bool       `json:"locked"`
@@ -54,17 +58,20 @@ type userView struct {
 const userViewSelect = `
 SELECT u.id, u.username, u.full_name, u.email, u.role, u.tienda_id, t.label, t.parent_id, r.label,
        u.entidad_id, e.label, u.is_active, u.must_change_password,
-       (u.locked_until IS NOT NULL AND u.locked_until > now()), u.last_login_at, u.created_at
+       (u.locked_until IS NOT NULL AND u.locked_until > now()), u.last_login_at, u.created_at,
+       u.entidad_call_id, ec.label
   FROM users u
   LEFT JOIN catalog_items t ON t.id = u.tienda_id
   LEFT JOIN catalog_items r ON r.id = t.parent_id
-  LEFT JOIN catalog_items e ON e.id = u.entidad_id `
+  LEFT JOIN catalog_items e ON e.id = u.entidad_id
+  LEFT JOIN catalog_items ec ON ec.id = u.entidad_call_id `
 
 // scanUserView lee una fila de userViewSelect y descifra el correo.
 func (a *app) scanUserView(row pgx.Row) (userView, error) {
 	var v userView
 	err := row.Scan(&v.ID, &v.Username, &v.FullName, &v.Email, &v.Role, &v.TiendaID, &v.Tienda, &v.RegionalID, &v.Regional,
-		&v.EntidadID, &v.Entidad, &v.IsActive, &v.MustChangePassword, &v.Locked, &v.LastLoginAt, &v.CreatedAt)
+		&v.EntidadID, &v.Entidad, &v.IsActive, &v.MustChangePassword, &v.Locked, &v.LastLoginAt, &v.CreatedAt,
+		&v.EntidadCallID, &v.EntidadCall)
 	if err != nil {
 		return v, err
 	}
@@ -144,7 +151,7 @@ type assignment struct {
 func (a *app) resolveEntidad(ctx context.Context, role string, requested *int64) (assignment, error) {
 	if !auth.RoleUsesEntidad(role) {
 		if requested != nil {
-			return assignment{field: "La entidad solo aplica a los roles de Call Center."}, nil
+			return assignment{field: "La operación solo aplica a los roles de Call Center."}, nil
 		}
 		return assignment{}, nil
 	}
@@ -152,7 +159,7 @@ func (a *app) resolveEntidad(ctx context.Context, role string, requested *int64)
 		if a.mixto {
 			return assignment{}, nil
 		}
-		return assignment{field: "Selecciona la entidad del usuario."}, nil
+		return assignment{field: "Selecciona la operación del usuario."}, nil
 	}
 	var ok bool
 	err := a.pool.QueryRow(ctx, `
@@ -162,10 +169,86 @@ func (a *app) resolveEntidad(ctx context.Context, role string, requested *int64)
 		return assignment{}, err
 	}
 	if !ok {
-		return assignment{field: "La entidad no está en el catálogo activo de operaciones."}, nil
+		return assignment{field: "La operación no está en el catálogo activo."}, nil
 	}
 	return assignment{id: requested}, nil
 }
+
+// resolveEntidadCall valida la entidad de Call Center (ABAI, Emtelco, Tigo) de
+// un usuario. Es obligatoria para los roles de Call Center y no aplica a los
+// demás. El Asesor Call pertenece siempre a un aliado: la entidad general
+// (Tigo) es para quien supervisa a todas.
+func (a *app) resolveEntidadCall(ctx context.Context, role string, requested *int64) (assignment, error) {
+	if !auth.RoleUsesEntidad(role) {
+		if requested != nil {
+			return assignment{field: "La entidad solo aplica a los roles de Call Center."}, nil
+		}
+		return assignment{}, nil
+	}
+	if requested == nil {
+		return assignment{field: "Selecciona la entidad del usuario."}, nil
+	}
+	var general bool
+	err := a.pool.QueryRow(ctx, `
+		SELECT alcance_general FROM catalog_items
+		 WHERE id = $1::bigint AND catalog_type = 'ENTIDAD' AND is_active`, *requested).Scan(&general)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return assignment{field: "La entidad no está en el catálogo activo."}, nil
+	}
+	if err != nil {
+		return assignment{}, err
+	}
+	if general && role == auth.RoleAsesorCall {
+		return assignment{field: "Un Asesor Call pertenece a un aliado de Call Center, no a la entidad general."}, nil
+	}
+	return assignment{id: requested}, nil
+}
+
+// managerScope es hasta dónde administra usuarios quien hace la petición.
+//
+// El Administrador, el Líder y el Back de Accesos administran a todos (all).
+// El Supervisor Call solo ve y crea a los Asesores Call de su entidad de Call
+// Center y de su operación: entidadCall y operacion son esos límites (nil es sin
+// límite: la entidad general ve a todos los aliados, y Mixto todas las
+// operaciones). none es que no alcanza a nadie: un supervisor sin entidad.
+//
+// Se lee de la base en cada petición, no del token: si a un supervisor lo
+// cambian de entidad, el cambio rige de inmediato.
+type managerScope struct {
+	all, none   bool
+	entidadCall *int64
+	operacion   *int64
+}
+
+func (a *app) managerScopeOf(ctx context.Context, c *auth.Claims) (managerScope, error) {
+	if auth.ManagesAllUsers(c.Role) {
+		return managerScope{all: true}, nil
+	}
+	sc, err := scope.Load(ctx, a.pool, c, a.mixto)
+	if err != nil {
+		return managerScope{}, err
+	}
+	f := sc.Solicitudes()
+	if f.None {
+		return managerScope{none: true}, nil
+	}
+	return managerScope{entidadCall: f.EntidadCallID, operacion: f.OperacionID}, nil
+}
+
+// covers indica si un usuario con esa entidad de Call Center y esa operación
+// está dentro del alcance.
+func (m managerScope) covers(entidadCall, operacion *int64) bool {
+	switch {
+	case m.all:
+		return true
+	case m.none:
+		return false
+	}
+	return (m.entidadCall == nil || (entidadCall != nil && *entidadCall == *m.entidadCall)) &&
+		(m.operacion == nil || (operacion != nil && *operacion == *m.operacion))
+}
+
+const onlyAccessTeamEdits = "Solo el Administrador, el Líder y el Back de Accesos editan, desactivan o restablecen usuarios."
 
 // resolveTienda aplica las reglas de tienda y regional para un usuario con rol
 // role. tienda y regional son lo que pide la petición:
@@ -327,6 +410,15 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 
 	// Los roles que administra quien consulta se aplican siempre en la base,
 	// pida lo que pida la petición.
+	ms, err := a.managerScopeOf(r.Context(), c)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if ms.none {
+		respond([]userView{}, 0)
+		return
+	}
 	roles := auth.CreatableRoles(c.Role)
 	if want := query.Get("role"); want != "" {
 		if !slices.Contains(roles, want) {
@@ -356,6 +448,17 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		}
 		entidad = &id
 	}
+	// Filtro por entidad de Call Center. Quien está limitado a una entidad y
+	// pide otra no recibe nada: su propio límite va aparte, en la consulta.
+	var entidadCall *int64
+	if want := query.Get("entidad_call"); want != "" {
+		id, err := strconv.ParseInt(want, 10, 64)
+		if err != nil || id <= 0 {
+			respond([]userView{}, 0)
+			return
+		}
+		entidadCall = &id
+	}
 
 	const where = `
 		 WHERE u.role = ANY($1::text[]) AND u.id <> $2::bigint
@@ -364,8 +467,12 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		         SELECT 1 FROM unnest($4::text[]) AS term
 		          WHERE NOT (u.username LIKE term ESCAPE '\' OR ` + foldNameSQL + ` LIKE term ESCAPE '\'))
 		   AND ($5::bigint IS NULL OR (u.entidad_id = $5::bigint AND u.role = ANY($7::text[])))
-		   AND (NOT $6::boolean OR (u.entidad_id IS NULL AND u.role = ANY($7::text[])))`
-	args := []any{roles, c.UserID, active, searchTerms(query.Get("q")), entidad, soloMixto, auth.RolesWithEntidad}
+		   AND (NOT $6::boolean OR (u.entidad_id IS NULL AND u.role = ANY($7::text[])))
+		   AND ($8::bigint IS NULL OR u.entidad_call_id = $8::bigint)
+		   AND ($9::bigint IS NULL OR u.entidad_call_id = $9::bigint)
+		   AND ($10::bigint IS NULL OR u.entidad_id = $10::bigint)`
+	args := []any{roles, c.UserID, active, searchTerms(query.Get("q")), entidad, soloMixto, auth.RolesWithEntidad,
+		entidadCall, ms.entidadCall, ms.operacion}
 
 	var total int64
 	if err := a.pool.QueryRow(r.Context(), `SELECT count(*) FROM users u`+where, args...).Scan(&total); err != nil {
@@ -380,7 +487,7 @@ func (a *app) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := a.pool.Query(r.Context(), userViewSelect+where+`
 		 ORDER BY u.is_active DESC, u.full_name ASC, u.id ASC
-		 LIMIT $8::int OFFSET $9::bigint`, append(args, pageSize, offset)...)
+		 LIMIT $11::int OFFSET $12::bigint`, append(args, pageSize, offset)...)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -423,6 +530,8 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		RegionalID *int64 `json:"regional_id"`
 		// Entidad del usuario: el id de una operación.
 		EntidadID *int64 `json:"entidad_id"`
+		// Entidad de Call Center: ABAI, Emtelco, Tigo.
+		EntidadCallID *int64 `json:"entidad_call_id"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -432,6 +541,31 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if !auth.CanManageRole(c.Role, in.Role) {
 		slog.Warn("intento de crear un usuario con un rol no permitido", "por", c.UserID, "rol", c.Role, "pedido", in.Role)
 		httpx.Error(w, http.StatusForbidden, "forbidden_role", "Tu rol no puede crear usuarios con ese rol.")
+		return
+	}
+	ms, err := a.managerScopeOf(r.Context(), c)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if !ms.all {
+		// Un supervisor crea asesores de su entidad y de su operación: si no
+		// las indica se asumen las suyas, y si indica otras se rechaza.
+		if in.EntidadCallID == nil {
+			in.EntidadCallID = ms.entidadCall
+		}
+		if in.EntidadID == nil {
+			in.EntidadID = ms.operacion
+		}
+		if !ms.covers(in.EntidadCallID, in.EntidadID) {
+			slog.Warn("intento de crear un usuario fuera del alcance", "por", c.UserID, "rol", c.Role)
+			httpx.Error(w, http.StatusForbidden, "forbidden_scope", "Solo puedes crear asesores de tu entidad.")
+			return
+		}
+	}
+	entidadCall, err := a.resolveEntidadCall(r.Context(), in.Role, in.EntidadCallID)
+	if err != nil {
+		httpx.Internal(w, r, err)
 		return
 	}
 	entidad, err := a.resolveEntidad(r.Context(), in.Role, in.EntidadID)
@@ -468,6 +602,9 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if entidad.field != "" {
 		errs["entidad_id"] = entidad.field
 	}
+	if entidadCall.field != "" {
+		errs["entidad_call_id"] = entidadCall.field
+	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, errs)
 		return
@@ -480,9 +617,9 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	err = a.pool.QueryRow(r.Context(), `
 		INSERT INTO users (username, password_hash, full_name, role, tienda_id, entidad_id,
-		                   must_change_password, created_by_user_id, email, email_hash)
-		VALUES ($1, $2, $3, $4, $5::bigint, $6::bigint, TRUE, $7::bigint, $8, $9) RETURNING id`,
-		username, hash, fullName, in.Role, tienda.id, entidad.id, c.UserID, email, emailHash).Scan(&id)
+		                   must_change_password, created_by_user_id, email, email_hash, entidad_call_id)
+		VALUES ($1, $2, $3, $4, $5::bigint, $6::bigint, TRUE, $7::bigint, $8, $9, $10::bigint) RETURNING id`,
+		username, hash, fullName, in.Role, tienda.id, entidad.id, c.UserID, email, emailHash, entidadCall.id).Scan(&id)
 	if constraint, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, duplicateUserField(constraint))
 		return
@@ -504,8 +641,17 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 // administrar: que su rol sea uno de los que el rol del actor administra y que
 // no sea él mismo. Si no, responde 403, sea para editarlo, activarlo,
 // desactivarlo o restablecer su contraseña.
+//
+// Editar, desactivar y restablecer sigue centralizado en el Administrador, el
+// Líder y el Back de Accesos. El Supervisor Call crea asesores de su entidad y
+// los consulta, pero no los cambia: se le responde 403 antes de buscar al
+// usuario, así la respuesta no dice si ese usuario existe ni de quién es.
 func (a *app) loadManaged(w http.ResponseWriter, r *http.Request) (userView, bool) {
 	c := auth.From(r.Context())
+	if !auth.ManagesAllUsers(c.Role) {
+		httpx.Error(w, http.StatusForbidden, "forbidden", onlyAccessTeamEdits)
+		return userView{}, false
+	}
 	id, ok := httpx.PathID(w, r, "id")
 	if !ok {
 		return userView{}, false
@@ -545,12 +691,23 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		// Entidad: el id de una operación, o ausente para no cambiarla. null
 		// es Mixto, que solo se acepta si está activado.
 		EntidadID optionalID `json:"entidad_id"`
+		// Entidad de Call Center: ABAI, Emtelco, Tigo.
+		EntidadCallID optionalID `json:"entidad_call_id"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	// La entidad y la tienda solo se tocan si la petición las trae.
 	tienda, entidad := assignment{id: target.TiendaID}, assignment{id: target.EntidadID}
+	entidadCall := assignment{id: target.EntidadCallID}
+	if in.EntidadCallID.Set {
+		e, err := a.resolveEntidadCall(r.Context(), target.Role, in.EntidadCallID.Value)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		entidadCall = e
+	}
 	if in.TiendaID != nil || in.RegionalID != nil {
 		t, err := a.resolveTienda(r.Context(), target.Role, in.TiendaID, in.RegionalID)
 		if err != nil {
@@ -573,6 +730,9 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if entidad.field != "" {
 		errs["entidad_id"] = entidad.field
+	}
+	if entidadCall.field != "" {
+		errs["entidad_call_id"] = entidadCall.field
 	}
 	// Corregir la cédula, que es el usuario de ingreso.
 	username := target.Username
@@ -618,12 +778,16 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	_, err := a.pool.Exec(r.Context(), `
 		WITH upd AS (
 			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint, username = $5,
-			                 entidad_id = $6::bigint,
+			                 entidad_id = $6::bigint, entidad_call_id = $9::bigint,
 			                 email = coalesce($7::text, email), email_hash = coalesce($8::text, email_hash)
-			 WHERE id = $1::bigint)
+			 WHERE id = $1::bigint),
+		gestiones AS (
+			UPDATE solicitudes_cancelacion SET entidad_call_id = $9::bigint
+			 WHERE assigned_agent_id = $1::bigint AND estado_gestion <> 'GESTIONADO'
+			   AND entidad_call_id IS DISTINCT FROM $9::bigint)
 		UPDATE user_sessions SET revoked_at = now()
 		 WHERE user_id = $1::bigint AND revoked_at IS NULL AND NOT $3::boolean`,
-		target.ID, fullName, isActive, tienda.id, username, entidad.id, email, emailHash)
+		target.ID, fullName, isActive, tienda.id, username, entidad.id, email, emailHash, entidadCall.id)
 	if constraint, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, duplicateUserField(constraint))
 		return
@@ -645,6 +809,10 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			"antes", a.entidadLabel(target.Entidad), "ahora", a.entidadLabel(v.Entidad))
 	}
 	// Sin la dirección en el registro: es un dato personal.
+	if !sameID(target.EntidadCallID, v.EntidadCallID) {
+		slog.Info("entidad de Call Center de usuario cambiada", "por", c.UserID, "usuario", target.ID,
+			"antes", labelOr(target.EntidadCall, "ninguna"), "ahora", labelOr(v.EntidadCall, "ninguna"))
+	}
 	if !sameStr(target.Email, v.Email) {
 		slog.Info("correo de usuario cambiado", "por", c.UserID, "usuario", target.ID)
 	}

@@ -12,8 +12,8 @@ para un entorno local (`docker compose up`) o de pruebas, con los usuarios de
 
 | Carpeta | Qué comprueba |
 | --- | --- |
-| `api/` | 61 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, quién administra usuarios (solo el Administrador, el Líder y el Back de Accesos), alcance por entidad y por regional, inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, la toma automática con varios asesores a la vez, el correo obligatorio y único de cada usuario, la mesa de ayuda del ingreso (sin sesión, sin decir si una cédula existe y avisando solo al correo registrado) y su bandeja (quién la ve, el correo registrado y los avisos de cada caso, atender, restablecer y cerrar un caso, y qué cuentas no se pueden tocar). |
-| `navegador/` | 26 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, la mesa de ayuda del ingreso y su bandeja en Usuarios, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
+| `api/` | 77 pruebas contra la API: sesiones y tokens, permisos de cada rol sobre cada ruta, quién administra usuarios (el Administrador, el Líder y el Back de Accesos; el Supervisor Call solo crea y consulta asesores de su entidad), alcance por operación, por entidad de Call Center (cola compartida, y un aliado que no ve ni toca lo de otro) y por regional, las entidades que solo cambia el Administrador, el motivo de escalamiento del formulario y su informe, la recuperación de contraseña (misma respuesta exista o no la cédula, y enlaces inventados que no sirven), inyección SQL y texto malicioso, datos personales en respuestas y errores, caché y respuestas 304, la toma automática con varios asesores a la vez, el correo obligatorio y único de cada usuario, la mesa de ayuda del ingreso (sin sesión, sin decir si una cédula existe y avisando solo al correo registrado) y su bandeja (quién la ve, el correo registrado y los avisos de cada caso, atender, restablecer y cerrar un caso, y qué cuentas no se pueden tocar). |
+| `navegador/` | 36 pruebas en un navegador real (Playwright): el ingreso con cédula y la verificación en dos pasos sin pasos nuevos, la recuperación de contraseña, el motivo de escalamiento y las entidades de Call Center en escritorio y en celular, la mesa de ayuda del ingreso y su bandeja en Usuarios, cada pantalla con sus datos, estilos y tiempo, el refresco de la cola, el menú y las rutas de cada rol, y las pantallas en celular. |
 | `medicion/` | Mediciones que no aprueban ni reprueban por sí solas: tiempo de cada endpoint, tiempo y peso de cada pantalla, y memoria de la pestaña en un turno de 8 horas. |
 
 ## Cómo correrlas
@@ -43,8 +43,15 @@ dos pasos. La primera corrida los enrola y guarda sus secretos en
 verificación de esos tres usuarios o usa una base nueva.
 
 Los usuarios de un solo uso de las pruebas los crea y los desactiva el Back de
-Accesos (`1000000010`), como en la operación: los supervisores no administran
-usuarios.
+Accesos (`1000000010`), como en la operación: los supervisores no editan ni
+desactivan usuarios. Los usuarios de Call Center de prueba de Tigo son de
+Emtelco y los de Coltel de ABAI; `1000000011` es un Supervisor Call de la
+entidad general (Tigo), que ve todas.
+
+El ciclo completo de la recuperación de contraseña (el enlace del correo, un
+solo uso, vencimiento, desbloqueo, verificación en dos pasos y límites) se
+prueba en Go, en `services/gateway-auth-service`, porque el token solo existe
+en el correo. Aquí se prueba lo que se ve por fuera.
 
 Las pruebas hacen muchos ingresos y búsquedas seguidas. Con los límites por
 minuto de producción esperan y reintentan, y tardan más; para correrlas rápido

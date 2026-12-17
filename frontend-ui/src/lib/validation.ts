@@ -18,6 +18,16 @@ export function normalizeName(s: string): string {
     .replace(/[ÁÀÄÂÉÈËÊÍÌÏÎÓÒÖÔÚÙÜÛ]/g, (c) => ACCENTS[c] ?? c);
 }
 
+/**
+ * Frase corta: sin espacios dobles ni en los extremos y con la primera letra
+ * en mayúscula. Es la forma del texto de «¿Cuál otro motivo?».
+ */
+export function normalizeSentence(s: string): string {
+  const clean = collapseSpaces(s);
+  const [first = ''] = [...clean];
+  return first.toUpperCase() + clean.slice(first.length);
+}
+
 export function validName(normalized: string, min = 3, max = 120): boolean {
   const n = [...normalized].length;
   return n >= min && n <= max && /^[A-ZÑ][A-ZÑ '.-]*$/.test(normalized);

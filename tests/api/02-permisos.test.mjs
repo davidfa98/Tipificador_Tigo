@@ -108,15 +108,15 @@ test('Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian un estado', a
   assert.equal(despues.updated_at, antes.updated_at, 'la solicitud no cambió');
 });
 
-test('ni el Administrador puede darle Gestión a los roles de tienda, ni Usuarios a un supervisor o a un asesor', async () => {
+test('ni el Administrador puede darle Gestión a los roles de tienda, ni Usuarios a un Supervisor Tienda o a un asesor', async () => {
   const admin = await as('admin');
   for (const [rol, modulo, valor] of [
     ['ASESOR_TIENDA', 'GESTION', true],
     ['SUPERVISOR_TIENDA', 'GESTION', true],
     // Control de accesos centralizado: Usuarios no se le puede dar a nadie más.
+    // (El Supervisor Call lo tiene solo para crear y ver asesores de su entidad.)
     ['ASESOR_TIENDA', 'USUARIOS', true],
     ['ASESOR_CALL', 'USUARIOS', true],
-    ['SUPERVISOR_CALL', 'USUARIOS', true],
     ['SUPERVISOR_TIENDA', 'USUARIOS', true],
     // El Back de Accesos solo administra usuarios: ni se le quita, ni se le da otro módulo.
     ['BACK', 'USUARIOS', false],
@@ -131,7 +131,7 @@ test('ni el Administrador puede darle Gestión a los roles de tienda, ni Usuario
   // Y cada quien sigue con lo suyo.
   for (const [quien, modulos] of [
     ['back', ['USUARIOS']],
-    ['supCallTigo', ['BUSQUEDA', 'INFORMES']],
+    ['supCallTigo', ['BUSQUEDA', 'INFORMES', 'USUARIOS']],
     ['supTiendaBogota', ['BUSQUEDA', 'INFORMES']],
   ]) {
     const perfil = await (await as(quien)).get('/api/auth/me');
@@ -187,16 +187,19 @@ const nuevo = (role, extra = {}) => {
 const OPERATIVOS = ['SUPERVISOR_CALL', 'SUPERVISOR_TIENDA', 'ASESOR_CALL', 'ASESOR_TIENDA'];
 const ADMINISTRAN = ['ADMINISTRADOR', 'LIDER', 'BACK'];
 
-test('solo el Administrador, el Líder y el Back de Accesos crean usuarios', async () => {
+test('solo el Administrador, el Líder y el Back de Accesos crean usuarios de varios roles; el Supervisor Call, solo asesores de call', async () => {
   const tienda = (await as('supTiendaBogota')).user.tienda_id;
   const tigo = byCode(cat.OPERACION, 'TIGO').id;
+  const emtelco = byCode(cat.ENTIDAD, 'EMTELCO').id;
   // Qué roles dice poder crear cada quien, y cuáles se prueban creando de verdad.
   const permitidos = {
     admin: { dice: [...ADMINISTRAN, ...OPERATIVOS], crea: ['LIDER', 'BACK', 'SUPERVISOR_CALL', 'ASESOR_TIENDA'] },
     lider: { dice: OPERATIVOS, crea: OPERATIVOS },
     back: { dice: OPERATIVOS, crea: OPERATIVOS },
-    supCallTigo: { dice: [], crea: [] },
-    supCallColtel: { dice: [], crea: [] },
+    // El Supervisor Call solo crea Asesores Call, y solo de su entidad y su operación.
+    supCallTigo: { dice: ['ASESOR_CALL'], crea: ['ASESOR_CALL'] },
+    supCallColtel: { dice: ['ASESOR_CALL'], crea: ['ASESOR_CALL'] },
+    supCallGeneral: { dice: ['ASESOR_CALL'], crea: [] },
     supTiendaBogota: { dice: [], crea: [] },
     asesorCallTigo: { dice: [], crea: [] },
     asesorTiendaBogota: { dice: [], crea: [] },
@@ -210,11 +213,17 @@ test('solo el Administrador, el Líder y el Back de Accesos crean usuarios', asy
       if (dice.includes(role) && !crea.includes(role)) continue;
       const extra = {};
       if (role.endsWith('_TIENDA')) extra.tienda_id = tienda;
-      if (role.endsWith('_CALL')) extra.entidad_id = tigo;
+      if (role.endsWith('_CALL')) {
+        // Un supervisor crea en su propia operación y entidad; los demás, en Tigo y Emtelco.
+        const propio = s.user.role === 'SUPERVISOR_CALL';
+        extra.entidad_id = propio ? s.user.entidad_id : tigo;
+        extra.entidad_call_id = propio ? s.user.entidad_call_id : emtelco;
+      }
       const res = await s.post('/api/users', nuevo(role, extra));
       if (crea.includes(role)) {
         assert.equal(res.status, 201, `${quien} no pudo crear ${role}: ${JSON.stringify(res.body)}`);
         assert.equal(res.body.user.role, role);
+        if (role.endsWith('_CALL')) assert.equal(res.body.user.entidad_call_id, extra.entidad_call_id);
         creados.push(res.body.user.id);
       } else {
         assert.equal(res.status, 403, `${quien} creó ${role} (${res.status})`);
@@ -227,6 +236,9 @@ test('solo el Administrador, el Líder y el Back de Accesos crean usuarios', asy
 
 test('el Líder y el Back de Accesos crean usuarios de cualquier entidad y regional', async () => {
   const tigo = byCode(cat.OPERACION, 'TIGO').id;
+  const abai = byCode(cat.ENTIDAD, 'ABAI').id;
+  const emtelco = byCode(cat.ENTIDAD, 'EMTELCO').id;
+  const general = cat.ENTIDAD.find((e) => e.alcance_general).id;
   const tiendas = [cat.TIENDA.find((t) => t.parent_id != null)];
   const otra = cat.TIENDA.find((t) => t.parent_id != null && t.parent_id !== tiendas[0].parent_id);
   if (otra) tiendas.push(otra);
@@ -234,10 +246,26 @@ test('el Líder y el Back de Accesos crean usuarios de cualquier entidad y regio
     const s = await as(quien);
     for (const op of ['TIGO', 'COLTEL']) {
       const entidad = byCode(cat.OPERACION, op).id;
-      const res = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: entidad }));
-      assert.equal(res.status, 201, `${quien} no pudo crear un asesor de ${op}: ${JSON.stringify(res.body)}`);
-      assert.equal(res.body.user.entidad_id, entidad);
-      creados.push(res.body.user.id);
+      for (const aliado of [abai, emtelco]) {
+        const res = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: entidad, entidad_call_id: aliado }));
+        assert.equal(res.status, 201, `${quien} no pudo crear un asesor de ${op}: ${JSON.stringify(res.body)}`);
+        assert.equal(res.body.user.entidad_id, entidad);
+        assert.equal(res.body.user.entidad_call_id, aliado);
+        creados.push(res.body.user.id);
+      }
+    }
+    // La entidad de Call Center es obligatoria y del catálogo; un asesor es
+    // siempre de un aliado, nunca de la entidad general, y una tienda no la lleva.
+    for (const [caso, role, extra] of [
+      ['asesor de call sin entidad de Call Center', 'ASESOR_CALL', { entidad_id: tigo }],
+      ['asesor de call en la entidad general', 'ASESOR_CALL', { entidad_id: tigo, entidad_call_id: general }],
+      ['una operación como entidad', 'ASESOR_CALL', { entidad_id: tigo, entidad_call_id: tigo }],
+      ['una entidad que no existe', 'ASESOR_CALL', { entidad_id: tigo, entidad_call_id: 999999999 }],
+      ['asesor de tienda con entidad de Call Center', 'ASESOR_TIENDA', { tienda_id: tiendas[0].id, entidad_call_id: abai }],
+    ]) {
+      const res = await s.post('/api/users', nuevo(role, extra));
+      assert.equal(res.status, 422, `${quien}: ${caso} respondió ${res.status}`);
+      assert.ok(res.body.error.fields.entidad_call_id, `${quien}: ${caso} no marcó el campo de la entidad`);
     }
     for (const t of tiendas) {
       const res = await s.post('/api/users', nuevo('ASESOR_TIENDA', { tienda_id: t.id }));
@@ -247,13 +275,13 @@ test('el Líder y el Back de Accesos crean usuarios de cualquier entidad y regio
     }
     // El correo es obligatorio y de una sola persona: ahí le llegan los avisos
     // de la mesa de ayuda.
-    const sinCorreo = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, email: '' }));
+    const sinCorreo = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, entidad_call_id: abai, email: '' }));
     assert.equal(sinCorreo.status, 422, `${quien}: usuario sin correo respondió ${sinCorreo.status}`);
     assert.ok(sinCorreo.body.error.fields.email);
-    const conCorreo = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo }));
+    const conCorreo = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, entidad_call_id: abai }));
     assert.equal(conCorreo.status, 201);
     creados.push(conCorreo.body.user.id);
-    const repetido = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, email: conCorreo.body.user.email.toUpperCase() }));
+    const repetido = await s.post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, entidad_call_id: abai, email: conCorreo.body.user.email.toUpperCase() }));
     assert.equal(repetido.status, 422, `${quien}: correo repetido respondió ${repetido.status}`);
     assert.equal(repetido.body.error.fields.email, 'Ya existe un usuario con ese correo.');
     // La entidad y la tienda siguen siendo obligatorias: nadie queda sin alcance.
@@ -271,16 +299,27 @@ test('los supervisores no editan, no desactivan ni restablecen contraseñas', as
     const sup = await as(quien);
     const asesor = await as(asesorKey);
     const antes = (await admin.get(`/api/users?q=${asesor.user.username}`)).body.users.find((u) => u.id === asesor.user.id);
+    // El Supervisor Tienda ni siquiera lista usuarios. El Supervisor Call ve a
+    // los asesores de su entidad (alcance: 03-alcance), pero no los cambia.
+    for (const res of [await sup.get('/api/users'), await sup.get(`/api/users?q=${asesor.user.username}`)]) {
+      assert.equal(res.status, sup.user.role === 'SUPERVISOR_CALL' ? 200 : 403, `${quien} listando usuarios: ${res.status}`);
+      assert.equal(JSON.stringify(res.body).includes('temporary_password'), false);
+    }
+    const respuestas = new Set();
     for (const res of [
-      await sup.get('/api/users'),
-      await sup.get(`/api/users?q=${asesor.user.username}`),
       await sup.patch(`/api/users/${asesor.user.id}`, { full_name: 'Cambiado Por Su Supervisor' }),
       await sup.patch(`/api/users/${asesor.user.id}`, { is_active: false }),
+      await sup.patch(`/api/users/${asesor.user.id}`, { email: 'cambiado.por.su.supervisor@correo.com' }),
       await sup.post(`/api/users/${asesor.user.id}/reset-password`),
+      // La respuesta es la misma para un usuario que no existe: no sirve para tantear.
+      await sup.patch('/api/users/999999999', { is_active: false }),
+      await sup.post('/api/users/999999999/reset-password'),
     ]) {
       assert.equal(res.status, 403, `${quien} administró a ${asesorKey} (${res.status})`);
       assert.equal(JSON.stringify(res.body).includes('temporary_password'), false);
+      respuestas.add(JSON.stringify(res.body));
     }
+    assert.equal(respuestas.size, 1, `${quien} recibe respuestas distintas según el usuario`);
     const despues = (await admin.get(`/api/users?q=${asesor.user.username}`)).body.users.find((u) => u.id === asesor.user.id);
     assert.deepEqual(despues, antes, `${asesorKey} no cambió`);
     // Y el asesor sigue entrando con su sesión: nadie se la cerró.
@@ -298,7 +337,7 @@ test('no hay forma de subirse de rol por la API', async () => {
     assert.equal(res.status, 400, `PATCH con ${JSON.stringify(cuerpo)} respondió ${res.status}`);
   }
   const tigo = byCode(cat.OPERACION, 'TIGO').id;
-  const conExtra = await back.post('/api/users', { ...nuevo('ASESOR_CALL', { entidad_id: tigo }), is_admin: true });
+  const conExtra = await back.post('/api/users', { ...nuevo('ASESOR_CALL', { entidad_id: tigo, entidad_call_id: byCode(cat.ENTIDAD, 'ABAI').id }), is_admin: true });
   assert.equal(conExtra.status, 400);
 
   // El Líder y el Back de Accesos no editan ni le restablecen la contraseña a
@@ -349,4 +388,44 @@ test('los catálogos solo los administra quien tiene el módulo (Líder y Admini
   }
   const sigue = (await catalogs()).REGIONAL.find((r) => r.id === regional.id);
   assert.ok(sigue, 'la regional sigue activa');
+});
+
+test('las entidades de Call Center solo las crea y las cambia el Administrador', async () => {
+  const abai = byCode(cat.ENTIDAD, 'ABAI');
+  // Ni el Líder, que sí administra los demás catálogos, ni nadie más.
+  for (const rol of ROLES) {
+    const s = await as(rol);
+    if (s.user.role === 'ADMINISTRADOR') continue;
+    for (const res of [
+      await s.post('/api/catalogs/items', { catalog_type: 'ENTIDAD', label: 'Aliado Ajeno' }),
+      await s.post('/api/catalogs/items', { catalog_type: 'ENTIDAD', label: 'Aliado General Ajeno', alcance_general: true }),
+      await s.patch(`/api/catalogs/items/${abai.id}`, { is_active: false }),
+      await s.patch(`/api/catalogs/items/${abai.id}`, { alcance_general: true }),
+      await s.patch(`/api/catalogs/items/${abai.id}`, { label: 'Cambiada Por Otro' }),
+    ]) {
+      assert.equal(res.status, 403, `${rol} cambió las entidades (${res.status})`);
+    }
+  }
+  const sigue = (await (await as('admin')).get('/api/catalogs/items?type=ENTIDAD')).body.items.find((e) => e.id === abai.id);
+  assert.equal(sigue.label, abai.label);
+  assert.equal(sigue.is_active, true);
+  assert.equal(sigue.alcance_general, false, 'ABAI sigue siendo un aliado');
+
+  // El Administrador agrega un aliado sin tocar código y queda disponible para
+  // asignarlo a un usuario. Con usuarios activos no se puede desactivar.
+  const admin = await as('admin');
+  const nombre = 'Aliado ' + cedulaNueva();
+  const creado = await admin.post('/api/catalogs/items', { catalog_type: 'ENTIDAD', label: nombre });
+  assert.equal(creado.status, 201, JSON.stringify(creado.body));
+  assert.equal(creado.body.item.alcance_general, false);
+  const tigo = byCode(cat.OPERACION, 'TIGO').id;
+  const asesor = await (await as('back')).post('/api/users', nuevo('ASESOR_CALL', { entidad_id: tigo, entidad_call_id: creado.body.item.id }));
+  assert.equal(asesor.status, 201, JSON.stringify(asesor.body));
+  assert.equal(asesor.body.user.entidad_call, creado.body.item.label);
+  const conUsuarios = await admin.patch(`/api/catalogs/items/${creado.body.item.id}`, { is_active: false });
+  assert.equal(conUsuarios.status, 422, 'una entidad con usuarios activos no se desactiva');
+  // Sin usuarios activos sí: así no queda en la lista después de la prueba.
+  await desactivar('back', asesor.body.user.id);
+  const apagada = await admin.patch(`/api/catalogs/items/${creado.body.item.id}`, { is_active: false });
+  assert.equal(apagada.status, 200, JSON.stringify(apagada.body));
 });

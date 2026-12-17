@@ -58,8 +58,10 @@ type agentRow struct {
 	FullName string `json:"full_name"`
 	IsActive bool   `json:"is_active"`
 	// EntidadID y Entidad: la entidad que atiende el asesor.
-	EntidadID           *int64   `json:"entidad_id"`
-	Entidad             string   `json:"entidad"`
+	EntidadID *int64 `json:"entidad_id"`
+	Entidad   string `json:"entidad"`
+	// EntidadCall es la entidad de Call Center del asesor (ABAI, Emtelco...).
+	EntidadCall         *string  `json:"entidad_call"`
 	Cerradas            int64    `json:"cerradas"`
 	Seguimientos        int64    `json:"seguimientos"`
 	Tomadas             int64    `json:"tomadas"`
@@ -147,6 +149,16 @@ type dashboard struct {
 	// EntidadFija: quien consulta está limitado a esa entidad (un Supervisor
 	// Call) y no puede cambiar el filtro.
 	EntidadFija bool `json:"entidad_fija"`
+	// Entidad de Call Center (ABAI, Emtelco...) a la que está limitado el
+	// informe: la del usuario, si es de un aliado (EntidadCallFija), o la que
+	// eligió en el filtro. Con ella solo cuentan la cola compartida y las
+	// gestiones y los asesores de esa entidad.
+	EntidadCallID   *int64  `json:"entidad_call_id"`
+	EntidadCall     *string `json:"entidad_call"`
+	EntidadCallFija bool    `json:"entidad_call_fija"`
+	// Motivo de escalamiento elegido en el filtro, si hay.
+	MotivoEscalamientoID *int64  `json:"motivo_escalamiento_id"`
+	MotivoEscalamiento   *string `json:"motivo_escalamiento"`
 	// ProductoID y Producto: el filtro por producto aplicado (Hogar, Mobile...).
 	ProductoID *int64  `json:"producto_id"`
 	Producto   *string `json:"producto"`
@@ -168,13 +180,17 @@ type dashboard struct {
 	ColaPorEntidad []entityQueueRow `json:"cola_por_entidad"`
 	// AsesoresMixto: asesores call activos sin entidad. Con Mixto activado
 	// apoyan todas las colas; desactivado, están pendientes de reasignar.
-	AsesoresMixto  int64             `json:"asesores_mixto"`
-	MixtoEnabled   bool              `json:"mixto_enabled"`
-	PorResultado   []resultCount     `json:"por_resultado"`
-	PorMotivo      []resultCount     `json:"por_motivo"`
-	Agentes        []agentRow        `json:"agentes"`
-	Tiendas        []storeRow        `json:"tiendas"`
-	AsesoresTienda []storeAdvisorRow `json:"asesores_tienda"`
+	AsesoresMixto int64         `json:"asesores_mixto"`
+	MixtoEnabled  bool          `json:"mixto_enabled"`
+	PorResultado  []resultCount `json:"por_resultado"`
+	PorMotivo     []resultCount `json:"por_motivo"`
+	// PorMotivoEscalamiento: las solicitudes radicadas en el periodo según el
+	// motivo de escalamiento que registró la tienda. No depende del filtro por
+	// motivo, para poder comparar el elegido con los demás.
+	PorMotivoEscalamiento []reasonCount     `json:"por_motivo_escalamiento"`
+	Agentes               []agentRow        `json:"agentes"`
+	Tiendas               []storeRow        `json:"tiendas"`
+	AsesoresTienda        []storeAdvisorRow `json:"asesores_tienda"`
 }
 
 // maxCustomDays es el máximo de días de un rango de fechas elegido.
@@ -244,6 +260,13 @@ func (a *app) catalogFilter(ctx context.Context, raw, catalogType, what string) 
 	return &n, &l, parent, "", nil
 }
 
+// reasonCount es una barra de la distribución por motivo de escalamiento.
+type reasonCount struct {
+	ID       int64  `json:"id"`
+	Motivo   string `json:"motivo"`
+	Cantidad int64  `json:"cantidad"`
+}
+
 // entityFilter lee el filtro ?entidad=<id>: una operación del catálogo.
 func (a *app) entityFilter(ctx context.Context, raw string) (id *int64, label *string, msg string, err error) {
 	id, label, _, msg, err = a.catalogFilter(ctx, raw, "OPERACION", "La entidad")
@@ -260,6 +283,10 @@ type limits struct {
 	tienda, regional, entidad, producto *int64
 	// entidadFija: la entidad viene del alcance, no de un filtro elegido.
 	entidadFija bool
+	// entidadCall: la entidad de Call Center; entidadCallFija, que viene del
+	// alcance. motivoEsc: el motivo de escalamiento del filtro.
+	entidadCall, motivoEsc *int64
+	entidadCallFija        bool
 }
 
 func (l limits) key() string {
@@ -269,7 +296,8 @@ func (l limits) key() string {
 		}
 		return strconv.FormatInt(*id, 10)
 	}
-	return fmt.Sprintf("t%s|r%s|e%s|p%s|%t", part(l.tienda), part(l.regional), part(l.entidad), part(l.producto), l.entidadFija)
+	return fmt.Sprintf("t%s|r%s|e%s|p%s|%t|c%s|%t|m%s", part(l.tienda), part(l.regional), part(l.entidad),
+		part(l.producto), l.entidadFija, part(l.entidadCall), l.entidadCallFija, part(l.motivoEsc))
 }
 
 // handleDashboard entrega el panel de supervisión, limitado al alcance de
@@ -306,8 +334,14 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entidadID, entidad, msg, err := a.entityFilter(r.Context(), q.Get("entidad"))
-	var productoID, regionalID, tiendaID, tiendaRegional *int64
-	var producto *string
+	var productoID, regionalID, tiendaID, tiendaRegional, entidadCallID, motivoEscID *int64
+	var producto, entidadCall, motivoEsc *string
+	if err == nil && msg == "" {
+		entidadCallID, entidadCall, _, msg, err = a.catalogFilter(r.Context(), q.Get("entidad_call"), "ENTIDAD", "La entidad de Call Center")
+	}
+	if err == nil && msg == "" {
+		motivoEscID, motivoEsc, _, msg, err = a.catalogFilter(r.Context(), q.Get("motivo_escalamiento"), "MOTIVO_ESCALAMIENTO", "El motivo de escalamiento")
+	}
 	if err == nil && msg == "" {
 		productoID, producto, _, msg, err = a.catalogFilter(r.Context(), q.Get("producto"), "PRODUCTO", "El producto")
 	}
@@ -334,7 +368,8 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := sc.Solicitudes()
-	lim := limits{tienda: f.TiendaID, regional: f.RegionalID, entidad: entidadID, producto: productoID}
+	lim := limits{tienda: f.TiendaID, regional: f.RegionalID, entidad: entidadID, producto: productoID,
+		entidadCall: entidadCallID, motivoEsc: motivoEscID}
 	if c.Role == auth.RoleSupervisorTienda && a.supervisorTiendaOwnStore && sc.TiendaID != nil {
 		lim.tienda, lim.regional = sc.TiendaID, nil
 	}
@@ -357,10 +392,19 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if f.OperacionID != nil {
 		// Alcance por entidad: el informe es el de la entidad del usuario.
 		if entidadID != nil && *entidadID != *f.OperacionID {
-			httpx.Error(w, http.StatusForbidden, "forbidden_scope", "Solo puedes consultar los informes de tu entidad.")
+			httpx.Error(w, http.StatusForbidden, "forbidden_scope", "Solo puedes consultar los informes de tu operación.")
 			return
 		}
 		lim.entidad, lim.entidadFija, entidad = f.OperacionID, true, sc.Entidad
+	}
+	if f.EntidadCallID != nil {
+		// Alcance por entidad de Call Center: un aliado solo ve su informe.
+		// Pedir el de otra entidad se rechaza; no se responde con datos.
+		if entidadCallID != nil && *entidadCallID != *f.EntidadCallID {
+			httpx.Error(w, http.StatusForbidden, "forbidden_scope", "Solo puedes consultar los informes de tu entidad.")
+			return
+		}
+		lim.entidadCall, lim.entidadCallFija, entidadCall = f.EntidadCallID, true, sc.EntidadCall
 	}
 	key := rng + "|" + lim.key()
 	if rng == "custom" {
@@ -382,6 +426,8 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Entidad = entidad
 		d.Producto = producto
+		d.EntidadCall = entidadCall
+		d.MotivoEscalamiento = motivoEsc
 		return httpx.Encode(d)
 	})
 	if err != nil {
@@ -399,8 +445,22 @@ func inPlace(p string) string {
 }
 
 func inEntity(p string) string {
+	return inEntityAnyReason(p) + `
+	    AND (@motivo_esc::bigint IS NULL OR ` + p + `motivo_escalamiento_id = @motivo_esc::bigint)`
+}
+
+// inEntityAnyReason es inEntity sin el filtro por motivo de escalamiento. La
+// entidad de Call Center deja pasar las solicitudes sin tomar (la cola es
+// compartida) y las que tiene o cerró esa entidad.
+func inEntityAnyReason(p string) string {
 	return `(@entidad::bigint IS NULL OR ` + p + `operacion_id = @entidad::bigint)
-	    AND (@producto::bigint IS NULL OR ` + p + `producto_id = @producto::bigint)`
+	    AND (@producto::bigint IS NULL OR ` + p + `producto_id = @producto::bigint)
+	    AND ` + inCallEntity(p)
+}
+
+func inCallEntity(p string) string {
+	return `(@entidad_call::bigint IS NULL OR ` + p + `entidad_call_id IS NULL
+	         OR ` + p + `entidad_call_id = @entidad_call::bigint)`
 }
 
 func inScope(p string) string { return inPlace(p) + ` AND ` + inEntity(p) }
@@ -470,12 +530,15 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 	d := &dashboard{Range: rng, Desde: since, Hasta: until, GeneradoEn: now.UTC(),
 		TiendaScopeID: lim.tienda, RegionalScopeID: lim.regional,
 		EntidadID: lim.entidad, EntidadFija: lim.entidadFija, ProductoID: lim.producto, MixtoEnabled: a.mixto,
-		SLA: cfg, Antiguedad: []agingBucket{}, ColaSemaforo: []queueItem{}, PorHora: make([]hourPoint, 24),
+		EntidadCallID: lim.entidadCall, EntidadCallFija: lim.entidadCallFija, MotivoEscalamientoID: lim.motivoEsc,
+		PorMotivoEscalamiento: []reasonCount{},
+		SLA:                   cfg, Antiguedad: []agingBucket{}, ColaSemaforo: []queueItem{}, PorHora: make([]hourPoint, 24),
 		ColaPorEntidad: []entityQueueRow{}, PorResultado: []resultCount{}, PorMotivo: []resultCount{},
 		Agentes: []agentRow{}, Tiendas: []storeRow{}, AsesoresTienda: []storeAdvisorRow{}}
 	args := pgx.NamedArgs{
 		"desde": since, "hasta": until, "ahora": now,
 		"tienda": lim.tienda, "regional": lim.regional, "entidad": lim.entidad, "producto": lim.producto,
+		"entidad_call": lim.entidadCall, "motivo_esc": lim.motivoEsc,
 		"ns": time.Duration(cfg.NivelServicioMin) * time.Minute,
 		"tz": a.loc.String(), "mixto": a.mixto, "sin_entidad": scopes.NoEntityLabel(a.mixto),
 	}
@@ -606,9 +669,12 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 		               FROM solicitudes_cancelacion
 		              WHERE estado_gestion IN ('PENDIENTE', 'EN_GESTION', 'RETOMAR') AND `+inPlace("")+`
 		                AND (@producto::bigint IS NULL OR producto_id = @producto::bigint)
+		                AND `+inCallEntity("")+`
+		                AND (@motivo_esc::bigint IS NULL OR motivo_escalamiento_id = @motivo_esc::bigint)
 		              GROUP BY operacion_id) q ON q.operacion_id = o.id
 		  LEFT JOIN (SELECT entidad_id, count(*) AS asesores FROM users
 		              WHERE role = 'ASESOR_CALL' AND is_active AND entidad_id IS NOT NULL
+		                AND (@entidad_call::bigint IS NULL OR entidad_call_id = @entidad_call::bigint)
 		              GROUP BY entidad_id) ag ON ag.entidad_id = o.id
 		 WHERE o.catalog_type = 'OPERACION' AND (o.is_active OR q.operacion_id IS NOT NULL)
 		   AND (@solo_entidad::bigint IS NULL OR o.id = @solo_entidad::bigint)
@@ -627,7 +693,8 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 	// Mixto está activado, que es cuando apoyan también su cola.
 	if !lim.entidadFija || a.mixto {
 		if err := a.pool.QueryRow(ctx, `
-			SELECT count(*) FROM users WHERE role = 'ASESOR_CALL' AND is_active AND entidad_id IS NULL`).
+			SELECT count(*) FROM users WHERE role = 'ASESOR_CALL' AND is_active AND entidad_id IS NULL
+			   AND ($1::bigint IS NULL OR entidad_call_id = $1::bigint)`, lim.entidadCall).
 			Scan(&d.AsesoresMixto); err != nil {
 			return nil, fmt.Errorf("asesores mixto: %w", err)
 		}
@@ -654,24 +721,43 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 		}
 	}
 
+	// 7.1 Radicadas por motivo de escalamiento.
+	if err := queryRows(ctx, a, "por motivo de escalamiento", `
+		SELECT c.id, c.label, count(*)
+		  FROM solicitudes_cancelacion s JOIN catalog_items c ON c.id = s.motivo_escalamiento_id
+		 WHERE `+inRange("s.created_at")+` AND `+inPlace("s.")+` AND `+inEntityAnyReason("s.")+`
+		 GROUP BY c.id, c.label ORDER BY count(*) DESC, c.label`, args, func(rows pgx.Rows) error {
+		var rc reasonCount
+		if err := rows.Scan(&rc.ID, &rc.Motivo, &rc.Cantidad); err != nil {
+			return err
+		}
+		d.PorMotivoEscalamiento = append(d.PorMotivoEscalamiento, rc)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
 	// 8. Gestiones por agente. El JOIN con solicitudes solo se usa cuando hay
 	// que filtrar por tienda, regional, entidad o producto; sin filtro se lee
 	// únicamente el historial. Con filtro por entidad salen los asesores que
 	// la atienden (los de esa entidad y, si Mixto está activado, los Mixto) y
 	// los que tengan gestiones en ella.
 	histFrom := `gestion_historial h`
-	if lim.tienda != nil || lim.entidad != nil || lim.regional != nil || lim.producto != nil {
+	if lim.tienda != nil || lim.entidad != nil || lim.regional != nil || lim.producto != nil ||
+		lim.entidadCall != nil || lim.motivoEsc != nil {
 		histFrom = `gestion_historial h JOIN solicitudes_cancelacion sh ON sh.id = h.solicitud_id AND ` + inScope("sh.")
 	}
 	if err := queryRows(ctx, a, "por agente", `
 		SELECT u.id, u.full_name, u.is_active,
 		       CASE WHEN u.role = 'ASESOR_CALL' THEN u.entidad_id END,
 		       CASE WHEN u.role = 'ASESOR_CALL' THEN COALESCE(e.label, @sin_entidad::text) ELSE '`+scopes.AllEntitiesLabel+`' END,
+		       ec.label,
 		       COALESCE(h.cierres, 0), COALESCE(h.seguimientos, 0), COALESCE(h.tomadas, 0),
 		       COALESCE(s.en_gestion, 0), COALESCE(s.retomar, 0), g.promedio,
 		       COALESCE(n.a_tiempo, 0), COALESCE(n.nuevas, 0)
 		  FROM users u
 		  LEFT JOIN catalog_items e ON e.id = u.entidad_id
+		  LEFT JOIN catalog_items ec ON ec.id = u.entidad_call_id
 		  LEFT JOIN (
 		        SELECT h.agent_id,
 		               count(*) FILTER (WHERE h.accion = 'CIERRE') AS cierres,
@@ -699,15 +785,16 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 		          FROM gestion_historial hn JOIN solicitudes_cancelacion sn ON sn.id = hn.solicitud_id AND `+inScope("sn.")+`
 		         WHERE `+inRange("hn.created_at")+` AND hn.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA')
 		         GROUP BY hn.agent_id) n ON n.agent_id = u.id
-		 WHERE (u.role = 'ASESOR_CALL'
-		        AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL
-		             OR (u.is_active AND (@entidad::bigint IS NULL OR u.entidad_id = @entidad::bigint
-		                                  OR (u.entidad_id IS NULL AND @mixto::boolean)))))
-		    OR (u.role = 'ADMINISTRADOR' AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL))
+		 WHERE (@entidad_call::bigint IS NULL OR u.entidad_call_id = @entidad_call::bigint)
+		   AND ((u.role = 'ASESOR_CALL'
+		         AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL
+		              OR (u.is_active AND (@entidad::bigint IS NULL OR u.entidad_id = @entidad::bigint
+		                                   OR (u.entidad_id IS NULL AND @mixto::boolean)))))
+		     OR (u.role = 'ADMINISTRADOR' AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL)))
 		 ORDER BY COALESCE(h.cierres, 0) DESC, u.full_name ASC
 		 LIMIT 500`, args, func(rows pgx.Rows) error {
 		var ar agentRow
-		if err := rows.Scan(&ar.AgentID, &ar.FullName, &ar.IsActive, &ar.EntidadID, &ar.Entidad,
+		if err := rows.Scan(&ar.AgentID, &ar.FullName, &ar.IsActive, &ar.EntidadID, &ar.Entidad, &ar.EntidadCall,
 			&ar.Cerradas, &ar.Seguimientos, &ar.Tomadas,
 			&ar.EnGestion, &ar.PorRetomar, &ar.PromedioGestionSegs, &ar.TomasATiempo, &ar.TomasNuevas); err != nil {
 			return err

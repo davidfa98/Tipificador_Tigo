@@ -399,11 +399,14 @@ func (a *app) reopen(ctx context.Context, agentID int64, f scope.Filter, id int6
 	return db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
 		var tipoDocumentoID, operacionID, regionalID, tiendaID int64
 		var guardado, estado string
+		var entidadCallID *int64
 		err := tx.QueryRow(ctx, `
-			SELECT tipo_documento_id, numero_documento, operacion_id, regional_id, tienda_id, estado_gestion
+			SELECT tipo_documento_id, numero_documento, operacion_id, regional_id, tienda_id, estado_gestion,
+			       entidad_call_id
 			  FROM solicitudes_cancelacion WHERE id = $1::bigint`, id).
-			Scan(&tipoDocumentoID, &guardado, &operacionID, &regionalID, &tiendaID, &estado)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !f.Covers(operacionID, regionalID, tiendaID)) {
+			Scan(&tipoDocumentoID, &guardado, &operacionID, &regionalID, &tiendaID, &estado, &entidadCallID)
+		if errors.Is(err, pgx.ErrNoRows) ||
+			(err == nil && !f.Covers(operacionID, regionalID, tiendaID, entidadCallID)) {
 			return errNotVisible
 		}
 		if err != nil {

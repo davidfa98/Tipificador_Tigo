@@ -62,7 +62,7 @@ func newFixture(t *testing.T, matrix auth.Matrix) *fixture {
 	t.Cleanup(pool.Close)
 	// El rol Back de Accesos lo crea el gateway; las pruebas lo necesitan para
 	// comprobar que no entra a Búsqueda ni a Informes.
-	if pending := dbschema.Apply(ctx, pool, append(dbschema.Common(), dbschema.RoleBack), time.Hour); len(pending) > 0 {
+	if pending := dbschema.Apply(ctx, pool, append(append(dbschema.Common(), dbschema.Entities()...), dbschema.RoleBack), time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
 	guard, err := auth.NewGuard("secreto-de-prueba-con-mas-de-32-caracteres")
@@ -106,19 +106,49 @@ func (f *fixture) user(role string, entidad *int64) int64 {
 	return f.userAt(role, entidad, tienda)
 }
 
-// userAt crea un usuario con ese rol, esa entidad y esa tienda.
+// userAt crea un usuario con ese rol, esa entidad y esa tienda. Los de Call
+// Center quedan en la entidad general de Call Center, que no limita: así cada
+// prueba mide solo la operación. callUser los crea en un aliado.
 func (f *fixture) userAt(role string, entidad, tienda *int64) int64 {
 	f.t.Helper()
 	f.seq++
 	var id int64
 	if err := f.a.pool.QueryRow(f.ctx, `
-		INSERT INTO users (username, password_hash, full_name, role, entidad_id, tienda_id)
-		VALUES ($1, 'x', 'Usuario De Prueba Busqueda', $2, $3::bigint, $4::bigint)
+		INSERT INTO users (username, password_hash, full_name, role, entidad_id, tienda_id, entidad_call_id)
+		VALUES ($1, 'x', 'Usuario De Prueba Busqueda', $2, $3::bigint, $4::bigint,
+		        CASE WHEN $2 IN ('SUPERVISOR_CALL', 'ASESOR_CALL') THEN
+		          (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND alcance_general ORDER BY id LIMIT 1) END)
 		RETURNING id`,
 		fmt.Sprintf("77%08d", f.seq%100_000_000), role, entidad, tienda).Scan(&id); err != nil {
 		f.t.Fatal(err)
 	}
 	f.users = append(f.users, id)
+	return id
+}
+
+// callEntities devuelve las entidades de Call Center sembradas: los dos
+// aliados y la general.
+func (f *fixture) callEntities() (abai, emtelco, general int64) {
+	f.t.Helper()
+	if err := f.a.pool.QueryRow(f.ctx, `
+		SELECT (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND code = 'ABAI'),
+		       (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND code = 'EMTELCO'),
+		       (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND code = 'TIGO')`).
+		Scan(&abai, &emtelco, &general); err != nil {
+		f.t.Fatal(err)
+	}
+	return abai, emtelco, general
+}
+
+// callUser crea un usuario de Call Center de esa operación y esa entidad de
+// Call Center (nil: sin entidad).
+func (f *fixture) callUser(role string, operacion int64, entidadCall *int64) int64 {
+	f.t.Helper()
+	id := f.userAt(role, &operacion, nil)
+	if _, err := f.a.pool.Exec(f.ctx, `UPDATE users SET entidad_call_id = $2::bigint WHERE id = $1::bigint`,
+		id, entidadCall); err != nil {
+		f.t.Fatal(err)
+	}
 	return id
 }
 
@@ -190,6 +220,10 @@ type client struct {
 	cifrada                    bool
 	asignadaA                  *int64
 	documentoCifrado, telefono string
+	// motivoEscalamiento: el motivo que registró la tienda (0: ninguno, como
+	// las solicitudes anteriores al cambio) y, si es «Otro motivo», cuál.
+	motivoEscalamiento     int64
+	motivoEscalamientoOtro string
 }
 
 // lead guarda una solicitud. Cifrada, como las registra el formulario; o en
@@ -234,17 +268,19 @@ func (f *fixture) lead(c client, creator int64) client {
 			regional_id, tienda_id, operacion_id, producto_id, nombre_cliente, tipo_documento_id,
 			numero_documento, numero_documento_hash, numero_contacto_1, numero_contacto_1_hash,
 			numero_contacto_2, numero_contacto_2_hash, numero_qr, numero_qr_hash,
-			estado_gestion, assigned_agent_id, assigned_at, managed_at, observaciones_gestion, created_by_user_id)
+			estado_gestion, assigned_agent_id, assigned_at, managed_at, observaciones_gestion, created_by_user_id,
+			motivo_escalamiento_id, motivo_escalamiento_otro)
 		SELECT t.parent_id, t.id, $1::bigint,
 		       (SELECT id FROM catalog_items WHERE catalog_type = 'PRODUCTO' ORDER BY id LIMIT 1), $2,
 		       (SELECT id FROM catalog_items WHERE catalog_type = 'TIPO_DOCUMENTO' ORDER BY id LIMIT 1),
 		       $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::bigint,
 		       CASE WHEN $12::bigint IS NOT NULL THEN now() END,
-		       CASE WHEN $11 = 'GESTIONADO' THEN now() END, $13, $14::bigint
+		       CASE WHEN $11 = 'GESTIONADO' THEN now() END, $13, $14::bigint,
+		       NULLIF($16::bigint, 0), NULLIF($17, '')
 		  FROM catalog_items t WHERE t.id = $15::bigint
 		RETURNING id`,
 		c.operacion, c.nombre, doc, docHash, tel1, tel1Hash, tel2, tel2Hash, qr, qrHash,
-		c.estado, c.asignadaA, obs, creator, c.tienda).Scan(&c.id); err != nil {
+		c.estado, c.asignadaA, obs, creator, c.tienda, c.motivoEscalamiento, c.motivoEscalamientoOtro).Scan(&c.id); err != nil {
 		f.t.Fatal(err)
 	}
 	f.leads = append(f.leads, c.id)
@@ -598,7 +634,7 @@ func TestInformesPorEntidad(t *testing.T) {
 		return got
 	}
 	todos := agents(all)
-	if todos[deTigo] != (agent{labelTigo, 0, 0}) || todos[deColtel] != (agent{labelColtel, 0, 1}) || todos[mixto] != (agent{"Sin entidad", 1, 0}) {
+	if todos[deTigo] != (agent{labelTigo, 0, 0}) || todos[deColtel] != (agent{labelColtel, 0, 1}) || todos[mixto] != (agent{"Sin operación", 1, 0}) {
 		t.Fatalf("cada asesor debía salir con su entidad y sus gestiones: %v %v %v", todos[deTigo], todos[deColtel], todos[mixto])
 	}
 	enTigo := agents(soloTigo)
@@ -611,7 +647,7 @@ func TestInformesPorEntidad(t *testing.T) {
 		}
 	}
 	enColtel := agents(soloColtel)
-	if enColtel[deColtel] != (agent{labelColtel, 0, 1}) || enColtel[mixto] != (agent{"Sin entidad", 1, 0}) {
+	if enColtel[deColtel] != (agent{labelColtel, 0, 1}) || enColtel[mixto] != (agent{"Sin operación", 1, 0}) {
 		t.Fatalf("filtro por Coltel: %v %v", enColtel[deColtel], enColtel[mixto])
 	}
 	if _, ok := enColtel[deTigo]; ok {

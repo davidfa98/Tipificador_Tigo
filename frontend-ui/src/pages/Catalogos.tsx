@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button, Checkbox, Form, Header, Icon, Menu, Message, Modal, Segment, Table } from 'semantic-ui-react';
 import { ApiError, errorMessage, get, patch, post } from '../api/client';
 import type { CatalogItem, CatalogType } from '../api/types';
+import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
 import { collapseSpaces } from '../lib/validation';
 
@@ -13,6 +14,16 @@ const TYPES: { type: CatalogType; label: string; help: string }[] = [
   { type: 'TIPO_DOCUMENTO', label: 'Tipos de documento', help: 'Cada tipo puede tener su regla de formato.' },
   { type: 'RESULTADO_GESTION', label: 'Resultados de gestión', help: 'Cada resultado cierra la solicitud o la deja por retomar.' },
   { type: 'MOTIVO_CANCELACION', label: 'Motivos de cancelación', help: 'Motivos para tipificar la gestión.' },
+  {
+    type: 'MOTIVO_ESCALAMIENTO',
+    label: 'Motivos de escalamiento',
+    help: 'Por qué la tienda escala la solicitud al Call Center. «Otro motivo» es el que pide escribir cuál.',
+  },
+  {
+    type: 'ENTIDAD',
+    label: 'Entidades de Call Center',
+    help: 'Empresa a la que pertenece cada Asesor Call y Supervisor Call. Un aliado solo ve lo suyo; la entidad general ve a todas.',
+  },
 ];
 
 const ESTADO_OPTIONS = [
@@ -26,11 +37,21 @@ interface Draft {
   validation_pattern: string;
   estado_resultante: string;
   sort_order: string;
+  /** Solo ENTIDAD: la entidad ve a todas las demás. */
+  alcance_general: boolean;
 }
 
-const emptyDraft: Draft = { label: '', parent_id: null, validation_pattern: '', estado_resultante: 'GESTIONADO', sort_order: '' };
+const emptyDraft: Draft = {
+  label: '',
+  parent_id: null,
+  validation_pattern: '',
+  estado_resultante: 'GESTIONADO',
+  sort_order: '',
+  alcance_general: false,
+};
 
 export default function Catalogos() {
+  const user = useUser();
   const [type, setType] = useState<CatalogType>('REGIONAL');
   const [items, setItems] = useState<CatalogItem[] | null>(null);
   const [regionales, setRegionales] = useState<CatalogItem[]>([]);
@@ -45,6 +66,9 @@ export default function Catalogos() {
   const [editFields, setEditFields] = useState<Record<string, string>>({});
 
   const meta = TYPES.find((t) => t.type === type)!;
+  // Las entidades de Call Center las crea y las edita solo el Administrador.
+  // Los demás las consultan. El servidor exige lo mismo.
+  const readOnly = type === 'ENTIDAD' && user.role !== 'ADMINISTRADOR';
 
   const load = useCallback(() => {
     get<{ items: CatalogItem[] }>(`/api/catalogs/items?type=${type}`)
@@ -75,6 +99,7 @@ export default function Catalogos() {
     ...(type === 'TIENDA' ? { parent_id: d.parent_id } : {}),
     ...(type === 'TIPO_DOCUMENTO' ? { validation_pattern: d.validation_pattern } : {}),
     ...(type === 'RESULTADO_GESTION' ? { estado_resultante: d.estado_resultante } : {}),
+    ...(type === 'ENTIDAD' ? { alcance_general: d.alcance_general } : {}),
     ...(d.sort_order.trim() !== '' ? { sort_order: Number(d.sort_order) } : {}),
   });
 
@@ -87,7 +112,11 @@ export default function Catalogos() {
     setSuccess(null);
     try {
       const res = await post<{ item: CatalogItem }>('/api/catalogs/items', { catalog_type: type, ...payload(draft) });
-      setSuccess(`"${res.item.label}" quedó disponible de inmediato en el formulario.`);
+      setSuccess(
+        type === 'ENTIDAD'
+          ? `"${res.item.label}" quedó disponible de inmediato para asignarla en Usuarios.`
+          : `"${res.item.label}" quedó disponible de inmediato en el formulario.`,
+      );
       setDraft(emptyDraft);
       load();
     } catch (err) {
@@ -105,7 +134,8 @@ export default function Catalogos() {
       await patch(`/api/catalogs/items/${it.id}`, { is_active: !it.is_active });
       load();
     } catch (e) {
-      setError(errorMessage(e));
+      // Por ejemplo, una entidad con usuarios activos no se puede desactivar.
+      setError(e instanceof ApiError && e.fields.is_active ? e.fields.is_active : errorMessage(e));
     } finally {
       setBusyId(null);
     }
@@ -120,6 +150,7 @@ export default function Catalogos() {
       validation_pattern: it.validation_pattern ?? '',
       estado_resultante: it.estado_resultante ?? 'GESTIONADO',
       sort_order: String(it.sort_order),
+      alcance_general: it.alcance_general,
     });
   };
 
@@ -175,6 +206,16 @@ export default function Catalogos() {
           error={errs.estado_resultante || undefined}
         />
       )}
+      {type === 'ENTIDAD' && (
+        <Form.Field className="tt-cat-alcance">
+          <Checkbox
+            id={`${prefix}-alcance-general`}
+            label="Entidad general: ve a todas las entidades"
+            checked={d.alcance_general}
+            onChange={(_, v) => set({ ...d, alcance_general: Boolean(v.checked) })}
+          />
+        </Form.Field>
+      )}
     </>
   );
 
@@ -182,9 +223,19 @@ export default function Catalogos() {
     if (type === 'TIENDA') return regionales.find((r) => r.id === it.parent_id)?.label ?? '—';
     if (type === 'TIPO_DOCUMENTO') return it.validation_pattern ? <code>{it.validation_pattern}</code> : 'Regla básica';
     if (type === 'RESULTADO_GESTION') return it.estado_resultante === 'RETOMAR' ? 'Deja por retomar' : 'Cierra la gestión';
+    if (type === 'ENTIDAD') return it.alcance_general ? 'General: ve a todas' : 'Aliado: solo ve lo suyo';
     return null;
   };
-  const extraHeader = type === 'TIENDA' ? 'Regional' : type === 'TIPO_DOCUMENTO' ? 'Regla' : type === 'RESULTADO_GESTION' ? 'Efecto' : null;
+  const extraHeader =
+    type === 'TIENDA'
+      ? 'Regional'
+      : type === 'TIPO_DOCUMENTO'
+        ? 'Regla'
+        : type === 'RESULTADO_GESTION'
+          ? 'Efecto'
+          : type === 'ENTIDAD'
+            ? 'Alcance'
+            : null;
 
   return (
     <div className="tt-page">
@@ -207,6 +258,13 @@ export default function Catalogos() {
           {error && <Message negative content={error} onDismiss={() => setError(null)} />}
           {success && <Message positive className="tt-success" content={success} onDismiss={() => setSuccess(null)} />}
 
+          {readOnly && (
+            <Message info size="small" className="tt-readonly">
+              <Icon name="lock" />
+              Las entidades de Call Center las crea y las edita solo el Administrador. Aquí puedes consultarlas.
+            </Message>
+          )}
+          {!readOnly && (
           <Segment className="tt-card">
             <Header as="h3" className="tt-card-title">
               <Icon name="plus" />
@@ -234,6 +292,7 @@ export default function Catalogos() {
               </Button>
             </Form>
           </Segment>
+          )}
 
           <Segment className="tt-card" loading={!items}>
             <Table compact basic="very" unstackable className="tt-rtable">
@@ -260,22 +319,26 @@ export default function Catalogos() {
                       <Checkbox
                         toggle
                         checked={it.is_active}
-                        disabled={busyId === it.id}
+                        disabled={busyId === it.id || readOnly}
                         aria-label={`${it.label} activo`}
                         onChange={() => void toggle(it)}
                       />
                     </Table.Cell>
                     <Table.Cell collapsing textAlign="right" className="tt-rt-actions">
-                      <Button size="tiny" basic onClick={() => startEdit(it)}>
-                        Editar
-                      </Button>
+                      {!readOnly && (
+                        <Button size="tiny" basic onClick={() => startEdit(it)}>
+                          Editar
+                        </Button>
+                      )}
                     </Table.Cell>
                   </Table.Row>
                 ))}
               </Table.Body>
             </Table>
             <p className="tt-hint">
-              Desactivar un valor lo quita de los formularios sin borrar las solicitudes que ya lo usan.
+              {type === 'ENTIDAD'
+                ? 'Una entidad con usuarios activos no se puede desactivar: primero pásalos a otra entidad en Usuarios.'
+                : 'Desactivar un valor lo quita de los formularios sin borrar las solicitudes que ya lo usan.'}
             </p>
           </Segment>
         </div>

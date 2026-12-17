@@ -7,7 +7,7 @@ import { MoreRows, useRowLimit } from '../components/MoreRows';
 import PageHeader from '../components/PageHeader';
 import Semaforo from '../components/Semaforo';
 import { exportDashboardCsv } from '../lib/exportInforme';
-import { ago, formatDateTime, formatDuration } from '../lib/format';
+import { ago, formatDateTime, formatDuration, seesAllCallEntities } from '../lib/format';
 import { SLA_DEFAULT } from '../lib/semaforo';
 import { useCatalogs, useLatest, usePolling } from '../lib/useCatalogs';
 
@@ -160,6 +160,8 @@ export default function Informes() {
   const [hasta, setHasta] = useState(todayISO);
   // Filtros: null es todas o todos.
   const [entidad, setEntidad] = useState<number | null>(null);
+  const [entidadCall, setEntidadCall] = useState<number | null>(null);
+  const [motivoEsc, setMotivoEsc] = useState<number | null>(null);
   const [producto, setProducto] = useState<number | null | undefined>(undefined);
   const [regional, setRegional] = useState<number | null>(null);
   const [tienda, setTienda] = useState<number | null>(null);
@@ -182,6 +184,11 @@ export default function Informes() {
   const regionales = catalogs?.REGIONAL ?? [];
   const tiendas = (catalogs?.TIENDA ?? []).filter((t) => regionalActiva == null || t.parent_id === regionalActiva);
   const productos = catalogs?.PRODUCTO ?? [];
+  // El filtro por entidad de Call Center es para quien las ve todas. A un
+  // aliado el servidor le fija la suya.
+  const puedeFiltrarEntidadCall = seesAllCallEntities(user);
+  const entidadesCall = catalogs?.ENTIDAD ?? [];
+  const motivosEsc = catalogs?.MOTIVO_ESCALAMIENTO ?? [];
 
   const params = new URLSearchParams({ range });
   if (range === 'custom') {
@@ -189,6 +196,8 @@ export default function Informes() {
     params.set('hasta', hasta);
   }
   if (entidad != null) params.set('entidad', String(entidad));
+  if (entidadCall != null && puedeFiltrarEntidadCall) params.set('entidad_call', String(entidadCall));
+  if (motivoEsc != null) params.set('motivo_escalamiento', String(motivoEsc));
   if (producto != null) params.set('producto', String(producto));
   if (regional != null && regionalFija == null) params.set('regional', String(regional));
   if (tienda != null) params.set('tienda', String(tienda));
@@ -268,7 +277,8 @@ export default function Informes() {
           <>
             {data ? `Actualizado ${formatDateTime(data.generado_en)} · se refresca cada minuto` : 'Cargando…'}
             {data?.regional_scope_id != null && user.regional && regionalFija != null ? ` · Solo regional ${user.regional}` : ''}
-            {entidadFija && data?.entidad ? ` · Solo ${data.entidad}` : ''}
+            {data?.entidad_call_fija && data.entidad_call ? ` · Solo ${data.entidad_call}` : ''}
+            {entidadFija && data?.entidad ? ` · Solo operación ${data.entidad}` : ''}
           </>
         }
       >
@@ -309,12 +319,41 @@ export default function Informes() {
             {productos.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
         </label>
-        {!entidadFija && entidades.length > 1 && (
+        {puedeFiltrarEntidadCall && !data?.entidad_call_fija && entidadesCall.length > 0 && (
           <label className="tt-inf-field">
             <span className="tt-inf-field-label">Entidad</span>
+            <select
+              id="tt-informes-entidad-call"
+              value={entidadCall ?? ''}
+              onChange={(e) => {
+                setEntidadCall(e.target.value ? Number(e.target.value) : null);
+                setAgente(null);
+              }}
+            >
+              <option value="">Todas</option>
+              {entidadesCall.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
+            </select>
+          </label>
+        )}
+        {!entidadFija && entidades.length > 1 && (
+          <label className="tt-inf-field">
+            <span className="tt-inf-field-label">Operación</span>
             <select value={entidad ?? ''} onChange={(e) => setEntidad(e.target.value ? Number(e.target.value) : null)}>
               <option value="">Todas</option>
               {entidades.map((e) => <option key={e.entidad_id} value={e.entidad_id}>{e.entidad}</option>)}
+            </select>
+          </label>
+        )}
+        {motivosEsc.length > 0 && (
+          <label className="tt-inf-field tt-inf-field-motivo">
+            <span className="tt-inf-field-label">Motivo de escalamiento</span>
+            <select
+              id="tt-informes-motivo-escalamiento"
+              value={motivoEsc ?? ''}
+              onChange={(e) => setMotivoEsc(e.target.value ? Number(e.target.value) : null)}
+            >
+              <option value="">Todos</option>
+              {motivosEsc.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
           </label>
         )}
@@ -440,7 +479,7 @@ export default function Informes() {
                     <Table.HeaderCell>Espera</Table.HeaderCell>
                     <Table.HeaderCell>Solicitud</Table.HeaderCell>
                     <Table.HeaderCell>Producto</Table.HeaderCell>
-                    <Table.HeaderCell>Entidad</Table.HeaderCell>
+                    <Table.HeaderCell>Operación</Table.HeaderCell>
                     <Table.HeaderCell>Tienda</Table.HeaderCell>
                     <Table.HeaderCell>Radicada</Table.HeaderCell>
                   </Table.Row>
@@ -451,7 +490,7 @@ export default function Informes() {
                       <Table.Cell className="tt-rt-title"><Semaforo createdAt={q.created_at} now={now} sla={sla} /></Table.Cell>
                       <Table.Cell data-label="Solicitud"><span className="tt-id">#{q.id}</span></Table.Cell>
                       <Table.Cell data-label="Producto">{q.producto}</Table.Cell>
-                      <Table.Cell data-label="Entidad">{q.entidad}</Table.Cell>
+                      <Table.Cell data-label="Operación">{q.entidad}</Table.Cell>
                       <Table.Cell data-label="Tienda">{q.tienda}</Table.Cell>
                       <Table.Cell data-label="Radicada">{formatDateTime(q.created_at)}</Table.Cell>
                     </Table.Row>
@@ -489,7 +528,7 @@ export default function Informes() {
                         <Table.Row key={a.agent_id}>
                           <Table.Cell className="tt-rt-title">
                             <span className="tt-inf-pos">{i + 1}</span> {a.full_name}
-                            <div className="tt-sub">Entidad {a.entidad}</div>
+                            <div className="tt-sub">{a.entidad_call ? `${a.entidad_call} · ` : ''}Operación {a.entidad}</div>
                           </Table.Cell>
                           <Table.Cell data-label="Gestiones">
                             <div className="tt-inf-inline-bar">
@@ -527,7 +566,19 @@ export default function Informes() {
                 </>
               )}
             </Card>
-            <Card icon="comment alternate outline" title="Por motivo" sub={`Cierres · ${rangeLabel}`}>
+            <Card
+              icon="phone volume"
+              title="Por motivo de escalamiento"
+              sub={`Radicadas · ${rangeLabel}${motivoEsc != null ? ' · se muestran todos los motivos para comparar' : ''}`}
+              className="tt-inf-motivos-esc"
+            >
+              <HBars
+                rows={data.por_motivo_escalamiento.map((r) => ({ label: r.motivo, value: r.cantidad }))}
+                color={C.amber}
+                empty="Aún no hay solicitudes radicadas con motivo de escalamiento."
+              />
+            </Card>
+            <Card icon="comment alternate outline" title="Por motivo de cancelación" sub={`Cierres · ${rangeLabel}`}>
               <HBars rows={data.por_motivo.map((r) => ({ label: r.resultado, value: r.cantidad }))} color={C.blue} empty="Aún no hay cierres con motivo." />
             </Card>
             <Card icon="flag checkered" title="Por resultado" sub={`Cierres · ${rangeLabel}`}>
@@ -566,7 +617,7 @@ export default function Informes() {
                         <Table.Cell className="tt-rt-title">
                           {a.full_name}
                           {!a.is_active && <span className="tt-sub"> (inactivo)</span>}
-                          <div className="tt-sub tt-agent-entity">Entidad {a.entidad}</div>
+                          <div className="tt-sub tt-agent-entity">{a.entidad_call ? `${a.entidad_call} · ` : ''}Operación {a.entidad}</div>
                         </Table.Cell>
                         <Table.Cell textAlign="right" data-label="Tomadas">{a.tomadas}</Table.Cell>
                         <Table.Cell textAlign="right" data-label="Cerradas"><strong>{a.cerradas}</strong></Table.Cell>
@@ -611,19 +662,19 @@ export default function Informes() {
             <div className="tt-col">
               <Card
                 icon="sitemap"
-                title="Cola por entidad"
+                title="Cola por operación"
                 sub={
                   data.mixto_enabled
                     ? `${data.asesores_mixto} ${data.asesores_mixto === 1 ? 'asesor Mixto apoya' : 'asesores Mixto apoyan'} todas`
                     : data.asesores_mixto > 0
-                      ? `${data.asesores_mixto} ${data.asesores_mixto === 1 ? 'asesor sigue' : 'asesores siguen'} sin entidad asignada`
+                      ? `${data.asesores_mixto} ${data.asesores_mixto === 1 ? 'asesor sigue' : 'asesores siguen'} sin operación asignada`
                       : 'Estado actual de cada operación'
                 }
               >
                 <Table compact basic="very" unstackable className="tt-rtable tt-rtable-metrics">
                   <Table.Header>
                     <Table.Row>
-                      <Table.HeaderCell>Entidad</Table.HeaderCell>
+                      <Table.HeaderCell>Operación</Table.HeaderCell>
                       <Table.HeaderCell textAlign="right">En cola</Table.HeaderCell>
                       <Table.HeaderCell textAlign="right">En gestión</Table.HeaderCell>
                       <Table.HeaderCell textAlign="right">Por retomar</Table.HeaderCell>

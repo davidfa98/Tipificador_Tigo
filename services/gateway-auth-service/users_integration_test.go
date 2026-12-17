@@ -53,8 +53,9 @@ func testApp(t *testing.T) (*app, context.Context) {
 		t.Fatal(err)
 	}
 	// La base de pruebas puede venir de una versión anterior del esquema.
-	steps := append(dbschema.Common(), dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk,
-		dbschema.HelpDeskMail, dbschema.UserEmail)
+	steps := append(dbschema.Common(), dbschema.Entities()...)
+	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk,
+		dbschema.HelpDeskMail, dbschema.UserEmail, dbschema.PasswordReset)
 	if pending := dbschema.Apply(ctx, pool, steps, time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
@@ -75,6 +76,7 @@ func testApp(t *testing.T) (*app, context.Context) {
 		limiter: ratelimit.New(1000, time.Minute), failures: ratelimit.New(1000, 15*time.Minute),
 		passwords: newPasswordGate(4, 30*time.Second),
 		helpdesk:  newHelpDesk(1000, 0),
+		resets:    testPasswordReset(),
 		cfg: settings{
 			accessTTL: 10 * time.Minute, idleTimeout: 30 * time.Minute, absoluteTimeout: 8 * time.Hour,
 			maxAttempts: 5, lockDuration: 15 * time.Minute,
@@ -190,7 +192,21 @@ func (f *userFixture) addCall(fullName, role string, entidad *int64) (int64, str
 	f.t.Helper()
 	id, _ := f.add(fullName, role, nil, true, "x")
 	f.setEntidad(id, entidad)
+	// Los de Call Center quedan en ABAI; las pruebas de entidades los mueven
+	// con setEntidadCall.
+	if auth.RoleUsesEntidad(role) {
+		abai, _, _ := callEntities(f.t, f.a, f.ctx)
+		f.setEntidadCall(id, &abai)
+	}
 	return id, f.token(id, role, nil)
+}
+
+// setEntidadCall le asigna (o le quita, con nil) la entidad de Call Center.
+func (f *userFixture) setEntidadCall(id int64, entidad *int64) {
+	f.t.Helper()
+	if _, err := f.a.pool.Exec(f.ctx, `UPDATE users SET entidad_call_id = $2::bigint WHERE id = $1::bigint`, id, entidad); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // addStore crea un usuario activo de tienda y devuelve su id y un token.
@@ -437,7 +453,6 @@ func TestListUsersSearchFiltersAndPages(t *testing.T) {
 		grant(t, a, ctx, role, auth.ModuleUsuarios, true)
 	}
 	for nombre, tok := range map[string]string{
-		"el Supervisor Call":   f.token(supCall, auth.RoleSupervisorCall, nil),
 		"el Supervisor Tienda": f.token(supTienda, auth.RoleSupervisorTienda, &propias[0]),
 		"un Asesor Call":       f.token(admin, auth.RoleAsesorCall, nil),
 		"un Asesor Tienda":     f.token(admin, auth.RoleAsesorTienda, &propias[0]),
@@ -524,3 +539,17 @@ func TestLoginOnlyWithCedula(t *testing.T) {
 		t.Fatalf("al ingresar se reinician los intentos fallidos: %d", n)
 	}
 }
+
+// testPasswordReset es la autogestión de contraseña para las pruebas: lo que
+// en producción ocurre después de responder aquí ocurre antes, para poder
+// comprobarlo sin esperas.
+func testPasswordReset() *passwordReset {
+	return &passwordReset{
+		ttl: 15 * time.Minute, perCedula: 3, perIP: 3, mfaAttempts: 5,
+		attempts: ratelimit.New(1000, time.Minute),
+		async:    func(f func()) { f() },
+	}
+}
+
+// testPasswordResetAttempts es un tope de intentos con enlaces de n por minuto.
+func testPasswordResetAttempts(n int) *ratelimit.Limiter { return ratelimit.New(n, time.Minute) }

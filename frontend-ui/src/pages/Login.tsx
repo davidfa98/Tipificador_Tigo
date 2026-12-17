@@ -7,6 +7,7 @@ import AuthShell from '../components/AuthShell';
 import MesaAyuda from '../components/MesaAyuda';
 import Turnstile from '../components/Turnstile';
 import { normalizeCedula } from '../lib/validation';
+import { SolicitarEnlace } from './RecuperarClave';
 
 // Respuestas del segundo paso que obligan a volver a escribir la contraseña.
 const RESTART_CODES = ['mfa_challenge_expired', 'mfa_enrollment_required', 'mfa_already_enrolled', 'account_locked', 'user_inactive'];
@@ -33,6 +34,8 @@ export default function Login() {
   const [siteKey, setSiteKey] = useState<string | null>(null);
   const [token, setToken] = useState('');
   const [widgetRound, setWidgetRound] = useState(0);
+  // Autogestión: pedir por correo un enlace para crear la contraseña.
+  const [forgot, setForgot] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,6 +128,19 @@ export default function Login() {
     );
   }
 
+  if (forgot) {
+    return (
+      <SolicitarEnlace
+        siteKey={siteKey}
+        cedula={username}
+        onBack={() => {
+          setForgot(false);
+          backToPassword(null);
+        }}
+      />
+    );
+  }
+
   const waitingCheck = !!siteKey && !token;
 
   return (
@@ -159,6 +175,11 @@ export default function Login() {
           value={password}
           onChange={(_, d) => setPassword(d.value)}
         />
+        <p className="tt-login-forgot">
+          <button type="button" id="tt-login-olvide" className="tt-link" onClick={() => setForgot(true)}>
+            ¿Olvidaste tu contraseña o estás bloqueado?
+          </button>
+        </p>
         {siteKey && <Turnstile key={widgetRound} siteKey={siteKey} onToken={onToken} />}
         <Message error size="small" content={error} />
         <Button

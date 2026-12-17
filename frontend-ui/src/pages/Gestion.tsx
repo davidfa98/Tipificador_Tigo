@@ -200,13 +200,18 @@ export default function Gestion() {
         subtitle="La cola se atiende de la solicitud más antigua a la más reciente."
       >
         {entidad && (
-          <span className="tt-entidad-chip" title="Las solicitudes que te llegan dependen de tu entidad. La asigna el equipo de accesos.">
+          <span
+            className="tt-entidad-chip"
+            title="Las solicitudes que te llegan dependen de tu operación. La cola se comparte con las demás entidades que la atienden. Las asigna el equipo de accesos."
+          >
             <Icon name="building outline" />
             {sinEntidad
-              ? 'Sin entidad asignada'
-              : todas
-                ? `${user.role === 'ASESOR_CALL' ? 'Entidad Mixto: atiendes' : 'Atiendes'} todas las operaciones`
-                : `Entidad ${entidad}: solo te llegan solicitudes de ${entidad}`}
+              ? 'Sin alcance asignado'
+              : `${user.entidad_call ? `${user.entidad_call} · ` : ''}${
+                  todas
+                    ? `${user.role === 'ASESOR_CALL' ? 'Mixto: atiendes' : 'Atiendes'} todas las operaciones`
+                    : `Operación ${entidad}: solo te llegan solicitudes de ${entidad}`
+                }`}
           </span>
         )}
       </PageHeader>
@@ -341,6 +346,11 @@ export default function Gestion() {
                       <div className="tt-sub">
                         {s.producto} · {s.operacion} · registrada {ago(s.created_at, now)}
                       </div>
+                      {s.motivo_escalamiento && (
+                        <div className="tt-sub tt-list-motivo">
+                          {s.motivo_escalamiento_otro ? `${s.motivo_escalamiento}: ${s.motivo_escalamiento_otro}` : s.motivo_escalamiento}
+                        </div>
+                      )}
                       <div className="tt-list-note">
                         <Icon name="redo" />
                         {s.resultado ?? 'Reabierta'}
@@ -386,6 +396,11 @@ export default function Gestion() {
                       <div className="tt-sub">
                         {s.producto} · {s.operacion} · {s.tienda}
                       </div>
+                      {s.motivo_escalamiento && (
+                        <div className="tt-sub tt-list-motivo">
+                          {s.motivo_escalamiento_otro ? `${s.motivo_escalamiento}: ${s.motivo_escalamiento_otro}` : s.motivo_escalamiento}
+                        </div>
+                      )}
                       <div className="tt-sub-semaforo">
                         <Semaforo createdAt={s.created_at} now={now} />
                       </div>

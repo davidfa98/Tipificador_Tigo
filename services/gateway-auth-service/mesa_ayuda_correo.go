@@ -440,6 +440,8 @@ type mailData struct {
 	Nota       string
 	Parrafos   []string
 	Boton      string
+	// BotonTexto es el texto del botón; vacío es "Ingresar a la plataforma".
+	BotonTexto string
 	Pie        string
 }
 
@@ -568,16 +570,16 @@ var mailHTML = htmltemplate.Must(htmltemplate.New("aviso").Parse(`<!DOCTYPE html
 <tr><td style="padding:26px 28px 6px;">
 <p style="margin:0 0 12px;font-size:16px;">Hola, {{.Nombre}}:</p>
 <p style="margin:0 0 18px;font-size:15px;line-height:1.5;">{{.Intro}}</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f5fb;border-radius:12px;">
+{{if .Caso}}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f5fb;border-radius:12px;">
 <tr><td style="padding:16px 18px;">
 <div style="font-size:12px;color:#5b6180;text-transform:uppercase;letter-spacing:0.5px;">Número de caso</div>
 <div style="font-size:26px;font-weight:bold;color:#0119B9;margin:2px 0 10px;">{{.Caso}}</div>
 {{range .Datos}}<div style="font-size:14px;margin:4px 0;line-height:1.4;"><span style="color:#5b6180;">{{.Etiqueta}}:</span> <strong>{{.Valor}}</strong></div>
 {{end}}</td></tr>
-</table>
+</table>{{end}}
 {{if .Nota}}<div style="margin:18px 0 0;padding:14px 16px;border-left:4px solid #00C9F4;background:#effbfe;border-radius:8px;font-size:14px;line-height:1.5;white-space:pre-line;"><div style="font-size:12px;color:#5b6180;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;white-space:normal;">{{.NotaTitulo}}</div>{{.Nota}}</div>
 {{end}}{{range .Parrafos}}<p style="margin:18px 0 0;font-size:15px;line-height:1.5;">{{.}}</p>
-{{end}}{{if .Boton}}<p style="margin:22px 0 4px;"><a href="{{.Boton}}" style="display:inline-block;background:#0119B9;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;padding:12px 22px;border-radius:10px;">Ingresar a la plataforma</a></p>
+{{end}}{{if .Boton}}<p style="margin:22px 0 4px;"><a href="{{.Boton}}" style="display:inline-block;background:#0119B9;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;padding:12px 22px;border-radius:10px;">{{if .BotonTexto}}{{.BotonTexto}}{{else}}Ingresar a la plataforma{{end}}</a></p>
 {{end}}<div style="margin:22px 0 6px;padding:12px 14px;border-left:4px solid #FFBF01;background:#fff8e1;border-radius:8px;font-size:13px;line-height:1.5;color:#3d2c00;"><strong>Por tu seguridad:</strong> ` + mailSecurity + `</div>
 </td></tr>
 <tr><td style="padding:14px 28px 24px;font-size:12px;line-height:1.5;color:#7a7f99;">` + mailNoReply + `{{if .Pie}} {{.Pie}}{{end}}</td></tr>
@@ -595,15 +597,15 @@ Hola, {{.Nombre}}:
 
 {{.Intro}}
 
-Número de caso: {{.Caso}}
-{{range .Datos}}{{.Etiqueta}}: {{.Valor}}
+{{if .Caso}}Número de caso: {{.Caso}}
+{{end}}{{range .Datos}}{{.Etiqueta}}: {{.Valor}}
 {{end}}{{if .Nota}}
 {{.NotaTitulo}}:
 {{.Nota}}
 {{end}}{{range .Parrafos}}
 {{.}}
 {{end}}{{if .Boton}}
-Ingresar a la plataforma: {{.Boton}}
+{{if .BotonTexto}}{{.BotonTexto}}{{else}}Ingresar a la plataforma{{end}}: {{.Boton}}
 {{end}}
 Por tu seguridad: ` + mailSecurity + `
 

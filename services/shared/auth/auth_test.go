@@ -16,10 +16,12 @@ import (
 func TestCreationMatrix(t *testing.T) {
 	operativos := []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda}
 	allowed := map[string][]string{
-		RoleAdministrador:    AllRoles,
-		RoleLider:            operativos,
-		RoleBack:             operativos,
-		RoleSupervisorCall:   {},
+		RoleAdministrador: AllRoles,
+		RoleLider:         operativos,
+		RoleBack:          operativos,
+		// El Supervisor Call solo crea Asesores Call (los de su entidad: ese
+		// límite lo aplica gateway-auth-service).
+		RoleSupervisorCall:   {RoleAsesorCall},
 		RoleSupervisorTienda: {},
 		RoleAsesorCall:       {},
 		RoleAsesorTienda:     {},
@@ -63,7 +65,7 @@ func TestDefaultMatrixByRole(t *testing.T) {
 		RoleAdministrador:    AllModules,
 		RoleLider:            {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
 		RoleBack:             {ModuleUsuarios},
-		RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes},
+		RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 		RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes},
 		RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},
 		RoleAsesorTienda:     {ModuleFormulario, ModuleBusqueda},
@@ -80,8 +82,15 @@ func TestDefaultMatrixByRole(t *testing.T) {
 			conUsuarios = append(conUsuarios, role)
 		}
 	}
-	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleLider, RoleBack}) {
-		t.Errorf("solo el Administrador, el Líder y el Back de Accesos administran usuarios: %v", conUsuarios)
+	if !slices.Equal(conUsuarios, []string{RoleAdministrador, RoleLider, RoleBack, RoleSupervisorCall}) {
+		t.Errorf("administran usuarios el Administrador, el Líder, el Back de Accesos y el Supervisor Call: %v", conUsuarios)
+	}
+	// Sin límite de entidad, solo los tres primeros.
+	for _, role := range AllRoles {
+		want := role == RoleAdministrador || role == RoleLider || role == RoleBack
+		if got := ManagesAllUsers(role); got != want {
+			t.Errorf("ManagesAllUsers(%s) = %v, se esperaba %v", role, got, want)
+		}
 	}
 }
 
@@ -135,7 +144,7 @@ func TestLockedCellsWinOverTheMatrix(t *testing.T) {
 	fijas := map[string]map[string]bool{
 		RoleBack: {ModuleFormulario: false, ModuleGestion: false, ModuleBusqueda: false, ModuleInformes: false,
 			ModuleUsuarios: true, ModuleCatalogos: false},
-		RoleSupervisorCall:   {ModuleUsuarios: false},
+		RoleSupervisorCall:   {},
 		RoleSupervisorTienda: {ModuleGestion: false, ModuleUsuarios: false},
 		RoleAsesorCall:       {ModuleUsuarios: false},
 		RoleAsesorTienda:     {ModuleGestion: false, ModuleUsuarios: false},
@@ -162,10 +171,10 @@ func TestLockedCellsWinOverTheMatrix(t *testing.T) {
 			}
 		}
 	}
-	// El Líder es el único, fuera del Administrador, al que el módulo Usuarios
-	// se le puede dar o quitar desde la matriz.
+	// El Líder y el Supervisor Call son los únicos, fuera del Administrador, a
+	// los que el módulo Usuarios se les puede dar o quitar desde la matriz.
 	for _, role := range AllRoles[1:] {
-		if locked, _ := Locked(role, ModuleUsuarios); locked == (role == RoleLider) {
+		if locked, _ := Locked(role, ModuleUsuarios); locked == (role == RoleLider || role == RoleSupervisorCall) {
 			t.Errorf("Usuarios para %s: casilla fija = %v", role, locked)
 		}
 	}
@@ -260,8 +269,10 @@ func TestGuardEnforcesTheMatrixOnEveryRequest(t *testing.T) {
 		t.Errorf("con uno de los módulos debía pasar, respondió %d", got)
 	}
 	// Control de accesos centralizado: aunque la matriz guardada le marque
-	// Usuarios a un supervisor o a un asesor, el módulo sigue cerrado para él.
-	for _, role := range []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda} {
+	// Usuarios al Supervisor Tienda o a un asesor, el módulo sigue cerrado
+	// para él. El Supervisor Call sí lo puede tener: administra a los
+	// asesores de su entidad.
+	for _, role := range []string{RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda} {
 		matrix[role][ModuleUsuarios] = true
 		if got := callGuard(t, g.RequireModule(ModuleUsuarios, ok), token(Claims{UserID: 6, Role: role})); got != http.StatusForbidden {
 			t.Errorf("%s con Usuarios marcado en la matriz debía responder 403, respondió %d", role, got)

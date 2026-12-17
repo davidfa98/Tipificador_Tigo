@@ -2506,3 +2506,66 @@ code {
   .tt-inf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tt-inf-kpi-value { font-size: 1.6rem; }
 }
+
+/* ---------- Motivo de escalamiento ---------- */
+.tt-escalamiento {
+  background: var(--tt-surface);
+  border-left: 4px solid var(--tt-amber);
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+.tt-escalamiento-otro {
+  font-weight: 600;
+}
+.tt-list-motivo {
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.ui.table td.tt-rt-motivo {
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+.tt-inf-field-motivo {
+  grid-column: span 2;
+}
+@media (max-width: 767px) {
+  .ui.table td.tt-rt-motivo {
+    max-width: none;
+  }
+  .tt-inf-field-motivo {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---------- Entidades de Call Center (Catálogos) ---------- */
+.ui.form .field.tt-cat-alcance {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 10px;
+}
+
+/* ---------- Autogestión de la contraseña (ingreso) ---------- */
+.ui.form .tt-login-forgot {
+  margin: -4px 0 16px;
+  font-size: 0.92rem;
+  text-align: right;
+}
+.tt-link:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ui.icon.message.tt-reset-sent {
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+.ui.icon.message.tt-reset-sent > .icon:not(.close) {
+  font-size: 2em;
+}
+.ui.message.tt-reset-sent p {
+  overflow-wrap: anywhere;
+}
+.tt-login-card > .ui.loader {
+  margin: 12px auto;
+}

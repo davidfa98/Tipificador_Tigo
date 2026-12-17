@@ -118,7 +118,7 @@ jobs:
           cp .env.example .env
           # Las pruebas de abajo hacen muchos ingresos, registros y búsquedas
           # seguidos desde una sola dirección: se suben los límites por minuto.
-          sed -i -E 's/^(LOGIN_RATE_PER_MINUTE|LOGIN_IP_MAX_FAILURES|SEARCH_RATE_PER_MINUTE|SEARCH_DETAIL_RATE_PER_MINUTE|FORM_RATE_PER_MINUTE|FORM_LOOKUP_RATE_PER_MINUTE|HELPDESK_RATE_PER_HOUR)=.*/\1=100000/' .env
+          sed -i -E 's/^(LOGIN_RATE_PER_MINUTE|LOGIN_IP_MAX_FAILURES|SEARCH_RATE_PER_MINUTE|SEARCH_DETAIL_RATE_PER_MINUTE|FORM_RATE_PER_MINUTE|FORM_LOOKUP_RATE_PER_MINUTE|HELPDESK_RATE_PER_HOUR|PASSWORD_RESET_ATTEMPTS_PER_MINUTE)=.*/\1=100000/' .env
           docker compose up -d --build
       - name: Probar la interfaz y el inicio de sesión a través del gateway
         run: |

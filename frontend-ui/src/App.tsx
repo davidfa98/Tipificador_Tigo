@@ -7,6 +7,7 @@ import { homeFor } from './lib/format';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import ChangePassword from './pages/ChangePassword';
+import { RESET_PATH, RestablecerClave } from './pages/RecuperarClave';
 import Formulario from './pages/Formulario';
 import Gestion from './pages/Gestion';
 import Busqueda from './pages/Busqueda';
@@ -76,6 +77,9 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [modules, homePath]);
 
+  // El enlace del correo para crear la contraseña se atiende sin sesión, y
+  // también si en este navegador quedó una abierta: al cambiarla se cierran todas.
+  if (window.location.pathname === RESET_PATH) return <RestablecerClave />;
   if (status === 'loading') return cargando;
   if (status === 'anonymous' || !user) return <Login />;
   // Primer ingreso o contraseña restablecida: no se muestra ningún módulo.

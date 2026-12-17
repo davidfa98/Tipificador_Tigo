@@ -214,7 +214,7 @@ func TestBusquedaSoloEncuentraLoDelAlcance(t *testing.T) {
 		} {
 			code, out, raw := f.get(tok, target)
 			if e, _ := out["error"].(map[string]any); code != http.StatusForbidden || errCode(out) != "scope_unassigned" ||
-				!strings.Contains(e["message"].(string), "entidad") || strings.Contains(raw, "items") {
+				!strings.Contains(e["message"].(string), "operación") || strings.Contains(raw, "items") {
 				t.Errorf("%s sin entidad en %s debía responder 403 scope_unassigned: %d %v", role, target, code, out)
 			}
 		}

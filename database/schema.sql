@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS catalog_items (
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT catalog_items_type_chk CHECK (catalog_type IN (
     'REGIONAL', 'TIENDA', 'OPERACION', 'PRODUCTO', 'TIPO_DOCUMENTO',
-    'RESULTADO_GESTION', 'MOTIVO_CANCELACION')),
+    'RESULTADO_GESTION', 'MOTIVO_CANCELACION', 'MOTIVO_ESCALAMIENTO', 'ENTIDAD')),
   CONSTRAINT catalog_items_code_chk CHECK (code ~ '^[A-Z0-9_]{1,40}$'),
   CONSTRAINT catalog_items_label_chk CHECK (label = btrim(label) AND length(label) BETWEEN 1 AND 80),
   CONSTRAINT catalog_items_estado_chk CHECK (
@@ -819,5 +819,183 @@ BEGIN
   END IF;
   CREATE UNIQUE INDEX IF NOT EXISTS users_email_hash_key
     ON users (email_hash) WHERE email_hash IS NOT NULL;
+END
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 8. Motivo de escalamiento, entidades de Call Center y autogestión de contraseña
+-- -----------------------------------------------------------------------------
+-- Los tres bloques son, letra por letra, los de services/shared/dbschema/entidades.go
+-- (una prueba lo verifica). Se revierten con
+-- database/revertir_motivo_autogestion_entidades.sql.
+
+-- 8.1 Motivo de escalamiento: el catálogo MOTIVO_ESCALAMIENTO (y el tipo
+-- ENTIDAD del bloque siguiente), el motivo y el texto de «otro motivo» en la
+-- solicitud, y el índice de la distribución por motivo de Informes.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'catalog_items_type_chk'
+       AND conrelid = 'catalog_items'::regclass
+       AND pg_get_constraintdef(oid) LIKE '%MOTIVO_ESCALAMIENTO%') THEN
+    ALTER TABLE catalog_items DROP CONSTRAINT IF EXISTS catalog_items_type_chk;
+    ALTER TABLE catalog_items ADD CONSTRAINT catalog_items_type_chk CHECK (catalog_type IN (
+      'REGIONAL', 'TIENDA', 'OPERACION', 'PRODUCTO', 'TIPO_DOCUMENTO',
+      'RESULTADO_GESTION', 'MOTIVO_CANCELACION', 'MOTIVO_ESCALAMIENTO', 'ENTIDAD'));
+  END IF;
+  INSERT INTO catalog_items (catalog_type, code, label, sort_order) VALUES
+    ('MOTIVO_ESCALAMIENTO', 'CORTE_ANTES_DE_OPCION',   'La llamada se corta antes de elegir una opción', 10),
+    ('MOTIVO_ESCALAMIENTO', 'OPCION_NO_RECONOCIDA',    'El sistema no reconoce la opción marcada', 20),
+    ('MOTIVO_ESCALAMIENTO', 'CORTE_AL_PASAR_A_ASESOR', 'La llamada se corta al pasar con el asesor', 30),
+    ('MOTIVO_ESCALAMIENTO', 'CORTE_DESPUES_DE_ASESOR', 'La llamada se corta después de hablar con el asesor', 40),
+    ('MOTIVO_ESCALAMIENTO', 'ASESOR_NO_ESCUCHA',       'El asesor no escucha al cliente', 50),
+    ('MOTIVO_ESCALAMIENTO', 'CORTE_DURANTE_ASESOR',    'La llamada se corta durante la conversación con el asesor', 60),
+    ('MOTIVO_ESCALAMIENTO', 'OTRO_MOTIVO',             'Otro motivo', 70)
+  ON CONFLICT (catalog_type, code) DO NOTHING;
+  ALTER TABLE solicitudes_cancelacion
+    ADD COLUMN IF NOT EXISTS motivo_escalamiento_id   BIGINT REFERENCES catalog_items (id),
+    ADD COLUMN IF NOT EXISTS motivo_escalamiento_otro TEXT;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'solicitudes_motivo_escalamiento_otro_chk'
+       AND conrelid = 'solicitudes_cancelacion'::regclass) THEN
+    ALTER TABLE solicitudes_cancelacion ADD CONSTRAINT solicitudes_motivo_escalamiento_otro_chk CHECK (
+      motivo_escalamiento_otro IS NULL
+      OR (motivo_escalamiento_id IS NOT NULL
+          AND motivo_escalamiento_otro = btrim(motivo_escalamiento_otro)
+          AND length(motivo_escalamiento_otro) BETWEEN 1 AND 200));
+  END IF;
+  CREATE INDEX IF NOT EXISTS solicitudes_motivo_escalamiento_idx
+    ON solicitudes_cancelacion (motivo_escalamiento_id, created_at)
+    WHERE motivo_escalamiento_id IS NOT NULL;
+END
+$$;
+
+-- 8.2 Entidades de Call Center (ABAI, Emtelco, Tigo): la empresa de cada
+-- Asesor Call y Supervisor Call. La operación (Tigo, Coltel) sigue decidiendo
+-- qué solicitudes le caen a cada usuario; la entidad decide qué gestiones,
+-- agentes e informes ve. La solicitud toma la entidad del asesor asignado con
+-- un disparador; sin asesor está en la cola compartida.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE catalog_items ADD COLUMN IF NOT EXISTS alcance_general BOOLEAN NOT NULL DEFAULT FALSE;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'catalog_items_alcance_general_chk'
+       AND conrelid = 'catalog_items'::regclass) THEN
+    ALTER TABLE catalog_items ADD CONSTRAINT catalog_items_alcance_general_chk CHECK (
+      NOT alcance_general OR catalog_type = 'ENTIDAD');
+  END IF;
+  INSERT INTO catalog_items (catalog_type, code, label, sort_order, alcance_general) VALUES
+    ('ENTIDAD', 'ABAI',    'ABAI',    10, FALSE),
+    ('ENTIDAD', 'EMTELCO', 'Emtelco', 20, FALSE),
+    ('ENTIDAD', 'TIGO',    'Tigo',    30, TRUE)
+  ON CONFLICT (catalog_type, code) DO NOTHING;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS entidad_call_id BIGINT REFERENCES catalog_items (id);
+  CREATE INDEX IF NOT EXISTS users_entidad_call_idx
+    ON users (entidad_call_id) WHERE entidad_call_id IS NOT NULL;
+  ALTER TABLE solicitudes_cancelacion
+    ADD COLUMN IF NOT EXISTS entidad_call_id BIGINT REFERENCES catalog_items (id);
+  CREATE INDEX IF NOT EXISTS solicitudes_entidad_call_idx
+    ON solicitudes_cancelacion (entidad_call_id, created_at)
+    WHERE entidad_call_id IS NOT NULL;
+  CREATE OR REPLACE FUNCTION set_solicitud_entidad_call() RETURNS trigger
+  LANGUAGE plpgsql
+  AS $f$
+  BEGIN
+    IF NEW.assigned_agent_id IS NULL THEN
+      NEW.entidad_call_id := NULL;
+    ELSE
+      NEW.entidad_call_id := (SELECT u.entidad_call_id FROM users u WHERE u.id = NEW.assigned_agent_id);
+    END IF;
+    RETURN NEW;
+  END;
+  $f$;
+  DROP TRIGGER IF EXISTS solicitudes_set_entidad_call ON solicitudes_cancelacion;
+  CREATE TRIGGER solicitudes_set_entidad_call
+    BEFORE INSERT OR UPDATE OF assigned_agent_id ON solicitudes_cancelacion
+    FOR EACH ROW EXECUTE FUNCTION set_solicitud_entidad_call();
+  CREATE TABLE IF NOT EXISTS schema_marks (
+    name       TEXT        NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT schema_marks_pkey PRIMARY KEY (name)
+  );
+  ALTER TABLE schema_marks ENABLE ROW LEVEL SECURITY;
+  IF NOT EXISTS (SELECT 1 FROM schema_marks WHERE name = 'entidades_call') THEN
+    UPDATE users
+       SET entidad_call_id = (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND code = 'ABAI')
+     WHERE role IN ('SUPERVISOR_CALL', 'ASESOR_CALL') AND entidad_call_id IS NULL;
+    UPDATE solicitudes_cancelacion s
+       SET entidad_call_id = u.entidad_call_id
+      FROM users u
+     WHERE u.id = s.assigned_agent_id AND u.entidad_call_id IS NOT NULL
+       AND s.entidad_call_id IS NULL;
+    IF to_regclass('role_permissions') IS NOT NULL THEN
+      INSERT INTO role_permissions (role, module, allowed) VALUES ('SUPERVISOR_CALL', 'USUARIOS', TRUE)
+      ON CONFLICT (role, module) DO UPDATE SET allowed = TRUE, updated_at = now();
+    END IF;
+    INSERT INTO schema_marks (name) VALUES ('entidades_call');
+  END IF;
+END
+$$;
+
+-- 8.3 Autogestión de contraseña: enlaces de un solo uso (solo se guarda la
+-- huella del token) y su auditoría, de la que sale el límite de solicitudes.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE TABLE IF NOT EXISTS password_resets (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id     BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    token_hash  TEXT        NOT NULL,
+    intentos    INTEGER     NOT NULL DEFAULT 0,
+    ip          TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL,
+    used_at     TIMESTAMPTZ,
+    revoked_at  TIMESTAMPTZ,
+    CONSTRAINT password_resets_token_chk CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT password_resets_vence_chk CHECK (expires_at > created_at),
+    CONSTRAINT password_resets_ip_chk CHECK (ip IS NULL OR length(ip) <= 64)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS password_resets_token_key
+    ON password_resets (token_hash);
+  CREATE UNIQUE INDEX IF NOT EXISTS password_resets_vigente_key
+    ON password_resets (user_id) WHERE used_at IS NULL AND revoked_at IS NULL;
+  CREATE INDEX IF NOT EXISTS password_resets_created_idx
+    ON password_resets (created_at);
+  ALTER TABLE password_resets ENABLE ROW LEVEL SECURITY;
+  CREATE TABLE IF NOT EXISTS password_reset_audit (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id     BIGINT      REFERENCES users (id) ON DELETE SET NULL,
+    cedula_hash TEXT,
+    accion      TEXT        NOT NULL,
+    detalle     TEXT,
+    ip          TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT password_reset_audit_accion_chk CHECK (accion IN (
+      'SOLICITUD', 'SOLICITUD_LIMITE', 'ENLACE_ENVIADO', 'ENVIO_FALLIDO', 'SIN_CORREO',
+      'SIN_USUARIO', 'USUARIO_INACTIVO', 'ENLACE_INVALIDO', 'VERIFICACION_FALLIDA',
+      'CONTRASENA_CAMBIADA', 'CUENTA_DESBLOQUEADA')),
+    CONSTRAINT password_reset_audit_cedula_chk CHECK (
+      cedula_hash IS NULL OR cedula_hash ~ '^[0-9a-f]{32}$'),
+    CONSTRAINT password_reset_audit_detalle_chk CHECK (detalle IS NULL OR length(detalle) <= 300),
+    CONSTRAINT password_reset_audit_ip_chk CHECK (ip IS NULL OR length(ip) <= 64)
+  );
+  CREATE INDEX IF NOT EXISTS password_reset_audit_cedula_idx
+    ON password_reset_audit (cedula_hash, created_at) WHERE accion = 'SOLICITUD';
+  CREATE INDEX IF NOT EXISTS password_reset_audit_ip_idx
+    ON password_reset_audit (ip, created_at) WHERE accion = 'SOLICITUD';
+  CREATE INDEX IF NOT EXISTS password_reset_audit_user_idx
+    ON password_reset_audit (user_id, created_at DESC) WHERE user_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS password_reset_audit_created_idx
+    ON password_reset_audit (created_at);
+  ALTER TABLE password_reset_audit ENABLE ROW LEVEL SECURITY;
 END
 $$;

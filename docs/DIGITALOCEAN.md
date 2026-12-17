@@ -199,6 +199,12 @@ solicitudes: entra como Administrador a **Usuarios**, filtra por "Sin entidad" y
 asígnale Tigo o Coltel a cada uno. El archivo
 [`database/usuarios_en_mixto.sql`](../database/usuarios_en_mixto.sql) los lista.
 
+Cada usuario de Call Center lleva además su **entidad de Call Center** (ABAI,
+Emtelco o Tigo). Los que ya existían al actualizar quedan en ABAI; los que
+cargues después con esos archivos quedan sin entidad y no ven solicitudes hasta
+que se la pongas en **Usuarios > Editar**. Las entidades las administra el
+Administrador en **Catálogos > Entidades de Call Center**.
+
 ## Paso 8. Prueba de carga antes de abrir la operación
 
 Simula 200 usuarios conectados y 10 registros por segundo contra el despliegue

@@ -67,6 +67,18 @@ export function SolicitudData({ s }: { s: Solicitud }) {
           Datos del cliente ocultos por protección de datos. Los ve completos el asesor que tiene tomada la solicitud.
         </p>
       )}
+      {s.motivo_escalamiento && (
+        <div className="tt-escalamiento">
+          <div className="tt-field-label">Motivo de escalamiento</div>
+          {s.motivo_escalamiento_otro ? (
+            <>
+              {s.motivo_escalamiento}: <span className="tt-escalamiento-otro">{s.motivo_escalamiento_otro}</span>
+            </>
+          ) : (
+            s.motivo_escalamiento
+          )}
+        </div>
+      )}
       <div className="tt-contactos">
         <Phone label="Contacto 1" phone={s.numero_contacto_1} />
         {s.numero_contacto_2 && <Phone label="Contacto 2" phone={s.numero_contacto_2} />}
@@ -79,8 +91,9 @@ export function SolicitudData({ s }: { s: Solicitud }) {
         <Field label="Regional">{s.regional}</Field>
         <Field label="Tienda">{s.tienda}</Field>
         <Field label="Asesor de gestión">{s.assigned_agent ?? 'Sin asignar'}</Field>
+        <Field label="Entidad de gestión">{s.entidad_call ?? (s.assigned_agent ? '—' : 'Sin tomar')}</Field>
         <Field label="Resultado">{s.resultado ?? '—'}</Field>
-        <Field label="Motivo">{s.motivo ?? '—'}</Field>
+        <Field label="Motivo de cancelación">{s.motivo ?? '—'}</Field>
         <Field label="Fecha de cierre">{formatDateTime(s.managed_at)}</Field>
       </dl>
       {s.observaciones_gestion && (

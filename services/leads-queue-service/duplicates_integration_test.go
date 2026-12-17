@@ -38,10 +38,13 @@ func clientForm(t *testing.T, a *app, ctx context.Context) (form formrules.Norma
 		       (SELECT id FROM catalog_items WHERE catalog_type = 'OPERACION' AND is_active ORDER BY id LIMIT 1),
 		       (SELECT array_agg(id ORDER BY id) FROM catalog_items WHERE catalog_type = 'PRODUCTO' AND is_active),
 		       (SELECT array_agg(id ORDER BY code) FROM catalog_items
-		         WHERE catalog_type = 'TIPO_DOCUMENTO' AND code IN ('CC', 'CE') AND is_active)
+		         WHERE catalog_type = 'TIPO_DOCUMENTO' AND code IN ('CC', 'CE') AND is_active),
+		       (SELECT id FROM catalog_items
+		         WHERE catalog_type = 'MOTIVO_ESCALAMIENTO' AND is_active ORDER BY sort_order LIMIT 1)
 		  FROM catalog_items t
 		 WHERE t.catalog_type = 'TIENDA' AND t.parent_id IS NOT NULL AND t.is_active
-		 ORDER BY t.id LIMIT 1`).Scan(&form.RegionalID, &form.TiendaID, &form.OperacionID, &products, &docTypes)
+		 ORDER BY t.id LIMIT 1`).Scan(&form.RegionalID, &form.TiendaID, &form.OperacionID, &products, &docTypes,
+		&form.MotivoEscalamientoID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +316,7 @@ func TestFormularioEndpointsReportOpenRequest(t *testing.T) {
 			"producto_id": producto, "nombre_cliente": "  maría   peña ", "tipo_documento_id": form.TipoDocumentoID,
 			"numero_documento":  form.NumeroDocumento[:1] + "." + form.NumeroDocumento[1:4] + " " + form.NumeroDocumento[4:],
 			"numero_contacto_1": form.NumeroContacto1, "numero_contacto_2": "", "numero_qr": form.NumeroQR,
+			"motivo_escalamiento_id": form.MotivoEscalamientoID,
 		}
 	}
 	openURL := func(tipo any, doc string) string {

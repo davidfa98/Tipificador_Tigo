@@ -28,15 +28,24 @@ export interface Profile {
    */
   entidad_id: number | null;
   entidad: string | null;
+  /**
+   * Entidad de Call Center a la que pertenece (ABAI, Emtelco, Tigo). Solo
+   * aplica a los roles de Call Center. Si no es la general, el usuario solo ve
+   * lo de su entidad.
+   */
+  entidad_call_id: number | null;
+  entidad_call: string | null;
+  /** true: su entidad de Call Center es la general y ve a todas las demás. */
+  entidad_call_general: boolean;
   /** true: la entidad Mixto está activada en la configuración del servidor. */
   mixto_enabled: boolean;
   /** Umbrales del semáforo de antigüedad y meta del nivel de servicio. */
   semaforo?: SlaConfig;
   must_change_password: boolean;
   /**
-   * Roles que puede crear y administrar en Usuarios. Solo traen alguno el
-   * Administrador, el Líder y el Back de Accesos: el control de accesos está
-   * centralizado.
+   * Roles que puede crear y administrar en Usuarios: todos para el
+   * Administrador, el Líder y el Back de Accesos; solo Asesor Call (de su
+   * entidad) para el Supervisor Call.
    */
   creatable_roles: Role[];
   /** Módulos que la matriz de permisos vigente le da a su rol. */
@@ -143,7 +152,9 @@ export type CatalogType =
   | 'PRODUCTO'
   | 'TIPO_DOCUMENTO'
   | 'RESULTADO_GESTION'
-  | 'MOTIVO_CANCELACION';
+  | 'MOTIVO_CANCELACION'
+  | 'MOTIVO_ESCALAMIENTO'
+  | 'ENTIDAD';
 
 export interface CatalogItem {
   id: number;
@@ -155,6 +166,8 @@ export interface CatalogItem {
   estado_resultante: 'GESTIONADO' | 'RETOMAR' | null;
   is_active: boolean;
   sort_order: number;
+  /** Solo en ENTIDAD: la entidad ve a todas las demás (Tigo). */
+  alcance_general: boolean;
 }
 
 export type Catalogs = Record<CatalogType, CatalogItem[]>;
@@ -166,6 +179,10 @@ export interface FormRules {
   default_document_pattern: string;
   observation_min_length: number;
   observation_max_length: number;
+  /** Largo máximo del texto de «¿Cuál otro motivo?». */
+  escalation_other_max_length: number;
+  /** Código del motivo de escalamiento que pide escribir cuál. */
+  escalation_other_code: string;
 }
 
 export interface Solicitud {
@@ -198,6 +215,14 @@ export interface Solicitud {
   resultado: string | null;
   motivo_id: number | null;
   motivo: string | null;
+  /** Por qué la tienda escaló la solicitud. null en las anteriores al campo. */
+  motivo_escalamiento_id: number | null;
+  motivo_escalamiento: string | null;
+  /** El texto de «¿Cuál otro motivo?», cuando el motivo es Otro motivo. */
+  motivo_escalamiento_otro: string | null;
+  /** Entidad de Call Center que tiene o cerró la gestión. null: sin tomar. */
+  entidad_call_id: number | null;
+  entidad_call: string | null;
   observaciones_gestion: string | null;
   created_by_user_id: number;
   created_by: string;
@@ -272,6 +297,9 @@ export interface UserView {
   /** Entidad: la operación que atiende, en los roles de Call Center. null es sin entidad. */
   entidad_id: number | null;
   entidad: string | null;
+  /** Entidad de Call Center (ABAI, Emtelco, Tigo), en los roles de Call Center. */
+  entidad_call_id: number | null;
+  entidad_call: string | null;
   is_active: boolean;
   must_change_password: boolean;
   locked: boolean;
@@ -332,6 +360,16 @@ export interface Dashboard {
   entidad: string | null;
   /** true: quien consulta está limitado a esa entidad y no puede cambiar el filtro. */
   entidad_fija: boolean;
+  /** Filtro por entidad de Call Center aplicado. null: todas. */
+  entidad_call_id: number | null;
+  entidad_call: string | null;
+  /** true: quien consulta es de un aliado y solo ve su entidad de Call Center. */
+  entidad_call_fija: boolean;
+  /** Filtro por motivo de escalamiento aplicado. null: todos. */
+  motivo_escalamiento_id: number | null;
+  motivo_escalamiento: string | null;
+  /** Radicadas del periodo por motivo de escalamiento. No depende del filtro por motivo. */
+  por_motivo_escalamiento: { id: number; motivo: string; cantidad: number }[];
   mixto_enabled: boolean;
   /** Cola de cada entidad. No depende del filtro; con la entidad fija, solo esa. */
   cola_por_entidad: {
@@ -360,6 +398,8 @@ export interface Dashboard {
     is_active: boolean;
     entidad_id: number | null;
     entidad: string;
+    /** Entidad de Call Center del asesor. */
+    entidad_call: string | null;
     cerradas: number;
     seguimientos: number;
     tomadas: number;
@@ -506,4 +546,23 @@ export interface HelpDeskTray {
   page_size: number;
   /** Los avisos por correo se están enviando (hay proveedor configurado). */
   correo_activo: boolean;
+}
+
+/** Respuesta al pedir el enlace para crear una contraseña nueva. Siempre la misma. */
+export interface PasswordForgotResponse {
+  message: string;
+}
+
+/** Un enlace de contraseña vigente. */
+export interface PasswordResetLink {
+  valid: boolean;
+  /** Hay que dar además el código de la app de verificación. */
+  mfa_required: boolean;
+  expires_at: string;
+}
+
+export interface PasswordResetResponse {
+  message: string;
+  /** La cuenta estaba bloqueada y quedó desbloqueada. */
+  unlocked: boolean;
 }
