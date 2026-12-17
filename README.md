@@ -10,7 +10,9 @@ No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herr
 - [Arquitectura](#arquitectura)
 - [Roles y permisos](#roles-y-permisos)
 - [Verificación en dos pasos](#verificación-en-dos-pasos)
+- [Entidades de Call Center](#entidades-de-call-center)
 - [Mesa de ayuda](#mesa-de-ayuda)
+- [Recuperar la contraseña](#recuperar-la-contraseña)
 - [Reglas de negocio](#reglas-de-negocio)
 - [Ejecutar en local](#ejecutar-en-local)
 - [Pruebas](#pruebas)
@@ -80,6 +82,7 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 ├── database/
 │   ├── schema.sql            Tablas, restricciones e índices
 │   ├── seed_catalogs.sql     Catálogos iniciales
+│   ├── revertir_motivo_autogestion_entidades.sql   Vuelta atrás del motivo, las entidades y los enlaces de contraseña
 │   └── seed_dev_users.sql    Usuarios de prueba (solo local)
 ├── services/                 Microservicios en Go
 │   └── loadtest/             Herramienta de prueba de carga
@@ -102,7 +105,7 @@ Matriz inicial:
 | Administrador | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí | Fijo: sí |
 | Líder | | | Sí | Sí | Sí | Sí |
 | Back de Accesos | Fijo: no | Fijo: no | Fijo: no | Fijo: no | Fijo: sí | Fijo: no |
-| Supervisor Call | | | Sí | Sí | Fijo: no | |
+| Supervisor Call | | | Sí | Sí | Sí | |
 | Supervisor Tienda | | Fijo: no | Sí | Sí | Fijo: no | |
 | Asesor Call Center | | Sí | Sí | | Fijo: no | |
 | Asesor Tienda | Sí | Fijo: no | Sí | | Fijo: no | |
@@ -111,14 +114,14 @@ Las casillas marcadas como fijas no se pueden cambiar, ni desde la pantalla ni l
 
 - **El Administrador siempre conserva acceso total**, para no quedar bloqueado. "Roles y permisos" es exclusivo del Administrador.
 - **Bloqueo duro de gestión:** Asesor Tienda y Supervisor Tienda nunca pueden tomar, actualizar, cerrar, retomar ni reabrir una solicitud. Reciben `403` del backend aunque llamen a la API directamente.
-- **Control de accesos centralizado:** los supervisores y los asesores no administran usuarios. No crean, no editan, no activan ni desactivan y no restablecen contraseñas; reciben `403` del backend aunque llamen a la API directamente.
+- **Control de accesos centralizado:** el Supervisor Tienda y los asesores no tienen el módulo Usuarios. Editar, activar, desactivar y restablecer contraseñas es solo del Administrador, el Líder y el Back de Accesos; cualquier otro recibe `403` del backend aunque llame a la API directamente. El Supervisor Call tiene el módulo solo para crear y consultar a los Asesores Call de su propia entidad (ver [Entidades de Call Center](#entidades-de-call-center)).
 - **El Back de Accesos solo administra usuarios.** Es el rol puntual del equipo que atiende las solicitudes de acceso: no ve solicitudes de clientes, informes ni catálogos.
 
 Además:
 
 - **Correo de cada usuario.** Es obligatorio al crear un usuario y no se repite: dos usuarios no pueden tener el mismo. Se guarda cifrado. Solo lo escriben y lo cambian quienes administran usuarios, nunca el propio usuario, porque ahí le llegan los avisos de la [Mesa de ayuda](#mesa-de-ayuda). Los usuarios creados antes de este cambio, los de prueba de `seed_catalogs.sql` y el Administrador inicial quedan sin correo hasta que se lo pongan en **Usuarios > Editar** (al Administrador se lo pone otro Administrador, porque nadie se administra a sí mismo).
-- **Quién crea usuarios.** Solo el Administrador, el Líder y el Back de Accesos. El Administrador puede quitarle el módulo Usuarios al Líder desmarcando la casilla; a nadie más se le puede dar.
-- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos los roles. El Líder y el Back de Accesos crean y administran supervisores y asesores, de cualquier entidad y regional, pero no a Administradores, Líderes ni otros Back de Accesos: a quienes administran usuarios solo los crea el Administrador. Nadie se administra a sí mismo. El backend rechaza cualquier otro caso con `403`.
+- **Quién crea usuarios.** El Administrador, el Líder y el Back de Accesos, de cualquier entidad y regional. El Supervisor Call, solo Asesores Call de su entidad y su operación. El Administrador puede quitarle el módulo Usuarios al Líder o al Supervisor Call desmarcando la casilla; a nadie más se le puede dar.
+- **Sin escalamiento de privilegios.** Tener el módulo Usuarios no permite crear cualquier rol ni administrar a cualquier usuario. El Administrador crea todos los roles. El Líder y el Back de Accesos crean y administran supervisores y asesores, de cualquier entidad y regional, pero no a Administradores, Líderes ni otros Back de Accesos: a quienes administran usuarios solo los crea el Administrador. Nadie se administra a sí mismo. El Supervisor Call solo crea Asesores Call de su entidad y no cambia a nadie. El backend rechaza cualquier otro caso con `403`.
 - **Cómo se pide un usuario.** Las altas, los cambios, los retiros y los restablecimientos de contraseña se piden al equipo de accesos con el formato de solicitud de accesos (documento de operación, fuera del repositorio), que también fija las políticas de acceso y los tiempos de respuesta (ANS).
 - **El Administrador usa todos los módulos.** Como no pertenece a una tienda, en el Formulario elige la regional y la tienda. Lo que gestione o registre aparece a su nombre en los informes.
 - Un cambio de permisos aplica en el backend en segundos (`PERMISSIONS_CACHE_SECONDS`, 5 por defecto), sin que nadie tenga que salir y volver a entrar. El menú de quien ya está dentro se ajusta solo: de inmediato si intenta usar un módulo que ya no tiene, o en la siguiente renovación de su sesión (máximo 10 minutos).
@@ -126,9 +129,12 @@ Además:
 
 ### Alcance por entidad y por regional
 
-Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve. Lo define su rol junto con su entidad o su regional, y lo aplica el servidor en cada consulta (no solo la pantalla). La administración de usuarios no tiene alcance: quien administra usuarios lo hace para todas las entidades y regionales.
+Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve. Lo define su rol junto con su operación, su entidad de Call Center o su regional, y lo aplica el servidor en cada consulta (no solo la pantalla). El Administrador, el Líder y el Back de Accesos administran usuarios de todas las entidades y regionales.
 
-- **Entidad:** una operación del catálogo (`OPERACION`): Tigo o Coltel. Solo aplica a los roles de Call Center (Asesor Call Center y Supervisor Call).
+> **Cómo se llama cada cosa.** En las pantallas, Tigo o Coltel es la **Operación** del usuario, y ABAI, Emtelco o Tigo es su **Entidad** (la empresa de Call Center a la que pertenece, ver [Entidades de Call Center](#entidades-de-call-center)). En esta sección, "entidad" a secas es la operación: así se llama todavía en la base y en la API (`users.entidad_id`, `?entidad=`), que no cambiaron de nombre para no romper nada.
+
+- **Entidad (operación):** una operación del catálogo (`OPERACION`): Tigo o Coltel. Solo aplica a los roles de Call Center (Asesor Call Center y Supervisor Call).
+- **Entidad de Call Center:** ABAI, Emtelco o Tigo (catálogo `ENTIDAD`). También solo para los roles de Call Center, y se suma a la operación.
 - **Regional:** la de la tienda del usuario (en el catálogo, cada `TIENDA` pertenece a una `REGIONAL`). Solo aplica a los roles de tienda (Asesor Tienda y Supervisor Tienda).
 
 | Rol | Qué solicitudes ve | A quién crea y administra |
@@ -136,18 +142,18 @@ Además del módulo, cada usuario tiene un **alcance**: qué solicitudes ve. Lo 
 | Administrador | Todas | Todos los roles |
 | Líder | Todas | Supervisores y asesores; elige la entidad o la regional de cada uno |
 | Back de Accesos | Ninguna | Supervisores y asesores; elige la entidad o la regional de cada uno |
-| Supervisor Call | Solo las de su entidad (Búsqueda e Informes) | Nadie |
-| Asesor Call Center | Solo las de su entidad (cola, toma manual y automática, retoma y Búsqueda) | Nadie |
+| Supervisor Call | Solo las de su operación y, si es de un aliado, las que gestiona su entidad de Call Center (Búsqueda e Informes) | Crea y consulta Asesores Call de su entidad y su operación. No los edita |
+| Asesor Call Center | Solo las de su operación: la cola compartida y las que gestiona su entidad de Call Center (cola, tomas, retoma y Búsqueda) | Nadie |
 | Supervisor Tienda | Solo las de su regional (Búsqueda e Informes) | Nadie |
 | Asesor Tienda | Solo las de su regional (Búsqueda). Registra solicitudes de cualquier operación | Nadie |
 
 **Solicitudes.** El filtro va en todas las consultas: la cola, las tomas, la retoma, la reapertura, la búsqueda por documento, teléfono, nombre o ID, el detalle con su historial y los informes. Una solicitud fuera del alcance se responde como si no existiera (`404 not_found`), con el mismo mensaje que un número inexistente, para que no se pueda averiguar qué hay en otra entidad o regional probando números.
 
-**Usuarios.** El Líder y el Back de Accesos ven, crean, editan, activan, desactivan y restablecen la contraseña de supervisores y asesores de todas las entidades y regionales. En la pestaña **Mesa de ayuda** atienden los casos de quienes no pueden entrar (ver [Mesa de ayuda](#mesa-de-ayuda)). Al crear eligen la entidad (roles de Call Center) o la regional y la tienda (roles de tienda). Un supervisor o un asesor que llame a `/api/users` recibe `403`, aunque se manipule la petición o alguien le marque la casilla directamente en la base.
+**Usuarios.** El Líder y el Back de Accesos ven, crean, editan, activan, desactivan y restablecen la contraseña de supervisores y asesores de todas las entidades y regionales. En la pestaña **Mesa de ayuda** atienden los casos de quienes no pueden entrar (ver [Mesa de ayuda](#mesa-de-ayuda)). Al crear eligen la entidad y la operación (roles de Call Center) o la regional y la tienda (roles de tienda). El Supervisor Call solo lista y crea Asesores Call de su entidad y su operación. Un Supervisor Tienda o un asesor que llame a `/api/users` recibe `403`, aunque se manipule la petición o alguien le marque la casilla directamente en la base.
 
 **Cambio inmediato.** El alcance se lee de la base en cada petición. Si a un asesor le cambian la entidad, aplica en su siguiente consulta, sin volver a entrar: deja de ver las solicitudes de la entidad anterior, incluidas las que tenía por retomar, que puede asumir otro asesor de esa entidad buscándolas en **Búsqueda**. La gestión que tenga en curso en ese momento sí la puede terminar.
 
-**Informes.** El Supervisor Call ve el informe de su entidad y no puede cambiar el filtro. El Supervisor Tienda ve el de su regional. Líder y Administrador ven todo, con filtro por entidad y la tarjeta "Cola por entidad".
+**Informes.** El Supervisor Call ve el informe de su operación y de su entidad de Call Center, y no puede cambiar esos filtros. El Supervisor Tienda ve el de su regional. Líder y Administrador ven todo, con filtro por entidad, por operación y por motivo de escalamiento, y la tarjeta "Cola por operación".
 
 #### Entidad Mixto (desactivada)
 
@@ -179,6 +185,33 @@ Además de la cédula y la contraseña, la plataforma puede pedir un código de 
 - **Lista de exclusión.** A quien esté en ella no se le pide el código aunque su rol lo exija. El Administrador no puede quedar en la lista.
 - **Reiniciar verificación** (celular perdido o cambiado). Borra el secreto y los códigos de respaldo del usuario, le quita el bloqueo por intentos y cierra sus sesiones. En su siguiente ingreso enrola el celular de nuevo. Un Líder no puede reiniciar la de un Administrador.
 - **Historial.** Al final de la misma pantalla queda quién, cuándo y qué: cambios de los interruptores, altas y bajas en la lista de exclusión, reinicios, enrolamientos y uso de códigos de respaldo (tabla `mfa_audit`).
+
+## Entidades de Call Center
+
+Cada Asesor Call Center y cada Supervisor Call pertenece a una **entidad de Call Center**, además de su operación (Tigo o Coltel). Las entidades son un catálogo en la base (`ENTIDAD`), así que se agregan sin tocar código:
+
+| Entidad | Tipo | Qué ve su gente |
+| --- | --- | --- |
+| ABAI | Aliado de Call Center | Solo lo de ABAI |
+| Emtelco | Aliado de Call Center | Solo lo de Emtelco |
+| Tigo | Entidad general | Todas las entidades |
+
+**Quién las administra.** Solo el Administrador, en **Catálogos > Entidades de Call Center**: crea aliados nuevos, les cambia el nombre, marca cuál es entidad general y las activa o desactiva. El Líder las consulta, pero no las cambia; cualquier otro recibe `403`. Una entidad con usuarios activos no se puede desactivar: primero se pasan a otra en **Usuarios**.
+
+**Reparto de solicitudes: cola compartida.** Una solicitud pendiente no es de ninguna entidad. Le aparece a todos los asesores de su operación (Tigo o Coltel, la regla de siempre), sean de ABAI o de Emtelco, y es de quien la toma primero, por orden de llegada. Al tomarla queda marcada con la entidad de ese asesor (`solicitudes_cancelacion.entidad_call_id`) y desde ese momento el otro aliado ya no la ve ni la toca. Si se devuelve a la cola, vuelve a ser de todos. Si un aliado atiende solo una operación (por ejemplo, ABAI solo Coltel y Emtelco solo Tigo), basta con configurar así a sus usuarios: cada solicitud le llega únicamente al aliado de su operación.
+
+**Qué ve cada quién.**
+
+- **Asesor Call de un aliado:** la cola compartida de su operación y las gestiones de su entidad. Una gestión del otro aliado se le responde como si no existiera (`404`), en Búsqueda, en el detalle y al intentar tomarla, retomarla o reabrirla.
+- **Supervisor Call de un aliado:** informes, agentes, búsquedas y usuarios solo de su entidad. En Informes la entidad viene fija; pedir otra por la API responde `403`. En Usuarios crea y consulta Asesores Call de su entidad y su operación; no los edita, no los desactiva y no les restablece la contraseña (eso sigue en el equipo de accesos y en [Recuperar la contraseña](#recuperar-la-contraseña)), y no ve la bandeja de la mesa de ayuda.
+- **Supervisor Call de la entidad general (Tigo), Líder y Administrador:** ven todas las entidades, con un filtro por entidad en Informes, Usuarios y Búsqueda. El Supervisor Call general sigue limitado a su operación.
+- **Roles de tienda:** no tienen entidad de Call Center; su alcance sigue siendo la regional.
+
+**Reglas al crear o editar usuarios.** Un rol de Call Center lleva siempre entidad y operación. Un Asesor Call es de un aliado, nunca de la entidad general; un Supervisor Call puede ser de un aliado o de la general. Si a un usuario lo pasan de entidad, el cambio aplica en su siguiente consulta y sus gestiones abiertas pasan con él.
+
+**Todo se aplica en el servidor.** El alcance se lee de la base en cada petición, no del token ni de la pantalla: cambiar la dirección o llamar a la API directamente no muestra ni deja tocar nada de otra entidad. Un Asesor Call o un Supervisor Call sin entidad asignada no ve solicitudes ni informes hasta que se la asignen.
+
+**Al actualizar desde una versión anterior** los usuarios de Call Center que ya existían quedan en ABAI, una sola vez, para que nadie pierda el acceso. Los de Emtelco se pasan después desde **Usuarios > Editar** (ver [Actualizar la versión](#actualizar-la-versión)).
 
 ## Mesa de ayuda
 
@@ -249,8 +282,31 @@ Sin `RESEND_API_KEY` no se envía nada: los casos llegan igual, la bandeja avisa
 - Tope de `HELPDESK_MAIL_PER_ADDRESS` (3) avisos de recibido a un mismo usuario en 24 horas, entre todos los motivos. Pasado el tope el caso llega igual, sin aviso, y su aviso de cierre tampoco sale.
 - El correo no copia lo que escribió la persona: lleva el nombre registrado, el motivo de la lista, los 3 últimos dígitos del celular que dejó y datos del caso. Sigue valiendo el límite por dirección IP y el tope diario del formulario.
 
+## Recuperar la contraseña
+
+En la pantalla de ingreso, el enlace **¿Olvidaste tu contraseña o estás bloqueado?** deja que cada persona cree su contraseña nueva sin esperar a la mesa de ayuda. También quita el bloqueo por intentos fallidos.
+
+1. Pide **solo la cédula**. La respuesta es siempre la misma, exista o no la cédula y tenga o no correo: "Si la cédula tiene un correo registrado, te llegará un enlace…". El trabajo que depende de la cuenta se hace después de responder, así que tampoco tarda distinto. Nadie puede usarla para adivinar usuarios.
+2. Al correo registrado del usuario (el que puso el equipo de accesos en **Usuarios**) llega un **enlace de un solo uso que vence en 15 minutos**. En la base solo se guarda la huella (hash) del token; el token completo solo existe en ese correo. Pedir otro enlace anula el anterior, y usarlo lo gasta.
+3. Con el enlace (`/restablecer`), la persona escribe su contraseña nueva, **con las mismas reglas de siempre**. Si tiene activa la verificación en dos pasos, debe dar además el código de su app (los códigos de respaldo no sirven aquí). El token viaja en el fragmento de la dirección, que el navegador no envía al servidor ni a otros sitios, y la pantalla lo quita de la barra en cuanto lo lee.
+4. Al cambiarla **se cierran todas sus sesiones abiertas**, se quita el bloqueo si lo tenía y le llega un correo de aviso: "Tu contraseña fue cambiada. Si no fuiste tú, contacta la mesa de ayuda".
+
+**Si la cédula no tiene correo registrado** (o la cuenta está desactivada) no se envía nada. El mensaje, que es el mismo para todos, invita a escribir a la [Mesa de ayuda](#mesa-de-ayuda), cuyo botón queda en la misma pantalla.
+
+**Límites.**
+
+- `PASSWORD_RESET_PER_HOUR` (3) solicitudes por cédula por hora y `PASSWORD_RESET_IP_PER_HOUR` (3) por dirección IP por hora. Pasado el límite la respuesta no cambia: simplemente no sale otro correo. Se cuentan en la base, así que valen igual con varias copias del servicio. Una sede completa sale a internet por una sola dirección: sube el de la IP si su gente llega al tope.
+- `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20) intentos de usar un enlace por dirección IP por minuto. Además, un enlace se anula a los pocos intentos fallidos del código de dos pasos.
+- `PASSWORD_RESET_MINUTES` (15) es la vigencia del enlace.
+- La misma verificación anti-bot del ingreso (Turnstile), si está activa, y solo se acepta el envío desde la propia interfaz.
+
+**Auditoría.** Cada paso queda en `password_reset_audit`, con fecha, dirección IP y resultado: solicitud, límite alcanzado, enlace enviado o envío fallido, cédula sin usuario, sin correo o inactiva, enlace inválido, verificación fallida, contraseña cambiada y cuenta desbloqueada. La cédula de una solicitud se guarda como huella, no en claro.
+
+**Correos.** Usan la misma plataforma (Resend) y la misma plantilla de la mesa de ayuda, con `RESEND_API_KEY`, `MAIL_FROM` y `APP_PUBLIC_URL`. Sin `RESEND_API_KEY` o sin `APP_PUBLIC_URL` no se envía ningún enlace (queda en la auditoría como envío fallido) y la pantalla responde igual: en ese caso la recuperación la sigue atendiendo la mesa de ayuda.
+
 ## Reglas de negocio
 
+- **Motivo de escalamiento:** al registrar una solicitud la tienda elige por qué la escala al Call Center. Es obligatorio y sale de un catálogo en la base (`MOTIVO_ESCALAMIENTO`, se administra en **Catálogos**). Con "Otro motivo" aparece el campo obligatorio "¿Cuál otro motivo?" (máximo 200 caracteres, texto normalizado); con cualquier otro motivo ese texto no se guarda. El motivo se ve en Gestión, en Búsqueda, en el detalle y en el historial de la solicitud, y en Informes hay una distribución por motivo y un filtro por motivo. Las solicitudes anteriores al cambio quedan sin motivo.
 - **Cola FIFO:** las solicitudes pendientes se atienden de la más antigua a la más reciente (`created_at`, luego `id`).
 - **Toma automática:** asigna de forma atómica la pendiente más antigua con `FOR UPDATE SKIP LOCKED`. Dos asesores nunca reciben la misma.
 - **Toma manual:** el asesor elige una de la cola. Si otro la tomó primero recibe un aviso claro.
@@ -293,11 +349,12 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 | `1000000001` | Administrador |
 | `1000000002` | Líder |
 | `1000000010` | Back de Accesos |
-| `1000000003` | Supervisor Call, entidad Tigo |
-| `1000000009` | Supervisor Call, entidad Coltel |
+| `1000000003` | Supervisor Call, Emtelco, operación Tigo |
+| `1000000009` | Supervisor Call, ABAI, operación Coltel |
+| `1000000011` | Supervisor Call de la entidad general (Tigo), operación Tigo: ve todas las entidades |
 | `1000000004` | Supervisor Tienda (Bogota, regional Bogota) |
-| `1000000005` | Asesor Call Center, entidad Coltel |
-| `1000000006` | Asesor Call Center, entidad Tigo |
+| `1000000005` | Asesor Call Center, ABAI, operación Coltel |
+| `1000000006` | Asesor Call Center, Emtelco, operación Tigo |
 | `1000000007` | Asesor Tienda (Bogota, regional Bogota) |
 | `1000000008` | Asesor Tienda (Medellin, regional Norte) |
 
@@ -408,6 +465,15 @@ El despliegue falla a propósito mientras esas variables tengan el texto `REEMPL
 
 Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base al arrancar (tablas de permisos, entidad por usuario y columnas de cifrado); no hay que ejecutar SQL a mano. `.do/app.yaml` solo se usa cuando se pega en el panel: si una versión trae variables nuevas, agrégalas en **Settings** antes de fusionarla.
 
+**Si la base viene de una versión anterior al motivo de escalamiento, las entidades de Call Center y la recuperación de contraseña:**
+
+1. No hay SQL manual. Al arrancar, los servicios crean los catálogos `MOTIVO_ESCALAMIENTO` y `ENTIDAD` con sus valores, las columnas y los índices nuevos, y las tablas `password_resets` y `password_reset_audit`. Los pasos son idempotentes: se pueden repetir sin daño.
+2. Los Asesores Call y Supervisores Call que ya existían quedan en **ABAI**, una sola vez. Después de desplegar, pasa a Emtelco (o a Tigo, la entidad general, si es un Supervisor Call que debe ver todo) a quienes corresponda, en **Usuarios > Editar**.
+3. El Supervisor Call recibe el módulo Usuarios, una sola vez, para crear y consultar asesores de su entidad. Si no lo quieres, el Administrador lo desmarca en **Usuarios > Roles y permisos**.
+4. Variables nuevas, todas opcionales y solo de `gateway-auth-service`: `PASSWORD_RESET_MINUTES` (15), `PASSWORD_RESET_PER_HOUR` (3), `PASSWORD_RESET_IP_PER_HOUR` (3) y `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20). Para que salgan los enlaces deben estar `RESEND_API_KEY` y `APP_PUBLIC_URL`, las mismas de los avisos de la mesa de ayuda.
+5. Las solicitudes anteriores quedan sin motivo de escalamiento y, si están pendientes, en la cola compartida. Las que ya estaban en gestión o cerradas quedan con la entidad del asesor que las tiene o las cerró.
+6. Para volver a la versión anterior basta desplegarla: ignora las columnas y tablas nuevas, y no hay que tocar la base. Solo si además quieres quitar esos cambios de la base, ejecuta después `database/revertir_motivo_autogestion_entidades.sql`. **Ese archivo borra datos** (los motivos registrados, la entidad de cada usuario y gestión, y la auditoría de contraseñas): léelo antes. Se puede ejecutar más de una vez, y al final muestra una verificación que debe dar cero en sus cuatro filas.
+
 **Si la base viene de una versión anterior al alcance por entidad y regional** (no aplica a una base recién creada), antes de desplegar esa versión:
 
 1. Ejecuta `database/usuarios_en_mixto.sql` en la base de producción. Solo lista: no cambia nada.
@@ -496,6 +562,8 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 - **Cabeceras de seguridad** en toda respuesta de la API (`nosniff`, `X-Frame-Options: DENY`, política de contenido que no permite cargar nada ni mostrarse en un marco, `Cross-Origin-Resource-Policy`). La interfaz no pide nada a terceros y se niega a mostrarse dentro de un marco de otra página.
 - **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de intentos por minuto por dirección IP (20 por defecto, 120 por copia en producción); bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
 - **Límite de envíos:** cada usuario puede registrar hasta 10 solicitudes por minuto en el formulario y hacer hasta 30 búsquedas por minuto. Al pasarse recibe `429` y un aviso para esperar.
+- **Recuperación de contraseña sin abrir huecos en el ingreso:** pedir el enlace responde siempre lo mismo, exista o no la cédula; el enlace es de un solo uso, vence en 15 minutos y en la base solo queda su huella; exige el código de dos pasos a quien lo tiene activo; cierra todas las sesiones al cambiar la contraseña y avisa por correo; con límites por cédula y por dirección IP, y auditoría de cada paso. Ver [Recuperar la contraseña](#recuperar-la-contraseña).
+- **Alcance por entidad de Call Center en el servidor:** un aliado (ABAI, Emtelco) no ve ni toca gestiones, agentes, informes ni usuarios de otro, aunque cambie la dirección o llame a la API directamente. Ver [Entidades de Call Center](#entidades-de-call-center).
 - **Mesa de ayuda sin abrir huecos en el ingreso:** el formulario público solo guarda un caso. No dice si una cédula tiene cuenta, no cambia ninguna cuenta y tiene límite de envíos por dirección IP, tope diario y un solo caso abierto por persona y motivo. Ver [Mesa de ayuda](#mesa-de-ayuda).
 - **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
 - **Datos ocultos según el caso:** la cédula y los teléfonos salen del servidor ya ocultos (solo los últimos 3 dígitos) en Búsqueda, en la cola y en los listados, para todos los roles. Solo el asesor que tiene tomada una solicitud recibe sus datos completos.
