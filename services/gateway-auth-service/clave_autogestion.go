@@ -43,7 +43,7 @@ import (
 //     anula al pedir otro. Usarlo es una sola sentencia condicionada: dos
 //     intentos simultáneos con el mismo enlace no pasan los dos.
 //   - Límite de PASSWORD_RESET_PER_HOUR (3) solicitudes por cédula y de
-//     PASSWORD_RESET_IP_PER_HOUR (3) por dirección IP en una hora. Se cuenta
+//     PASSWORD_RESET_IP_PER_HOUR (20) por dirección IP en una hora. Se cuenta
 //     en la base, así que vale para todas las copias del servicio.
 //   - La contraseña nueva cumple las mismas reglas de siempre. Quien tiene
 //     enrolada la verificación en dos pasos debe dar además el código de su
@@ -99,7 +99,7 @@ func newPasswordReset() *passwordReset {
 	return &passwordReset{
 		ttl:         config.Minutes("PASSWORD_RESET_MINUTES", 15),
 		perCedula:   config.Int("PASSWORD_RESET_PER_HOUR", 3),
-		perIP:       config.Int("PASSWORD_RESET_IP_PER_HOUR", 3),
+		perIP:       config.Int("PASSWORD_RESET_IP_PER_HOUR", 20),
 		mfaAttempts: 5,
 		attempts:    ratelimit.New(config.Int("PASSWORD_RESET_ATTEMPTS_PER_MINUTE", 20), time.Minute),
 		async:       func(f func()) { go f() },
@@ -122,6 +122,14 @@ type resetEvent struct {
 }
 
 func (a *app) resetAudit(ctx context.Context, q execer, e resetEvent) error {
+	// Cada desenlace queda también en los registros del servicio, sin la
+	// cédula ni el correo: así se ve en los Runtime Logs qué pasó con una
+	// solicitud sin tener que consultar la base.
+	var uid any
+	if e.UserID != nil {
+		uid = *e.UserID
+	}
+	slog.Info("recuperación de contraseña", "resultado", e.Accion, "detalle", e.Detalle, "usuario", uid)
 	var cedulaHash, detalle, ip *string
 	if e.Cedula != "" {
 		h := a.cipher.Index(pii.Document, e.Cedula)

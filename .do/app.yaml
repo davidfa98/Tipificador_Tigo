@@ -224,7 +224,7 @@ services:
         value: "3"
       - key: PASSWORD_RESET_IP_PER_HOUR
         scope: RUN_TIME
-        value: "3"
+        value: "20"
       # Intentos de usar un enlace por dirección IP y por minuto, por copia.
       - key: PASSWORD_RESET_ATTEMPTS_PER_MINUTE
         scope: RUN_TIME
