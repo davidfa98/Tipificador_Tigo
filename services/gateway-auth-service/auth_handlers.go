@@ -36,17 +36,21 @@ const (
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("contraseña-inexistente"), bcryptCost)
 
 type userRecord struct {
-	ID                 int64
-	Username           string
-	PasswordHash       string
-	FullName           string
-	Role               string
-	TiendaID           *int64
-	Tienda             *string
-	RegionalID         *int64
-	Regional           *string
-	EntidadID          *int64
-	Entidad            *string
+	ID           int64
+	Username     string
+	PasswordHash string
+	FullName     string
+	Role         string
+	TiendaID     *int64
+	Tienda       *string
+	RegionalID   *int64
+	Regional     *string
+	EntidadID    *int64
+	Entidad      *string
+	// Entidad de Call Center (ABAI, Emtelco, Tigo) y si es la general.
+	EntidadCallID      *int64
+	EntidadCall        *string
+	EntidadCallGeneral bool
 	IsActive           bool
 	MustChangePassword bool
 	LockedUntil        *time.Time
@@ -71,6 +75,12 @@ type profile struct {
 	Entidad   *string `json:"entidad"`
 	// MixtoEnabled indica si la entidad Mixto se puede asignar. Con false la
 	// interfaz no la ofrece.
+	// Entidad de Call Center del usuario (ABAI, Emtelco, Tigo). Con
+	// EntidadCallGeneral en true, o sin ser de Call Center, ve todas las
+	// entidades y puede filtrar por una; si no, solo ve la suya.
+	EntidadCallID      *int64   `json:"entidad_call_id"`
+	EntidadCall        *string  `json:"entidad_call"`
+	EntidadCallGeneral bool     `json:"entidad_call_general"`
 	MixtoEnabled       bool     `json:"mixto_enabled"`
 	MustChangePassword bool     `json:"must_change_password"`
 	CreatableRoles     []string `json:"creatable_roles"`
@@ -99,17 +109,19 @@ type sessionResponse struct {
 const userSelect = `
 SELECT u.id, u.username, u.password_hash, u.full_name, u.role, u.tienda_id, t.label, t.parent_id, r.label,
        u.entidad_id, e.label, u.is_active, u.must_change_password, u.locked_until,
-       u.mfa_secret, u.mfa_enrolled_at IS NOT NULL
+       u.mfa_secret, u.mfa_enrolled_at IS NOT NULL,
+       u.entidad_call_id, ec.label, COALESCE(ec.alcance_general, FALSE)
   FROM users u
   LEFT JOIN catalog_items t ON t.id = u.tienda_id
   LEFT JOIN catalog_items r ON r.id = t.parent_id
-  LEFT JOIN catalog_items e ON e.id = u.entidad_id `
+  LEFT JOIN catalog_items e ON e.id = u.entidad_id
+  LEFT JOIN catalog_items ec ON ec.id = u.entidad_call_id `
 
 func scanUser(row pgx.Row) (userRecord, error) {
 	var u userRecord
 	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.FullName, &u.Role, &u.TiendaID, &u.Tienda,
 		&u.RegionalID, &u.Regional, &u.EntidadID, &u.Entidad, &u.IsActive, &u.MustChangePassword, &u.LockedUntil,
-		&u.MFASecret, &u.MFAEnrolled)
+		&u.MFASecret, &u.MFAEnrolled, &u.EntidadCallID, &u.EntidadCall, &u.EntidadCallGeneral)
 	return u, err
 }
 
@@ -128,6 +140,7 @@ func (a *app) profileOf(ctx context.Context, u userRecord) (profile, error) {
 	}
 	return profile{ID: u.ID, Username: u.Username, FullName: u.FullName, Role: u.Role, TiendaID: u.TiendaID,
 		Tienda: u.Tienda, RegionalID: u.RegionalID, Regional: u.Regional, EntidadID: u.EntidadID, Entidad: u.Entidad,
+		EntidadCallID: u.EntidadCallID, EntidadCall: u.EntidadCall, EntidadCallGeneral: u.EntidadCallGeneral,
 		MixtoEnabled: a.mixto, MustChangePassword: u.MustChangePassword, CreatableRoles: roles,
 		Semaforo: sla.FromEnv(), Modules: matrix.Modules(u.Role)}, nil
 }
@@ -581,6 +594,7 @@ func (a *app) cleanupSessionsLoop(ctx context.Context) {
 			 WHERE expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day'`); err != nil {
 			slog.Error("limpieza de sesiones", "err", err)
 		}
+		a.cleanupPasswordResets(ctx)
 		select {
 		case <-ctx.Done():
 			return

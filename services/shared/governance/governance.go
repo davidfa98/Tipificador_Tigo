@@ -23,6 +23,11 @@ const (
 	PasswordMaxLen     = 72 // límite de bcrypt
 	DefaultDocPattern  = `^[A-Z0-9]{5,15}$`
 	CatalogLabelMaxLen = 80
+	// EscalationOtherMaxLen es el máximo del texto de «¿Cuál otro motivo?».
+	EscalationOtherMaxLen = 200
+	// EscalationOtherCode es el código del motivo de escalamiento que exige
+	// escribir cuál («Otro motivo»).
+	EscalationOtherCode = "OTRO_MOTIVO"
 )
 
 var (
@@ -101,6 +106,19 @@ func NormalizeLabel(s string) string {
 		words[i] = string(r)
 	}
 	return strings.Join(words, " ")
+}
+
+// NormalizeSentence deja un texto corto con forma de frase: sin espacios
+// dobles ni en los extremos y con la primera letra en mayúscula. El resto se
+// respeta como se escribió. Es la forma de los motivos de escalamiento y del
+// texto de «otro motivo».
+func NormalizeSentence(s string) string {
+	s = CollapseSpaces(s)
+	if s == "" {
+		return s
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[size:]
 }
 
 // CodeFromLabel genera el código de catálogo: mayúsculas, sin tildes y con

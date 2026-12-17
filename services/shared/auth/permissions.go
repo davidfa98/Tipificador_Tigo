@@ -42,7 +42,7 @@ type Matrix map[string]map[string]bool
 var defaults = map[string][]string{
 	RoleLider:            {ModuleBusqueda, ModuleInformes, ModuleUsuarios, ModuleCatalogos},
 	RoleBack:             {ModuleUsuarios},
-	RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes},
+	RoleSupervisorCall:   {ModuleBusqueda, ModuleInformes, ModuleUsuarios},
 	RoleSupervisorTienda: {ModuleBusqueda, ModuleInformes},
 	RoleAsesorCall:       {ModuleGestion, ModuleBusqueda},
 	RoleAsesorTienda:     {ModuleFormulario, ModuleBusqueda},
@@ -85,7 +85,7 @@ func LockReason(role, module string) string {
 	case module == ModuleGestion && (role == RoleAsesorTienda || role == RoleSupervisorTienda):
 		return "Bloqueo de seguridad: los roles de tienda no gestionan solicitudes."
 	case module == ModuleUsuarios && len(creatable[role]) == 0:
-		return "Control de accesos centralizado: solo el Administrador, el Líder y el Back de Accesos administran usuarios."
+		return "Control de accesos centralizado: este rol no administra usuarios."
 	}
 	return ""
 }

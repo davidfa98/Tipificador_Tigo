@@ -79,6 +79,14 @@ func (a *app) agentsSummary(ctx context.Context, f scope.Filter) ([]agentSummary
 		}
 		args = append(args, *f.OperacionID)
 	}
+	// Quien está limitado a una entidad de Call Center (un aliado) solo ve a
+	// los asesores de esa entidad, sin excepción: ni siquiera a quien, siendo
+	// de otra, tocó alguna vez una solicitud que hoy está a su alcance.
+	sameEntity := ""
+	if f.EntidadCallID != nil {
+		sameEntity = fmt.Sprintf(" AND u.entidad_call_id = $%d::bigint", first+len(args))
+		args = append(args, *f.EntidadCallID)
+	}
 	rows, err := a.pool.Query(ctx, `
 		SELECT u.id, u.full_name,
 		       CASE WHEN u.role = 'ASESOR_CALL' THEN u.entidad_id END,
@@ -101,7 +109,7 @@ func (a *app) agentsSummary(ctx context.Context, f scope.Filter) ([]agentSummary
 		          FROM solicitudes_cancelacion s
 		         WHERE s.estado_gestion IN ('EN_GESTION', 'RETOMAR')`+whereS+`
 		         GROUP BY s.assigned_agent_id) s ON s.assigned_agent_id = u.id
-		 WHERE u.is_active
+		 WHERE u.is_active`+sameEntity+`
 		   AND ((u.role = 'ASESOR_CALL'
 		         AND (`+attends+` OR h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL))
 		        OR (u.role = 'ADMINISTRADOR' AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL)))

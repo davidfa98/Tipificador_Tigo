@@ -343,15 +343,18 @@ func TestUpgradeAddsPermissionsEntityAndEncryption(t *testing.T) {
 		}
 	}
 	// Control de accesos centralizado: las filas de Usuarios de los dos
-	// supervisores se siembran como en las versiones anteriores, pero no
-	// deciden nada. Con la matriz sembrada solo administran usuarios el
-	// Administrador, el Líder y el Back de Accesos.
+	// supervisores se siembran como en las versiones anteriores. La del
+	// Supervisor Tienda no decide nada; la del Supervisor Call sí, porque
+	// administra a los asesores de su entidad. Con la matriz sembrada
+	// administran usuarios el Administrador, el Líder, el Back de Accesos y
+	// el Supervisor Call.
 	if !seeded[auth.RoleSupervisorTienda][auth.ModuleUsuarios] || !seeded[auth.RoleSupervisorCall][auth.ModuleUsuarios] ||
 		!seeded[auth.RoleLider][auth.ModuleUsuarios] {
 		t.Error("las filas de Usuarios del Líder y de los supervisores debían sembrarse como en la versión anterior")
 	}
 	for _, role := range auth.AllRoles {
-		administra := role == auth.RoleAdministrador || role == auth.RoleLider || role == auth.RoleBack
+		administra := role == auth.RoleAdministrador || role == auth.RoleLider || role == auth.RoleBack ||
+			role == auth.RoleSupervisorCall
 		if seeded.Allowed(role, auth.ModuleUsuarios) != administra {
 			t.Errorf("Usuarios para %s con la matriz sembrada = %v, se esperaba %v", role, !administra, administra)
 		}

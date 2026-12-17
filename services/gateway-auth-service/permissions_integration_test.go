@@ -77,7 +77,10 @@ func (f *userFixture) tokens(tienda *int64) (map[string]string, map[string]int64
 		}
 		id, _ := f.add("Usuario "+f.tag+" "+role, role, store, true, "x")
 		if auth.RoleUsesEntidad(role) {
+			// De Tigo (operación) y de ABAI (entidad de Call Center).
+			abai, _, _ := callEntities(f.t, f.a, f.ctx)
 			f.setEntidad(id, &tigo)
+			f.setEntidadCall(id, &abai)
 		}
 		ids[role] = id
 		toks[role] = f.token(id, role, store)
@@ -164,9 +167,10 @@ func TestMatrizInicialYCasillasFijas(t *testing.T) {
 		}
 	}
 	// Control de accesos centralizado: administran usuarios el Administrador,
-	// el Líder y el Back de Accesos. Los supervisores y los asesores no.
+	// el Líder y el Back de Accesos, y el Supervisor Call a los asesores de su
+	// entidad. El Supervisor Tienda y los asesores no.
 	for role, allowed := range map[string]bool{
-		auth.RoleAdministrador: true, auth.RoleLider: true, auth.RoleBack: true, auth.RoleSupervisorCall: false,
+		auth.RoleAdministrador: true, auth.RoleLider: true, auth.RoleBack: true, auth.RoleSupervisorCall: true,
 		auth.RoleSupervisorTienda: false, auth.RoleAsesorCall: false, auth.RoleAsesorTienda: false,
 	} {
 		if got[role][auth.ModuleUsuarios] != allowed {
@@ -196,8 +200,12 @@ func TestMatrizInicialYCasillasFijas(t *testing.T) {
 			t.Errorf("Gestión debía estar fija y apagada para %s: %v", role, c)
 		}
 	}
-	// Usuarios: fija y apagada para supervisores y asesores, con su explicación.
-	for _, role := range operativos {
+	// Usuarios: fija y apagada para el Supervisor Tienda y los asesores, con
+	// su explicación. La del Supervisor Call se puede dar o quitar.
+	if _, ok := cell(auth.RoleSupervisorCall, auth.ModuleUsuarios); ok {
+		t.Error("Usuarios no debía estar fija para el Supervisor Call")
+	}
+	for _, role := range sinUsuarios {
 		if c, ok := cell(role, auth.ModuleUsuarios); !ok || c["allowed"] != false || c["reason"] == "" {
 			t.Errorf("Usuarios debía estar fija y apagada para %s: %v", role, c)
 		}
@@ -355,7 +363,6 @@ func TestCasillasFijasNoSeCambian(t *testing.T) {
 		{auth.RoleSupervisorTienda, auth.ModuleGestion, true},
 		{auth.RoleAsesorCall, auth.ModuleUsuarios, true},
 		{auth.RoleAsesorTienda, auth.ModuleUsuarios, true},
-		{auth.RoleSupervisorCall, auth.ModuleUsuarios, true},
 		{auth.RoleSupervisorTienda, auth.ModuleUsuarios, true},
 		{auth.RoleBack, auth.ModuleUsuarios, false},
 		{auth.RoleBack, auth.ModuleBusqueda, true},
@@ -379,10 +386,10 @@ func TestCasillasFijasNoSeCambian(t *testing.T) {
 	// Enviar una casilla fija con su valor de siempre no es un error (la
 	// pantalla manda la matriz completa) y no cambia nada.
 	code, out := request(t, h, admin, http.MethodPut, "/api/permissions", map[string]any{"matrix": map[string]any{
-		auth.RoleAdministrador:  map[string]bool{auth.ModuleUsuarios: true},
-		auth.RoleAsesorTienda:   map[string]bool{auth.ModuleGestion: false},
-		auth.RoleSupervisorCall: map[string]bool{auth.ModuleUsuarios: false},
-		auth.RoleBack:           map[string]bool{auth.ModuleUsuarios: true, auth.ModuleInformes: false},
+		auth.RoleAdministrador:    map[string]bool{auth.ModuleUsuarios: true},
+		auth.RoleAsesorTienda:     map[string]bool{auth.ModuleGestion: false},
+		auth.RoleSupervisorTienda: map[string]bool{auth.ModuleUsuarios: false},
+		auth.RoleBack:             map[string]bool{auth.ModuleUsuarios: true, auth.ModuleInformes: false},
 	}})
 	if code != http.StatusOK || out["changes"] != float64(0) {
 		t.Errorf("casillas fijas con su valor: %d %v", code, out)
@@ -412,7 +419,7 @@ func TestCasillasFijasNoSeCambian(t *testing.T) {
 			t.Errorf("%s no debe gestionar aunque la tabla diga lo contrario", role)
 		}
 	}
-	for _, role := range operativos {
+	for _, role := range sinUsuarios {
 		if matrix.Allowed(role, auth.ModuleUsuarios) || slices.Contains(matrix.Modules(role), auth.ModuleUsuarios) {
 			t.Errorf("%s no debe administrar usuarios aunque la tabla diga lo contrario", role)
 		}
@@ -431,9 +438,13 @@ func TestCasillasFijasNoSeCambian(t *testing.T) {
 	}
 }
 
-// Quién crea usuarios y a quién: el Administrador a todos, y el Líder y el
-// Back de Accesos a los supervisores y a los asesores. Los supervisores y los
-// asesores no crean a nadie.
+// sinUsuarios son los roles que nunca administran usuarios, diga lo que diga
+// la matriz guardada.
+var sinUsuarios = []string{auth.RoleSupervisorTienda, auth.RoleAsesorCall, auth.RoleAsesorTienda}
+
+// Quién crea usuarios y a quién: el Administrador a todos, el Líder y el Back
+// de Accesos a los supervisores y a los asesores, y el Supervisor Call solo a
+// Asesores Call. El Supervisor Tienda y los asesores no crean a nadie.
 func TestCrearUsuariosPorRol(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
 	h := serve(a)
@@ -446,7 +457,7 @@ func TestCrearUsuariosPorRol(t *testing.T) {
 		auth.RoleAdministrador:    auth.AllRoles,
 		auth.RoleLider:            operativos,
 		auth.RoleBack:             operativos,
-		auth.RoleSupervisorCall:   nil,
+		auth.RoleSupervisorCall:   {auth.RoleAsesorCall},
 		auth.RoleSupervisorTienda: nil,
 		auth.RoleAsesorCall:       nil,
 		auth.RoleAsesorTienda:     nil,
@@ -511,9 +522,13 @@ func TestPerfilTraeLosModulosVigentes(t *testing.T) {
 	if mods, creatable := modules(auth.RoleBack); !slices.Equal(mods, []string{auth.ModuleUsuarios}) || !slices.Equal(creatable, operativos) {
 		t.Errorf("Back de Accesos: módulos %v, puede crear %v", mods, creatable)
 	}
-	// Los supervisores y los asesores no tienen Usuarios ni roles para crear.
+	// El Supervisor Call tiene Usuarios, solo para crear Asesores Call.
+	if mods, creatable := modules(auth.RoleSupervisorCall); !slices.Equal(mods, []string{auth.ModuleBusqueda, auth.ModuleInformes, auth.ModuleUsuarios}) ||
+		!slices.Equal(creatable, []string{auth.RoleAsesorCall}) {
+		t.Errorf("Supervisor Call con la matriz inicial: módulos %v, puede crear %v", mods, creatable)
+	}
+	// El Supervisor Tienda y los asesores no tienen Usuarios ni roles para crear.
 	for role, want := range map[string][]string{
-		auth.RoleSupervisorCall:   {auth.ModuleBusqueda, auth.ModuleInformes},
 		auth.RoleSupervisorTienda: {auth.ModuleBusqueda, auth.ModuleInformes},
 		auth.RoleAsesorCall:       {auth.ModuleGestion, auth.ModuleBusqueda},
 		auth.RoleAsesorTienda:     {auth.ModuleFormulario, auth.ModuleBusqueda},
@@ -532,9 +547,14 @@ func TestPerfilTraeLosModulosVigentes(t *testing.T) {
 	if mods, _ := modules(auth.RoleSupervisorTienda); !slices.Equal(mods, []string{auth.ModuleBusqueda}) {
 		t.Errorf("Supervisor Tienda tras el cambio: módulos %v", mods)
 	}
-	// Marcarle Usuarios en la base a un supervisor no cambia su perfil.
-	grant(t, a, ctx, auth.RoleSupervisorCall, auth.ModuleUsuarios, true)
+	// Marcarle Usuarios en la base al Supervisor Tienda no cambia su perfil.
+	grant(t, a, ctx, auth.RoleSupervisorTienda, auth.ModuleUsuarios, true)
+	if mods, creatable := modules(auth.RoleSupervisorTienda); slices.Contains(mods, auth.ModuleUsuarios) || len(creatable) != 0 {
+		t.Errorf("Supervisor Tienda con Usuarios forzado en la base: módulos %v, puede crear %v", mods, creatable)
+	}
+	// Y al Supervisor Call el Administrador se lo puede quitar.
+	grant(t, a, ctx, auth.RoleSupervisorCall, auth.ModuleUsuarios, false)
 	if mods, creatable := modules(auth.RoleSupervisorCall); slices.Contains(mods, auth.ModuleUsuarios) || len(creatable) != 0 {
-		t.Errorf("Supervisor Call con Usuarios forzado en la base: módulos %v, puede crear %v", mods, creatable)
+		t.Errorf("Supervisor Call sin Usuarios en la matriz: módulos %v, puede crear %v", mods, creatable)
 	}
 }

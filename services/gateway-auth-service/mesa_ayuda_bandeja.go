@@ -209,16 +209,28 @@ func (a *app) helpDeskLabels() map[string]string {
 }
 
 // routesHelpDeskTray registra las rutas de la bandeja. Piden sesión y el
-// módulo Usuarios, igual que administrar usuarios. Van aparte de las rutas
-// públicas del formulario (/api/mesa-ayuda/casos), que siguen sin dejar leer
-// ni cambiar ningún caso.
+// módulo Usuarios, igual que administrar usuarios, y además un rol que
+// administre usuarios sin límite de entidad (Administrador, Líder o Back de
+// Accesos): los casos son de cualquier entidad, así que el Supervisor Call,
+// que solo administra a los asesores de la suya, no entra. Van aparte de las
+// rutas públicas del formulario (/api/mesa-ayuda/casos), que siguen sin dejar
+// leer ni cambiar ningún caso.
 func (a *app) routesHelpDeskTray(mux *http.ServeMux) {
 	g, u := a.guard, auth.ModuleUsuarios
-	mux.Handle("GET /api/mesa-ayuda/bandeja", g.RequireModule(u, a.handleHelpDeskTray))
-	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/atender", g.RequireModule(u, a.handleHelpDeskTake))
-	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/restablecer-contrasena", g.RequireModule(u, a.handleHelpDeskResetPassword))
-	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/reiniciar-verificacion", g.RequireModule(u, a.handleHelpDeskResetMFA))
-	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/cerrar", g.RequireModule(u, a.handleHelpDeskClose))
+	tray := func(h http.HandlerFunc) http.Handler {
+		return g.RequireModule(u, func(w http.ResponseWriter, r *http.Request) {
+			if !auth.ManagesAllUsers(auth.From(r.Context()).Role) {
+				httpx.Error(w, http.StatusForbidden, "forbidden", "Tu rol no atiende la mesa de ayuda.")
+				return
+			}
+			h(w, r)
+		})
+	}
+	mux.Handle("GET /api/mesa-ayuda/bandeja", tray(a.handleHelpDeskTray))
+	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/atender", tray(a.handleHelpDeskTake))
+	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/restablecer-contrasena", tray(a.handleHelpDeskResetPassword))
+	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/reiniciar-verificacion", tray(a.handleHelpDeskResetMFA))
+	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/cerrar", tray(a.handleHelpDeskClose))
 }
 
 // handleHelpDeskTray entrega una página de casos. estado=abiertos (por

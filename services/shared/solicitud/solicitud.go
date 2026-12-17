@@ -33,22 +33,33 @@ type Querier interface {
 
 // Solicitud es la vista de lectura de un lead.
 type Solicitud struct {
-	ID                  int64   `json:"id"`
-	RegionalID          int64   `json:"regional_id"`
-	Regional            string  `json:"regional"`
-	TiendaID            int64   `json:"tienda_id"`
-	Tienda              string  `json:"tienda"`
-	OperacionID         int64   `json:"operacion_id"`
-	Operacion           string  `json:"operacion"`
-	ProductoID          int64   `json:"producto_id"`
-	Producto            string  `json:"producto"`
-	NombreCliente       string  `json:"nombre_cliente"`
-	TipoDocumentoID     int64   `json:"tipo_documento_id"`
-	TipoDocumento       string  `json:"tipo_documento"`
-	NumeroDocumento     string  `json:"numero_documento"`
-	NumeroContacto1     string  `json:"numero_contacto_1"`
-	NumeroContacto2     *string `json:"numero_contacto_2"`
-	NumeroQR            string  `json:"numero_qr"`
+	ID              int64   `json:"id"`
+	RegionalID      int64   `json:"regional_id"`
+	Regional        string  `json:"regional"`
+	TiendaID        int64   `json:"tienda_id"`
+	Tienda          string  `json:"tienda"`
+	OperacionID     int64   `json:"operacion_id"`
+	Operacion       string  `json:"operacion"`
+	ProductoID      int64   `json:"producto_id"`
+	Producto        string  `json:"producto"`
+	NombreCliente   string  `json:"nombre_cliente"`
+	TipoDocumentoID int64   `json:"tipo_documento_id"`
+	TipoDocumento   string  `json:"tipo_documento"`
+	NumeroDocumento string  `json:"numero_documento"`
+	NumeroContacto1 string  `json:"numero_contacto_1"`
+	NumeroContacto2 *string `json:"numero_contacto_2"`
+	NumeroQR        string  `json:"numero_qr"`
+	// Motivo de escalamiento que registró la tienda. Las solicitudes
+	// anteriores al cambio no lo tienen. MotivoEscalamientoOtro solo viene
+	// cuando el motivo es «Otro motivo».
+	MotivoEscalamientoID   *int64  `json:"motivo_escalamiento_id"`
+	MotivoEscalamiento     *string `json:"motivo_escalamiento"`
+	MotivoEscalamientoOtro *string `json:"motivo_escalamiento_otro"`
+	// Entidad de Call Center (ABAI, Emtelco...) del asesor que tiene o cerró
+	// la gestión. Sin tomar, la solicitud no tiene entidad: está en la cola
+	// compartida.
+	EntidadCallID       *int64  `json:"entidad_call_id"`
+	EntidadCall         *string `json:"entidad_call"`
 	EstadoGestion       string  `json:"estado_gestion"`
 	AssignedAgentID     *int64  `json:"assigned_agent_id"`
 	AssignedAgent       *string `json:"assigned_agent"`
@@ -119,6 +130,9 @@ SELECT s.id,
        s.nombre_cliente,
        s.tipo_documento_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.tipo_documento_id),
        s.numero_documento, s.numero_contacto_1, s.numero_contacto_2, s.numero_qr,
+       s.motivo_escalamiento_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.motivo_escalamiento_id),
+       s.motivo_escalamiento_otro,
+       s.entidad_call_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.entidad_call_id),
        s.estado_gestion, s.assigned_agent_id, ua.full_name, ua.is_active, ua.role, ua.entidad_id, s.assigned_at,
        s.managed_at,
        s.resultado_id, (SELECT c.label FROM catalog_items c WHERE c.id = s.resultado_id),
@@ -135,6 +149,8 @@ func scan(row pgx.Row, c *pii.Cipher) (Solicitud, error) {
 	err := row.Scan(&s.ID, &s.RegionalID, &s.Regional, &s.TiendaID, &s.Tienda, &s.OperacionID, &s.Operacion,
 		&s.ProductoID, &s.Producto, &s.NombreCliente, &s.TipoDocumentoID, &s.TipoDocumento,
 		&s.NumeroDocumento, &s.NumeroContacto1, &s.NumeroContacto2, &s.NumeroQR,
+		&s.MotivoEscalamientoID, &s.MotivoEscalamiento, &s.MotivoEscalamientoOtro,
+		&s.EntidadCallID, &s.EntidadCall,
 		&s.EstadoGestion, &s.AssignedAgentID, &s.AssignedAgent, &s.AssignedAgentActive,
 		&s.AssignedAgentRole, &s.AssignedAgentEntidadID, &s.AssignedAt,
 		&s.ManagedAt, &s.ResultadoID, &s.Resultado, &s.MotivoID, &s.Motivo,

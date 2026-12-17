@@ -56,9 +56,13 @@ func run() error {
 	// segundos, sin esperar a que venza.
 	guard.WithSessions(auth.NewDBSessions(pool, config.Seconds("SESSION_CHECK_SECONDS", 10)))
 	// Una base creada con una versión anterior se actualiza sola al arrancar.
-	// Este servicio puede atender aunque algún paso quede pendiente: mientras
-	// no exista la tabla de permisos rige la matriz inicial.
-	if err := dbschema.Prepare(ctx, pool, dbschema.Common(), nil, started, time.Minute); err != nil {
+	// Este servicio puede atender aunque algún paso de permisos quede
+	// pendiente (mientras no exista esa tabla rige la matriz inicial), pero
+	// no sin los catálogos de motivo de escalamiento y de entidades, que lee
+	// en cada consulta.
+	steps := append(dbschema.Common(), dbschema.Entities()...)
+	required := []string{dbschema.EscalationReason.Name, dbschema.CallEntities.Name}
+	if err := dbschema.Prepare(ctx, pool, steps, required, started, time.Minute); err != nil {
 		return err
 	}
 

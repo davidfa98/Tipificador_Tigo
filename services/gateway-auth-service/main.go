@@ -75,6 +75,9 @@ type app struct {
 	// (mesa_ayuda_correo.go). Sin RESEND_API_KEY no se envían.
 	mailCfg mailConfig
 	mailer  *helpDeskMailer
+	// resets es la autogestión de contraseña desde el ingreso
+	// (clave_autogestion.go).
+	resets *passwordReset
 }
 
 func main() {
@@ -155,6 +158,7 @@ func run() error {
 	a.helpdesk = newHelpDesk(config.Int("HELPDESK_RATE_PER_HOUR", 20), config.Int("HELPDESK_MAX_PER_DAY", 1000))
 	a.mailCfg = mailConfigFromEnv()
 	a.mailer = newHelpDeskMailer(pool, cipher, a.mailCfg, a.helpDeskLabels)
+	a.resets = newPasswordReset()
 
 	if err := a.bootstrapAdmin(ctx); err != nil {
 		return err
@@ -171,9 +175,11 @@ func run() error {
 	// indispensables: si quedan pendientes, solo el formulario y la bandeja de
 	// la mesa de ayuda fallan hasta que se creen.
 	steps := append([]dbschema.Step{dbschema.CedulaUsernames}, dbschema.Common()...)
+	steps = append(steps, dbschema.Entities()...)
 	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk, dbschema.HelpDeskMail,
-		dbschema.UserEmail)
-	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.TwoStepVerification.Name}
+		dbschema.UserEmail, dbschema.PasswordReset)
+	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.TwoStepVerification.Name,
+		dbschema.CallEntities.Name}
 	if err := dbschema.Prepare(ctx, pool, steps, required, started, schemaRetryEvery); err != nil {
 		return err
 	}
@@ -240,6 +246,10 @@ func (a *app) routes(mux *http.ServeMux) {
 	// Bandeja de la mesa de ayuda, donde se atienden esos casos. Con sesión y
 	// el módulo Usuarios (mesa_ayuda_bandeja.go).
 	a.routesHelpDeskTray(mux)
+
+	// Autogestión de contraseña y desbloqueo desde el ingreso. Rutas públicas
+	// (clave_autogestion.go).
+	a.routesPasswordReset(mux)
 }
 
 // httpsOnly refuerza el uso de HTTPS en producción (COOKIE_SECURE=true): pide

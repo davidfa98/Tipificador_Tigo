@@ -29,6 +29,7 @@ func schemaSteps() []dbschema.Step {
 		dbschema.OneOpenPerClient,
 	}
 	steps = append(steps, dbschema.Common()...)
+	steps = append(steps, dbschema.Entities()...)
 	return append(steps, cleanup)
 }
 
@@ -40,6 +41,8 @@ var requiredSteps = []string{
 	dbschema.HabeasOptional.Name,
 	dbschema.UserEntity.Name,
 	dbschema.EncryptedData.Name,
+	dbschema.EscalationReason.Name,
+	dbschema.CallEntities.Name,
 }
 
 // prepareSchema aplica los ajustes al arrancar y deja reintentando en segundo

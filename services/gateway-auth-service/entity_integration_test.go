@@ -30,6 +30,20 @@ func operations(t *testing.T, a *app, ctx context.Context) (tigo, coltel int64) 
 	return tigo, coltel
 }
 
+// callEntities devuelve las entidades de Call Center sembradas: los dos
+// aliados (ABAI y Emtelco) y la general (Tigo).
+func callEntities(t *testing.T, a *app, ctx context.Context) (abai, emtelco, general int64) {
+	t.Helper()
+	if err := a.pool.QueryRow(ctx, `
+		SELECT (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND code = 'ABAI' AND is_active),
+		       (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND code = 'EMTELCO' AND is_active),
+		       (SELECT id FROM catalog_items WHERE catalog_type = 'ENTIDAD' AND code = 'TIGO' AND is_active)`).
+		Scan(&abai, &emtelco, &general); err != nil {
+		t.Fatalf("se necesitan las entidades ABAI, EMTELCO y TIGO en el catálogo: %v", err)
+	}
+	return abai, emtelco, general
+}
+
 // usersAPI llama a la API de usuarios en una prueba y lleva la cuenta de los
 // usuarios creados, para borrarlos al terminar.
 type usersAPI struct {
@@ -55,6 +69,12 @@ func (u *usersAPI) create(tok, role string, extra map[string]any) (int, map[stri
 	cedula := u.cedula()
 	body := map[string]any{"username": cedula, "full_name": "Agente " + u.f.tag + " Alcance", "role": role,
 		"email": "agente." + cedula + "@correo.com"}
+	// Un usuario de Call Center lleva además su entidad de Call Center. Las
+	// pruebas que no hablan de ella usan ABAI; las que sí, la indican en extra.
+	if auth.RoleUsesEntidad(role) {
+		abai, _, _ := callEntities(u.t, u.f.a, u.f.ctx)
+		body["entidad_call_id"] = abai
+	}
 	for k, v := range extra {
 		body[k] = v
 	}
@@ -143,12 +163,14 @@ func isID(v *int64, want int64) bool { return v != nil && *v == want }
 // operativos son los roles que administran el Líder y el Back de Accesos.
 var operativos = []string{auth.RoleSupervisorCall, auth.RoleSupervisorTienda, auth.RoleAsesorCall, auth.RoleAsesorTienda}
 
-// Un supervisor o un asesor no ve, crea, edita, activa, desactiva ni
-// restablece a nadie, ni siquiera a los de su propia entidad o regional. Todo
-// responde 403 aunque llame a la API directamente, aunque la matriz guardada
-// todavía le marque el módulo Usuarios (una base que viene de la versión
-// anterior) y aunque Mixto esté activado.
-func TestSupervisoresYAsesoresNoAdministranUsuarios(t *testing.T) {
+// El Supervisor Tienda y los asesores no ven, crean, editan, activan,
+// desactivan ni restablecen a nadie, ni siquiera a los de su propia entidad o
+// regional. Todo responde 403 aunque llamen a la API directamente, aunque la
+// matriz guardada todavía les marque el módulo Usuarios (una base que viene de
+// la versión anterior) y aunque Mixto esté activado. (El Supervisor Call sí
+// administra a los asesores de su entidad: ver
+// TestSupervisorCallSoloAdministraLosAsesoresDeSuEntidad.)
+func TestSupervisorTiendaYAsesoresNoAdministranUsuarios(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
 	api := newUsersAPI(t, a, f)
 	tigo, coltel := operations(t, a, ctx)
@@ -158,7 +180,6 @@ func TestSupervisoresYAsesoresNoAdministranUsuarios(t *testing.T) {
 	}
 
 	actores := map[string]string{}
-	_, actores[auth.RoleSupervisorCall] = f.addCall("Supervisor "+f.tag+" Call Tigo", auth.RoleSupervisorCall, &tigo)
 	_, actores[auth.RoleSupervisorTienda] = f.addStore("Supervisor "+f.tag+" Tienda Uno", auth.RoleSupervisorTienda, tiendas[0])
 	_, actores[auth.RoleAsesorCall] = f.addCall("Asesor "+f.tag+" Call Tigo", auth.RoleAsesorCall, &tigo)
 	_, actores[auth.RoleAsesorTienda] = f.addStore("Asesor "+f.tag+" Tienda Uno", auth.RoleAsesorTienda, tiendas[0])

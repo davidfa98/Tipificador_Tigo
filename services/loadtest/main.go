@@ -254,6 +254,8 @@ func (r *runner) register(u *user) {
 		"numero_contacto_1": randomPhone(),
 		"numero_contacto_2": "",
 		"numero_qr":         randomPhone(),
+		// Un motivo del catálogo que no pida texto adicional.
+		"motivo_escalamiento_id": r.pick("MOTIVO_ESCALAMIENTO", func(c catalogItem) bool { return c.Code != "OTRO_MOTIVO" }),
 	}
 	if status, _ := r.do(u, "POST /api/solicitudes", http.MethodPost, "/api/solicitudes", body, nil); status == http.StatusCreated {
 		r.created.Add(1)

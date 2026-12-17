@@ -92,8 +92,9 @@ func run() error {
 
 	// La búsqueda usa las huellas del documento y los teléfonos, y los
 	// informes la entidad de cada usuario: sin esas columnas no se arranca.
-	required := []string{dbschema.UserEntity.Name, dbschema.EncryptedData.Name}
-	if err := dbschema.Prepare(ctx, pool, dbschema.Common(), required, started, time.Minute); err != nil {
+	required := []string{dbschema.UserEntity.Name, dbschema.EncryptedData.Name, dbschema.EscalationReason.Name,
+		dbschema.CallEntities.Name}
+	if err := dbschema.Prepare(ctx, pool, append(dbschema.Common(), dbschema.Entities()...), required, started, time.Minute); err != nil {
 		return err
 	}
 

@@ -53,18 +53,29 @@ var AllRoles = []string{
 var operativeRoles = []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda}
 
 // creatable indica qué roles puede crear y administrar cada rol. El control de
-// accesos está centralizado: solo crean y administran usuarios el
-// Administrador, el Líder y el Back de Accesos, de cualquier entidad y
-// regional. Los supervisores y los asesores no administran a nadie: piden los
-// usuarios de su equipo a quienes sí pueden.
+// accesos está centralizado en el Administrador, el Líder y el Back de
+// Accesos, que crean y administran usuarios de cualquier entidad y regional.
+//
+// La excepción es el Supervisor Call: crea y administra a los Asesores Call de
+// su propia entidad de Call Center (ABAI, Emtelco...) y de su misma operación,
+// y a nadie más. El límite por entidad lo aplica gateway-auth-service en cada
+// petición. El Supervisor Tienda y los asesores no administran a nadie.
 //
 // El Líder y el Back de Accesos administran a los supervisores y a los
 // asesores. Solo el Administrador crea a otro Administrador, a un Líder o a un
 // Back de Accesos, para que nadie cree a alguien de su mismo nivel.
 var creatable = map[string][]string{
-	RoleAdministrador: AllRoles,
-	RoleLider:         operativeRoles,
-	RoleBack:          operativeRoles,
+	RoleAdministrador:  AllRoles,
+	RoleLider:          operativeRoles,
+	RoleBack:           operativeRoles,
+	RoleSupervisorCall: {RoleAsesorCall},
+}
+
+// ManagesAllUsers indica si el rol administra usuarios sin límite de entidad:
+// el Administrador, el Líder y el Back de Accesos. Los demás roles con módulo
+// Usuarios (el Supervisor Call) solo alcanzan a los de su entidad.
+func ManagesAllUsers(role string) bool {
+	return role == RoleAdministrador || role == RoleLider || role == RoleBack
 }
 
 // CreatableRoles devuelve los roles que el rol dado puede crear.

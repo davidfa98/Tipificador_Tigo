@@ -163,7 +163,27 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if unassigned(w, sc) {
 		return
 	}
-	where, scopeArgs := sc.Solicitudes().Where("s", len(args)+1)
+	f := sc.Solicitudes()
+	// Filtro opcional por entidad de Call Center: las gestiones que tiene o
+	// cerró esa entidad. Quien está limitado a una no puede pedir otra.
+	entidadCallID, _, _, msg, err := a.catalogFilter(r.Context(), r.URL.Query().Get("entidad_call"), "ENTIDAD", "La entidad de Call Center")
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if msg != "" {
+		httpx.Error(w, http.StatusBadRequest, "invalid_filter", msg)
+		return
+	}
+	if entidadCallID != nil {
+		if f.EntidadCallID != nil && *f.EntidadCallID != *entidadCallID {
+			httpx.Error(w, http.StatusForbidden, "forbidden_scope", "Solo puedes buscar en tu entidad.")
+			return
+		}
+		args = append(args, *entidadCallID)
+		cond = "(" + cond + ") AND s.entidad_call_id = $" + strconv.Itoa(len(args)) + "::bigint"
+	}
+	where, scopeArgs := f.Where("s", len(args)+1)
 	items, err := solicitud.List(r.Context(), a.pool, a.cipher,
 		" WHERE "+cond+where+searchOrder, append(args, scopeArgs...)...)
 	if err != nil {
