@@ -1334,39 +1334,234 @@ code {
   user-select: all;
 }
 
-/* ---------- Ingreso ---------- */
+/* ---------- Ingreso ----------
+   Fondo azul a pantalla completa con los círculos de la marca girando en
+   órbitas alrededor del logo, y el formulario en una tarjeta blanca.
+
+   La animación está pensada para no costar nada:
+   - Solo cambia transform y opacity, que el navegador mueve en el compositor
+     sin volver a calcular estilos, acomodar ni pintar, y sin código por cuadro.
+   - Lo único que se mueve son círculos pequeños. Los anillos y el fondo son
+     fijos y se pintan una sola vez.
+   - Con "reducir movimiento" del sistema queda quieta, y descansa sola si
+     nadie toca la pantalla (ver AuthShell.tsx).
+   --tt-u es la unidad de toda la composición: crece con la pantalla. */
 .tt-login {
+  --tt-u: clamp(6px, 1vmin, 12px);
+  --tt-login-side: clamp(440px, 40vw, 700px);
+  --tt-orbit-x: calc((100% - var(--tt-login-side)) / 2);
+  --tt-orbit-y: 50%;
+  position: relative;
+  isolation: isolate;
   min-height: 100vh;
   min-height: 100dvh;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
-  background: var(--tt-white);
+  grid-template-columns: minmax(0, 1fr) var(--tt-login-side);
+  color: var(--tt-white);
+  background: var(--tt-blue);
+}
+.tt-login-art {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100vh;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  background:
+    radial-gradient(circle at var(--tt-orbit-x) var(--tt-orbit-y), rgba(0, 201, 244, 0.2) 0, rgba(0, 201, 244, 0) calc(var(--tt-u) * 46)),
+    linear-gradient(150deg, var(--tt-blue-dark) 0%, var(--tt-blue) 62%);
+}
+.tt-orbit {
+  position: absolute;
+  left: var(--tt-orbit-x);
+  top: var(--tt-orbit-y);
+  width: 0;
+  height: 0;
+}
+.tt-orbit-ring {
+  position: absolute;
+  left: calc(var(--r) * -1);
+  top: calc(var(--r) * -1);
+  width: calc(var(--r) * 2);
+  height: calc(var(--r) * 2);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+.tt-orbit-ring-1 {
+  --r: calc(var(--tt-u) * 31);
+}
+.tt-orbit-ring-2 {
+  --r: calc(var(--tt-u) * 41);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+.tt-orbit-ring-3 {
+  --r: calc(var(--tt-u) * 52);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+/* El cuarto anillo no cabe a lo alto: asoma a los lados en pantallas anchas. */
+.tt-orbit-ring-4 {
+  --r: calc(var(--tt-u) * 64);
+  border-color: rgba(255, 255, 255, 0.07);
+}
+/* Cada círculo: --r radio de su órbita, --s tamaño, --a ángulo de partida,
+   --t lo que tarda una vuelta. */
+.tt-orbit-body {
+  position: absolute;
+  left: calc(var(--s) / -2);
+  top: calc(var(--s) / -2);
+  width: var(--s);
+  height: var(--s);
+  border-radius: 50%;
+  background: var(--c);
+  transform: rotate(var(--a)) translateX(var(--r));
+  animation: tt-orbit var(--t) linear infinite;
+  will-change: transform;
+}
+@keyframes tt-orbit {
+  from {
+    transform: rotate(var(--a)) translateX(var(--r));
+  }
+  to {
+    transform: rotate(calc(var(--a) + 360deg)) translateX(var(--r));
+  }
+}
+.tt-orbit-cyan {
+  --c: var(--tt-cyan);
+  --r: calc(var(--tt-u) * 41);
+  --s: calc(var(--tt-u) * 7.6);
+  --a: -38deg;
+  --t: 130s;
+  animation-direction: reverse;
+}
+.tt-orbit-green {
+  --c: var(--tt-green);
+  --r: calc(var(--tt-u) * 52);
+  --s: calc(var(--tt-u) * 5.4);
+  --a: 142deg;
+  --t: 190s;
+}
+.tt-orbit-amber {
+  --c: var(--tt-amber);
+  --r: calc(var(--tt-u) * 31);
+  --s: calc(var(--tt-u) * 3.6);
+  --a: 38deg;
+  --t: 95s;
+}
+.tt-orbit-dot-a {
+  --c: var(--tt-white);
+  --r: calc(var(--tt-u) * 31);
+  --s: calc(var(--tt-u) * 1.1);
+  --a: 205deg;
+  --t: 95s;
+}
+.tt-orbit-dot-b {
+  --c: var(--tt-green);
+  --r: calc(var(--tt-u) * 41);
+  --s: calc(var(--tt-u) * 1.2);
+  --a: 150deg;
+  --t: 130s;
+  animation-direction: reverse;
+}
+.tt-orbit-dot-c {
+  --c: var(--tt-cyan);
+  --r: calc(var(--tt-u) * 52);
+  --s: calc(var(--tt-u) * 1.5);
+  --a: 292deg;
+  --t: 190s;
+}
+.tt-orbit-dot-d {
+  --c: var(--tt-amber);
+  --r: calc(var(--tt-u) * 41);
+  --s: calc(var(--tt-u) * 0.9);
+  --a: 262deg;
+  --t: 130s;
+  animation-direction: reverse;
+}
+.tt-orbit-dot-e {
+  --c: var(--tt-cyan);
+  --r: calc(var(--tt-u) * 64);
+  --s: calc(var(--tt-u) * 1.3);
+  --a: 352deg;
+  --t: 260s;
+  animation-direction: reverse;
+}
+.tt-orbit-dot-f {
+  --c: var(--tt-amber);
+  --r: calc(var(--tt-u) * 64);
+  --s: calc(var(--tt-u) * 1);
+  --a: 168deg;
+  --t: 260s;
+  animation-direction: reverse;
+}
+/* Los tres círculos grandes emiten una onda suave, como una señal. */
+.tt-orbit-pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--c);
+  opacity: 0;
+  animation: tt-orbit-pulse 7s ease-out infinite;
+  will-change: transform, opacity;
+}
+.tt-orbit-green::after {
+  animation-delay: -2.4s;
+}
+.tt-orbit-amber::after {
+  animation-delay: -4.7s;
+}
+@keyframes tt-orbit-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.42;
+  }
+  45%,
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+.tt-login-art.is-resting .tt-orbit-body,
+.tt-login-art.is-resting .tt-orbit-pulse::after {
+  animation-play-state: paused;
 }
 .tt-login-brand {
-  position: relative;
-  overflow: hidden;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 100vh;
+  height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 48px 40px;
-  color: var(--tt-white);
-  background: linear-gradient(150deg, var(--tt-blue-dark) 0%, var(--tt-blue) 70%);
+  padding: 24px;
 }
 .tt-login-brand-inner {
-  position: relative;
-  z-index: 1;
-  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: calc(var(--tt-u) * 50);
+  text-align: center;
+}
+.tt-login-brand .tt-logo {
+  height: calc(var(--tt-u) * 8) !important;
+}
+.tt-login-brand .tt-logo-fallback {
+  font-size: calc(var(--tt-u) * 6) !important;
 }
 .tt-login-brand-name {
-  margin: 26px 0 0;
-  font-size: 2.3rem;
+  margin: calc(var(--tt-u) * 2.6) 0 0;
+  font-size: calc(var(--tt-u) * 3.9);
   line-height: 1.12;
   font-weight: 800;
   letter-spacing: -0.02em;
 }
 .tt-login-brand-sub {
-  margin: 12px 0 0;
-  font-size: 1.08rem;
+  margin: calc(var(--tt-u) * 1.5) 0 0;
+  font-size: max(0.95rem, calc(var(--tt-u) * 1.7));
   color: rgba(255, 255, 255, 0.88);
 }
 .tt-login-brand-sub::before {
@@ -1375,73 +1570,80 @@ code {
   width: 72px;
   height: 5px;
   border-radius: 999px;
-  margin-bottom: 14px;
+  margin: 0 auto calc(var(--tt-u) * 1.5);
   background: linear-gradient(90deg, var(--tt-green) 0 34%, var(--tt-amber) 34% 67%, var(--tt-cyan) 67% 100%);
 }
-.tt-login-shape {
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-}
-.tt-login-shape-a {
-  width: 440px;
-  height: 440px;
-  right: -170px;
-  top: -170px;
-  background: var(--tt-cyan);
-  opacity: 0.75;
-}
-.tt-login-shape-b {
-  width: 250px;
-  height: 250px;
-  left: -90px;
-  bottom: -100px;
-  background: var(--tt-green);
-  opacity: 0.85;
-}
-.tt-login-shape-c {
-  width: 110px;
-  height: 110px;
-  right: 16%;
-  bottom: 12%;
-  background: var(--tt-amber);
-}
 .tt-login-panel {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px 20px;
+  padding: 32px 24px;
 }
 .tt-login-box {
   width: 100%;
-  max-width: 420px;
+  max-width: 430px;
+}
+.tt-login-card {
+  background: var(--tt-white);
+  color: var(--tt-text);
+  border-radius: 22px;
+  box-shadow: 0 2px 6px rgba(0, 7, 64, 0.18), 0 24px 60px rgba(0, 7, 64, 0.34);
+  padding: 30px 28px 26px;
+}
+.tt-login-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 22px;
+  overflow: hidden;
+  margin: 0 0 10px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--tt-muted);
+}
+.tt-login-eyebrow strong {
+  color: var(--tt-blue);
+}
+.tt-login-eyebrow time {
+  position: relative;
+}
+/* El punto separa el saludo de la fecha. Va a la izquierda de la fecha, por
+   fuera: si la fecha baja al segundo renglón, el punto queda recortado. */
+.tt-login-eyebrow time::before {
+  content: '';
+  position: absolute;
+  left: -14px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--tt-cyan);
 }
 .tt-login-title {
   color: var(--tt-blue);
-  font-size: 2rem;
+  font-size: 1.8rem;
+  line-height: 1.15;
   font-weight: 800;
   letter-spacing: -0.02em;
   margin: 0;
 }
 .tt-login-subtitle {
   color: var(--tt-muted);
-  margin: 6px 0 22px;
-  font-size: 1.02rem;
-}
-.tt-login-card {
-  background: var(--tt-white);
-  border: 1px solid var(--tt-border);
-  border-radius: 20px;
-  box-shadow: var(--tt-shadow);
-  padding: 26px;
+  margin: 8px 0 22px;
+  font-size: 1rem;
 }
 .tt-login-card .ui.button {
   margin-bottom: 8px;
 }
 .tt-login-foot {
-  color: var(--tt-muted);
+  color: rgba(255, 255, 255, 0.84);
   font-size: 0.86rem;
-  margin-top: 18px;
+  margin: 16px 6px 0;
 }
 
 /* ---------- Mesa de ayuda (pantalla de ingreso) ---------- */
@@ -2197,68 +2399,99 @@ code {
     grid-row: 2;
   }
 
-  /* Ingreso: la marca arriba y el formulario debajo. */
+  /* Ingreso: la marca arriba, con las órbitas a su derecha, y la tarjeta debajo. */
   .tt-login {
+    --tt-u: 1.5px;
+    --tt-orbit-x: calc(100% - 58px);
+    --tt-orbit-y: 74px;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;
   }
+  /* Las órbitas quedan pequeñas: los círculos van más grandes en proporción,
+     con un punto blanco en el centro, donde en escritorio va el logo. */
+  .tt-orbit::before {
+    content: '';
+    position: absolute;
+    left: -5px;
+    top: -5px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--tt-white);
+    box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.14);
+  }
+  .tt-orbit-ring-1 {
+    border-color: rgba(255, 255, 255, 0.26);
+  }
+  .tt-orbit-ring-2 {
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+  .tt-orbit-ring-3 {
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .tt-orbit-cyan {
+    --s: 18px;
+  }
+  .tt-orbit-green {
+    --s: 13px;
+    --a: 118deg;
+  }
+  .tt-orbit-amber {
+    --s: 10px;
+    --a: 60deg;
+  }
+  .tt-orbit-dot-a,
+  .tt-orbit-dot-b,
+  .tt-orbit-dot-c,
+  .tt-orbit-dot-d {
+    --s: 4px;
+  }
+  .tt-orbit-ring-4,
+  .tt-orbit-dot-e,
+  .tt-orbit-dot-f {
+    display: none;
+  }
   .tt-login-brand {
-    padding: 34px 22px 54px;
+    position: static;
+    height: auto;
     justify-content: flex-start;
+    padding: 26px 22px 22px;
+  }
+  .tt-login-brand-inner {
+    align-items: flex-start;
+    max-width: none;
+    text-align: left;
   }
   .tt-login-brand .tt-logo {
-    height: 46px !important;
+    height: 44px !important;
+  }
+  .tt-login-brand .tt-logo-fallback {
+    font-size: 32px !important;
   }
   .tt-login-brand-name {
-    font-size: 1.55rem;
-    margin-top: 16px;
+    font-size: 1.5rem;
+    margin-top: 14px;
   }
   .tt-login-brand-sub {
-    font-size: 0.98rem;
-    margin-top: 8px;
+    font-size: 0.96rem;
+    margin-top: 6px;
   }
   .tt-login-brand-sub::before {
     display: none;
   }
-  .tt-login-shape-a {
-    width: 230px;
-    height: 230px;
-    right: -80px;
-    top: -90px;
-  }
-  .tt-login-shape-b {
-    display: none;
-  }
-  .tt-login-shape-c {
-    width: 64px;
-    height: 64px;
-    right: 26px;
-    bottom: 44px;
-  }
   .tt-login-panel {
     align-items: flex-start;
     padding: 0 14px 28px;
-    margin-top: -28px;
-    position: relative;
-    z-index: 1;
   }
   .tt-login-box {
-    background: var(--tt-white);
-    border-radius: 22px;
-    box-shadow: var(--tt-shadow);
-    border: 1px solid var(--tt-border);
-    padding: 22px 18px;
     max-width: 520px;
     margin: 0 auto;
   }
-  .tt-login-title {
-    font-size: 1.6rem;
-  }
   .tt-login-card {
-    border: 0;
-    box-shadow: none;
-    padding: 0;
-    border-radius: 0;
+    padding: 22px 18px 20px;
+  }
+  .tt-login-title {
+    font-size: 1.55rem;
   }
 }
 
@@ -2273,6 +2506,10 @@ code {
   .tt-brand-name {
     display: none;
   }
+  .tt-login {
+    --tt-u: 1.3px;
+    --tt-orbit-x: calc(100% - 46px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2281,7 +2518,9 @@ code {
   }
   .ui.primary.button.tt-submit.tt-saved,
   .tt-check,
-  .tt-form-note {
+  .tt-form-note,
+  .tt-orbit-body,
+  .tt-orbit-pulse::after {
     animation: none !important;
   }
 }
