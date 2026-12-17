@@ -87,6 +87,7 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 │   ├── schema.sql            Tablas, restricciones e índices
 │   ├── seed_catalogs.sql     Catálogos iniciales
 │   ├── revertir_motivo_autogestion_entidades.sql   Vuelta atrás del motivo, las entidades y los enlaces de contraseña
+│   ├── revertir_primera_toma.sql   Vuelta atrás de la primera toma que usan los informes
 │   └── seed_dev_users.sql    Usuarios de prueba (solo local)
 ├── services/                 Microservicios en Go
 │   └── loadtest/             Herramienta de prueba de carga
@@ -476,6 +477,12 @@ El despliegue falla a propósito mientras esas variables tengan el texto `REEMPL
 
 Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base al arrancar (tablas de permisos, entidad por usuario y columnas de cifrado); no hay que ejecutar SQL a mano. `.do/app.yaml` solo se usa cuando se pega en el panel: si una versión trae variables nuevas, agrégalas en **Settings** antes de fusionarla.
 
+**Si la base viene de una versión anterior a la primera toma en la solicitud** (la que aceleró Informes):
+
+1. No hay SQL manual ni variables nuevas. Al arrancar, `leads-queue-service` y `search-reporting-service` agregan a las solicitudes la columna `primera_toma_at`, crean el disparador que la mantiene y, una sola vez, la llenan con la primera toma que ya está en el historial. Los números de Informes son los mismos de antes.
+2. Ese llenado bloquea la tabla de solicitudes mientras dura: cerca de 12 segundos por cada 200 000 solicitudes ya tomadas, medido en local. Con pocos miles es instantáneo. Si la base ya es grande, fusiona en un horario tranquilo.
+3. Para volver a la versión anterior basta desplegarla: ignora la columna y sigue calculando desde el historial. Solo si además quieres quitar la columna, ejecuta después `database/revertir_primera_toma.sql`. No borra información: la fecha es una copia de lo que ya está en el historial.
+
 **Si la base viene de una versión anterior al motivo de escalamiento, las entidades de Call Center y la recuperación de contraseña:**
 
 1. No hay SQL manual. Al arrancar, los servicios crean los catálogos `MOTIVO_ESCALAMIENTO` y `ENTIDAD` con sus valores, las columnas y los índices nuevos, y las tablas `password_resets` y `password_reset_audit`. Los pasos son idempotentes: se pueden repetir sin daño.
@@ -560,7 +567,7 @@ La meta es atender 200 usuarios conectados y 10 solicitudes por segundo, con cer
 
 **Medición.** En una réplica local de esta arquitectura, 200 usuarios y 10 registros por segundo durante 3 minutos dieron 0 fallos y respuestas por debajo de 25 ms en el 99 % de las peticiones; con el cuádruple de carga (800 usuarios y 40 registros por segundo) tampoco hubo fallos. La base reiniciada en plena prueba causó unos 15 segundos de errores y la plataforma se recuperó sola. Los detalles y la forma de repetir la prueba contra el despliegue real están en [services/loadtest/README.md](services/loadtest/README.md).
 
-**Con 100 veces el volumen.** En diciembre de 2026 se midió con 200 000 solicitudes y un millón de registros de historial: ningún endpoint ni pantalla pasó de 300 ms, la prueba de 200 usuarios terminó sin fallos, hubo 7 951 tomas sin una sola colisión y la memoria de los servicios y de la pestaña se mantuvo estable. Las tablas de antes y después están en [docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md](docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md).
+**Con 100 veces el volumen.** En diciembre de 2026 se midió con 200 000 solicitudes y un millón de registros de historial: ningún endpoint ni pantalla pasó de 300 ms, la prueba de 200 usuarios terminó sin fallos, hubo 7 951 tomas sin una sola colisión y la memoria de los servicios y de la pestaña se mantuvo estable. Las tablas de antes y después están en [docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md](docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md). El 17 de diciembre se repitió la medición después del tablero visual de Informes, las entidades de Call Center y la mesa de ayuda: calcular Informes a 30 días había subido a entre 1,6 y 2,3 segundos y volvió a quedar entre 0,35 y 0,5 (quien consulta lo recibe de memoria en milisegundos), y la prueba de 200 usuarios volvió a pasar sin fallos.
 
 Para crecer: más copias del servicio que lo necesite (`instance_count` en el App Spec, 12 USD por copia), empezando por `leads-queue-service` y `gateway-auth-service`, por el que pasan todas las peticiones. El escalado automático queda preparado y comentado en `.do/app.yaml`; exige copias de procesador dedicado. La base Standard llega hasta 4 GB; el paso siguiente, igual que el nodo en espera, exige la edición Advanced. Ver [docs/DIGITALOCEAN.md](docs/DIGITALOCEAN.md#cómo-crecer-cuando-haga-falta).
 

@@ -1,15 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { errorMessage, getRevalidated } from '../api/client';
+import { errorMessage, getRevalidated, peekRevalidated } from '../api/client';
 import type { Catalogs } from '../api/types';
 
-/** Carga los catálogos activos desde la base de datos. */
+const CATALOGS_PATH = '/api/catalogs';
+
+/**
+ * Carga los catálogos activos desde la base de datos.
+ *
+ * Si ya se cargaron en esta sesión (al pasar por otra pantalla), la pantalla
+ * arranca con ellos y no espera la respuesta para pintar sus listas ni para
+ * pedir sus datos. Igual se le pregunta al servidor si cambiaron: si cambiaron
+ * llegan los nuevos, y si no, no se vuelve a pintar nada.
+ */
 export function useCatalogs() {
-  const [catalogs, setCatalogs] = useState<Catalogs | null>(null);
+  const [catalogs, setCatalogs] = useState<Catalogs | null>(
+    () => peekRevalidated<{ catalogs: Catalogs }>(CATALOGS_PATH)?.catalogs ?? null,
+  );
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
-      const res = await getRevalidated<{ catalogs: Catalogs }>('/api/catalogs');
+      const res = await getRevalidated<{ catalogs: Catalogs }>(CATALOGS_PATH);
       setCatalogs(res.catalogs);
       setError(null);
     } catch (e) {

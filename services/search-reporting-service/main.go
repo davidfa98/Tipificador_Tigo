@@ -91,10 +91,11 @@ func run() error {
 	guard.WithSessions(auth.NewDBSessions(pool, config.Seconds("SESSION_CHECK_SECONDS", 10)))
 
 	// La búsqueda usa las huellas del documento y los teléfonos, y los
-	// informes la entidad de cada usuario: sin esas columnas no se arranca.
+	// informes la entidad de cada usuario y la primera toma de cada solicitud:
+	// sin esas columnas no se arranca.
 	required := []string{dbschema.UserEntity.Name, dbschema.EncryptedData.Name, dbschema.EscalationReason.Name,
-		dbschema.CallEntities.Name}
-	if err := dbschema.Prepare(ctx, pool, append(dbschema.Common(), dbschema.Entities()...), required, started, time.Minute); err != nil {
+		dbschema.CallEntities.Name, dbschema.FirstTake.Name}
+	if err := dbschema.Prepare(ctx, pool, schemaSteps(), required, started, time.Minute); err != nil {
 		return err
 	}
 
@@ -113,6 +114,13 @@ func run() error {
 	// cálculo al abrir o refrescar el tablero.
 	go a.cache.Run(ctx)
 	return httpx.Run(serviceName, 8084, a.routes(guard))
+}
+
+// schemaSteps son los ajustes que dejan una base creada con una versión
+// anterior como la espera este servicio.
+func schemaSteps() []dbschema.Step {
+	steps := append(dbschema.Common(), dbschema.Entities()...)
+	return append(steps, dbschema.FirstTake)
 }
 
 // routes registra las rutas del servicio con el permiso que exige cada una.

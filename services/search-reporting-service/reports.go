@@ -490,27 +490,31 @@ func queryRows(ctx context.Context, a *app, what, sql string, args pgx.NamedArgs
 }
 
 // periodQuery calcula periodStats para el rango [@desde, @hasta). La espera
-// hasta la toma se mide con la primera toma del historial, que no cambia
+// hasta la toma se mide con la primera toma (primera_toma_at), que no cambia
 // aunque la solicitud se devuelva a la cola y se vuelva a tomar.
+//
+// Son dos recorridos de solicitudes, cada uno por su índice de fecha: las
+// radicadas en el rango y las cerradas en el rango. La primera toma viene en
+// la propia solicitud (la mantiene la base, ver dbschema.FirstTake): antes se
+// buscaba en el historial solicitud por solicitud, y con decenas de miles en
+// el rango esa búsqueda era casi todo el tiempo del informe. avg no cuenta
+// los valores nulos: el promedio de la gestión solo incluye las que tienen
+// fecha de toma y el de la espera, las que ya se tomaron.
 var periodQuery = `
-	SELECT
-	  (SELECT count(*) FROM solicitudes_cancelacion WHERE ` + inRange("created_at") + ` AND ` + inScope("") + `),
-	  (SELECT count(*) FROM solicitudes_cancelacion WHERE ` + inRange("managed_at") + ` AND ` + inScope("") + `),
-	  (SELECT extract(epoch FROM avg(managed_at - assigned_at))::float8 FROM solicitudes_cancelacion
-	    WHERE ` + inRange("managed_at") + ` AND assigned_at IS NOT NULL AND ` + inScope("") + `),
-	  (SELECT extract(epoch FROM avg(managed_at - created_at))::float8 FROM solicitudes_cancelacion
-	    WHERE ` + inRange("managed_at") + ` AND ` + inScope("") + `),
-	  t.espera, t.a_tiempo, t.total
-	FROM (
-	  SELECT extract(epoch FROM avg(b.toma - b.created_at))::float8 AS espera,
-	         count(*) FILTER (WHERE b.toma IS NOT NULL AND b.toma - b.created_at <= @ns::interval) AS a_tiempo,
-	         count(*) FILTER (WHERE b.toma IS NOT NULL OR @ahora::timestamptz - b.created_at > @ns::interval) AS total
-	    FROM (SELECT s.created_at,
-	                 (SELECT min(h.created_at) FROM gestion_historial h
-	                   WHERE h.solicitud_id = s.id AND h.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA')) AS toma
-	            FROM solicitudes_cancelacion s
-	           WHERE ` + inRange("s.created_at") + ` AND ` + inScope("s.") + `) b
-	) t`
+	SELECT c.radicadas, g.gestionadas, g.gestion, g.atencion, c.espera, c.a_tiempo, c.total
+	  FROM (SELECT count(*) AS radicadas,
+	               extract(epoch FROM avg(primera_toma_at - created_at))::float8 AS espera,
+	               count(*) FILTER (WHERE primera_toma_at IS NOT NULL
+	                                  AND primera_toma_at - created_at <= @ns::interval) AS a_tiempo,
+	               count(*) FILTER (WHERE primera_toma_at IS NOT NULL
+	                                   OR @ahora::timestamptz - created_at > @ns::interval) AS total
+	          FROM solicitudes_cancelacion
+	         WHERE ` + inRange("created_at") + ` AND ` + inScope("") + `) c,
+	       (SELECT count(*) AS gestionadas,
+	               extract(epoch FROM avg(managed_at - assigned_at))::float8 AS gestion,
+	               extract(epoch FROM avg(managed_at - created_at))::float8 AS atencion
+	          FROM solicitudes_cancelacion
+	         WHERE ` + inRange("managed_at") + ` AND ` + inScope("") + `) g`
 
 func (a *app) periodStats(ctx context.Context, args pgx.NamedArgs) (periodStats, error) {
 	var p periodStats

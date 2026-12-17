@@ -62,7 +62,7 @@ func newFixture(t *testing.T, matrix auth.Matrix) *fixture {
 	t.Cleanup(pool.Close)
 	// El rol Back de Accesos lo crea el gateway; las pruebas lo necesitan para
 	// comprobar que no entra a Búsqueda ni a Informes.
-	if pending := dbschema.Apply(ctx, pool, append(append(dbschema.Common(), dbschema.Entities()...), dbschema.RoleBack), time.Hour); len(pending) > 0 {
+	if pending := dbschema.Apply(ctx, pool, append(schemaSteps(), dbschema.RoleBack), time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
 	guard, err := auth.NewGuard("secreto-de-prueba-con-mas-de-32-caracteres")

@@ -322,7 +322,7 @@ func fill(ctx context.Context, conn *pgx.Conn, cipher *pii.Cipher, w *world, opt
 			add("CREACION", &creador.id, nil, "PENDIENTE", nil, nil, ptr("Solicitud registrada en tienda"), created)
 
 			var assignedAgent *int64
-			var assignedAt, lastActivity, managedAt *time.Time
+			var assignedAt, lastActivity, managedAt, primeraToma *time.Time
 			var resultado, motivo *int64
 			var observaciones, prev *string
 			if estado != "PENDIENTE" {
@@ -336,7 +336,9 @@ func fill(ctx context.Context, conn *pgx.Conn, cipher *pii.Cipher, w *world, opt
 					toma = "TOMA_MANUAL"
 				}
 				add(toma, &agente.id, ptr("PENDIENTE"), "EN_GESTION", nil, nil, nil, at)
-				assignedAgent, assignedAt = &agente.id, ptr(at)
+				// La primera toma va ya en la solicitud: el disparador del historial
+				// la encuentra puesta y no vuelve a escribir cada solicitud.
+				assignedAgent, assignedAt, primeraToma = &agente.id, ptr(at), ptr(at)
 				// Avances: en promedio extraPer por solicitud.
 				n := int(extraPer)
 				if rand.Float64() < extraPer-float64(n) {
@@ -374,8 +376,8 @@ func fill(ctx context.Context, conn *pgx.Conn, cipher *pii.Cipher, w *world, opt
 			sols = append(sols, []any{id, *tienda.parent, tienda.id, operacion.id, pick(w.productos).id, nombre(),
 				pick(w.tiposDoc).id, docEnc, cipher.Index(pii.Document, doc), tel1Enc, cipher.Index(pii.Phone, tel1),
 				tel2Enc, cipher.IndexPtr(pii.Phone, tel2), qrEnc, cipher.Index(pii.Phone, qr), estado, prev,
-				assignedAgent, assignedAt, lastActivity, managedAt, resultado, motivo, observaciones, creador.id,
-				created, created})
+				assignedAgent, assignedAt, lastActivity, managedAt, primeraToma, resultado, motivo, observaciones,
+				creador.id, created, created})
 		}
 
 		tx, err := conn.Begin(ctx)
@@ -386,8 +388,8 @@ func fill(ctx context.Context, conn *pgx.Conn, cipher *pii.Cipher, w *world, opt
 			"id", "regional_id", "tienda_id", "operacion_id", "producto_id", "nombre_cliente", "tipo_documento_id",
 			"numero_documento", "numero_documento_hash", "numero_contacto_1", "numero_contacto_1_hash",
 			"numero_contacto_2", "numero_contacto_2_hash", "numero_qr", "numero_qr_hash", "estado_gestion",
-			"prev_estado", "assigned_agent_id", "assigned_at", "last_activity_at", "managed_at", "resultado_id",
-			"motivo_id", "observaciones_gestion", "created_by_user_id", "created_at", "updated_at",
+			"prev_estado", "assigned_agent_id", "assigned_at", "last_activity_at", "managed_at", "primera_toma_at",
+			"resultado_id", "motivo_id", "observaciones_gestion", "created_by_user_id", "created_at", "updated_at",
 		}, pgx.CopyFromRows(sols)); err != nil {
 			_ = tx.Rollback(ctx)
 			return nSol, nHist, err
