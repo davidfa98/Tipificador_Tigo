@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
-import { USERS, as, catalogs, cedulaNueva, createSolicitud, desactivar, byCode } from '../lib/api.mjs';
+import { USERS, as, byCode, call, catalogs, cedulaNueva, createSolicitud, desactivar, nuevoAsesorCall } from '../lib/api.mjs';
 
 const ROLES = Object.keys(USERS);
 const TIENDA = ['asesorTiendaBogota', 'asesorTiendaMedellin', 'supTiendaBogota'];
@@ -331,10 +331,20 @@ test('no hay forma de subirse de rol por la API', async () => {
   const back = await as('back');
   const asesor = await as('asesorCallTigo');
 
-  // Campos que la API no conoce (rol, contraseña, llaves internas) se rechazan.
-  for (const cuerpo of [{ role: 'ADMINISTRADOR' }, { role: 'BACK' }, { password_hash: 'x' }, { must_change_password: false }, { id: 1 }]) {
+  // Campos que la API no conoce (contraseña, llaves internas) se rechazan.
+  for (const cuerpo of [{ password_hash: 'x' }, { must_change_password: false }, { id: 1 }, { is_admin: true }]) {
     const res = await back.patch(`/api/users/${asesor.user.id}`, cuerpo);
     assert.equal(res.status, 400, `PATCH con ${JSON.stringify(cuerpo)} respondió ${res.status}`);
+  }
+  // El rol de un usuario que ya existe solo lo cambia el Administrador: ni el
+  // Líder ni el Back de Accesos, ni siquiera entre los roles que sí crean.
+  for (const quien of ['lider', 'back']) {
+    const s = await as(quien);
+    for (const role of ['ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL']) {
+      const res = await s.patch(`/api/users/${asesor.user.id}`, { role });
+      assert.equal(res.status, 403, `${quien} pidió pasar a un asesor a ${role}: ${res.status}`);
+      assert.equal(res.body.error.code, 'forbidden_role');
+    }
   }
   const tigo = byCode(cat.OPERACION, 'TIGO').id;
   const conExtra = await back.post('/api/users', { ...nuevo('ASESOR_CALL', { entidad_id: tigo, entidad_call_id: byCode(cat.ENTIDAD, 'ABAI').id }), is_admin: true });
@@ -369,6 +379,49 @@ test('no hay forma de subirse de rol por la API', async () => {
   for (const quien of ['admin', 'lider', 'back']) {
     assert.equal((await (await as(quien)).get('/api/auth/me')).status, 200, `${quien} sigue con su sesión`);
   }
+});
+
+test('el Administrador le cambia el rol a un usuario que ya existe', async () => {
+  const admin = await as('admin');
+  const persona = await nuevoAsesorCall('TIGO');
+  creados.push(persona.id);
+  const tienda = cat.TIENDA.find((t) => t.parent_id != null);
+  const rolDe = async () => (await admin.get(`/api/users?q=${persona.username}`)).body.users.find((u) => u.id === persona.id);
+
+  // A un rol de tienda hay que darle la tienda: sin ella no cambia nada y la
+  // sesión de la persona sigue sirviendo.
+  const sinTienda = await admin.patch(`/api/users/${persona.id}`, { role: 'ASESOR_TIENDA' });
+  assert.equal(sinTienda.status, 422);
+  assert.ok(sinTienda.body.error.fields.tienda_id);
+  const inexistente = await admin.patch(`/api/users/${persona.id}`, { role: 'DUENO' });
+  assert.equal(inexistente.status, 422);
+  assert.ok(inexistente.body.error.fields.role);
+  assert.equal((await rolDe()).role, 'ASESOR_CALL');
+  assert.equal((await persona.get('/api/auth/me')).status, 200);
+
+  // De Asesor Call a Supervisor Call conserva la entidad y la operación.
+  const ascenso = await admin.patch(`/api/users/${persona.id}`, { role: 'SUPERVISOR_CALL' });
+  assert.equal(ascenso.status, 200, JSON.stringify(ascenso.body));
+  assert.equal(ascenso.body.user.role, 'SUPERVISOR_CALL');
+  assert.equal(ascenso.body.user.entidad_id, persona.user.entidad_id);
+  assert.equal(ascenso.body.user.entidad_call_id, persona.user.entidad_call_id);
+  // La sesión que tenía deja de servir: el token llevaba el rol anterior.
+  assert.equal((await persona.get('/api/auth/me')).status, 401);
+  // Vuelve a entrar con la misma contraseña y ya tiene los módulos del rol nuevo.
+  const entra = await call('POST', '/api/auth/login', { body: { username: persona.username, password: persona.password } });
+  assert.equal(entra.status, 200, JSON.stringify(entra.body));
+  assert.equal(entra.body.user.role, 'SUPERVISOR_CALL');
+  assert.ok(entra.body.user.modules.includes('INFORMES'));
+  assert.ok(!entra.body.user.modules.includes('GESTION'));
+
+  // A un rol de tienda, con su tienda: queda sin entidad ni operación.
+  const aTienda = await admin.patch(`/api/users/${persona.id}`, { role: 'ASESOR_TIENDA', tienda_id: tienda.id, regional_id: tienda.parent_id });
+  assert.equal(aTienda.status, 200, JSON.stringify(aTienda.body));
+  assert.deepEqual(
+    [aTienda.body.user.role, aTienda.body.user.tienda_id, aTienda.body.user.entidad_id, aTienda.body.user.entidad_call_id],
+    ['ASESOR_TIENDA', tienda.id, null, null],
+  );
+  assert.equal((await call('GET', '/api/auth/me', { token: entra.body.access_token })).status, 401);
 });
 
 test('los catálogos solo los administra quien tiene el módulo (Líder y Administrador)', async () => {
