@@ -30,6 +30,10 @@ func schemaSteps() []dbschema.Step {
 	}
 	steps = append(steps, dbschema.Common()...)
 	steps = append(steps, dbschema.Entities()...)
+	// La primera toma la lee Informes; aquí se aplica para que el disparador
+	// que la anota exista desde que este servicio empieza a tomar solicitudes,
+	// sea cual sea el orden en que arranquen los servicios.
+	steps = append(steps, dbschema.FirstTake)
 	return append(steps, cleanup)
 }
 

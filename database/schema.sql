@@ -999,3 +999,59 @@ BEGIN
   ALTER TABLE password_reset_audit ENABLE ROW LEVEL SECURITY;
 END
 $$;
+
+-- 8.4 Primera toma de cada solicitud. De ella salen la espera hasta la toma y
+-- el nivel de servicio de Informes, sin recorrer el historial en cada informe.
+-- La mantiene un disparador sobre el historial: la fecha de la primera toma
+-- manual o automática, que no cambia si la solicitud vuelve a la cola.
+DO $$
+DECLARE
+  con_updated_at BOOLEAN;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE solicitudes_cancelacion ADD COLUMN IF NOT EXISTS primera_toma_at TIMESTAMPTZ;
+  CREATE OR REPLACE FUNCTION set_solicitud_primera_toma() RETURNS trigger
+  LANGUAGE plpgsql
+  AS $f$
+  BEGIN
+    UPDATE solicitudes_cancelacion
+       SET primera_toma_at = NEW.created_at
+     WHERE id = NEW.solicitud_id
+       AND (primera_toma_at IS NULL OR primera_toma_at > NEW.created_at);
+    RETURN NULL;
+  END;
+  $f$;
+  DROP TRIGGER IF EXISTS gestion_historial_primera_toma ON gestion_historial;
+  CREATE TRIGGER gestion_historial_primera_toma
+    AFTER INSERT ON gestion_historial
+    FOR EACH ROW WHEN (NEW.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA'))
+    EXECUTE FUNCTION set_solicitud_primera_toma();
+  CREATE TABLE IF NOT EXISTS schema_marks (
+    name       TEXT        NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT schema_marks_pkey PRIMARY KEY (name)
+  );
+  ALTER TABLE schema_marks ENABLE ROW LEVEL SECURITY;
+  IF NOT EXISTS (SELECT 1 FROM schema_marks WHERE name = 'primera_toma') THEN
+    SELECT EXISTS (SELECT 1 FROM pg_trigger
+                    WHERE tgname = 'solicitudes_set_updated_at'
+                      AND tgrelid = to_regclass('solicitudes_cancelacion'))
+      INTO con_updated_at;
+    IF con_updated_at THEN
+      ALTER TABLE solicitudes_cancelacion DISABLE TRIGGER solicitudes_set_updated_at;
+    END IF;
+    UPDATE solicitudes_cancelacion s
+       SET primera_toma_at = t.toma
+      FROM (SELECT h.solicitud_id, min(h.created_at) AS toma
+              FROM gestion_historial h
+             WHERE h.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA')
+             GROUP BY h.solicitud_id) t
+     WHERE t.solicitud_id = s.id AND s.primera_toma_at IS DISTINCT FROM t.toma;
+    IF con_updated_at THEN
+      ALTER TABLE solicitudes_cancelacion ENABLE TRIGGER solicitudes_set_updated_at;
+    END IF;
+    INSERT INTO schema_marks (name) VALUES ('primera_toma');
+  END IF;
+END
+$$;
