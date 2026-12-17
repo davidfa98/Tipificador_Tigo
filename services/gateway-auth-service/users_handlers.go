@@ -250,6 +250,14 @@ func (m managerScope) covers(entidadCall, operacion *int64) bool {
 
 const onlyAccessTeamEdits = "Solo el Administrador, el Líder y el Back de Accesos editan, desactivan o restablecen usuarios."
 
+// Cambio de rol de un usuario que ya existe.
+const (
+	onlyAdminChangesRole = "Solo el Administrador cambia el rol de un usuario."
+	// roleChangeRelease queda en el historial de cada gestión que el usuario
+	// tenía abierta cuando le cambiaron el rol.
+	roleChangeRelease = "Liberada por cambio de rol del asesor"
+)
+
 // resolveTienda aplica las reglas de tienda y regional para un usuario con rol
 // role. tienda y regional son lo que pide la petición:
 //
@@ -685,6 +693,9 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		// dejar vacío.
 		Email    *string `json:"email"`
 		IsActive *bool   `json:"is_active"`
+		// Role: el rol nuevo, o ausente para no cambiarlo. Solo lo cambia el
+		// Administrador.
+		Role     *string `json:"role"`
 		TiendaID *int64  `json:"tienda_id"`
 		// Regional elegida junto con la tienda; ver handleCreateUser.
 		RegionalID *int64 `json:"regional_id"`
@@ -697,27 +708,60 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
-	// La entidad y la tienda solo se tocan si la petición las trae.
+	// Cambio de rol. Solo el Administrador, que es quien crea todos los roles:
+	// si lo hiciera el Líder o el Back de Accesos podrían subir a alguien a su
+	// mismo nivel. Enviar el rol que el usuario ya tiene no cambia nada.
+	role := target.Role
+	if in.Role != nil && *in.Role != target.Role {
+		if c.Role != auth.RoleAdministrador {
+			slog.Warn("intento de cambiar el rol de un usuario", "por", c.UserID, "rol", c.Role,
+				"usuario", target.ID, "pedido", *in.Role)
+			httpx.Error(w, http.StatusForbidden, "forbidden_role", onlyAdminChangesRole)
+			return
+		}
+		if !auth.ValidRole(*in.Role) {
+			httpx.FieldErrors(w, map[string]string{"role": "Selecciona un rol válido."})
+			return
+		}
+		role = *in.Role
+	}
+	roleChanged := role != target.Role
+	// La entidad y la tienda solo se tocan si la petición las trae o si cambia
+	// el rol. Con el rol nuevo se validan otra vez: lo que la petición no
+	// trae se conserva si el rol nuevo lo usa y se quita si no.
 	tienda, entidad := assignment{id: target.TiendaID}, assignment{id: target.EntidadID}
 	entidadCall := assignment{id: target.EntidadCallID}
-	if in.EntidadCallID.Set {
-		e, err := a.resolveEntidadCall(r.Context(), target.Role, in.EntidadCallID.Value)
+	if in.EntidadCallID.Set || roleChanged {
+		requested := in.EntidadCallID.Value
+		if !in.EntidadCallID.Set && auth.RoleUsesEntidad(role) {
+			requested = target.EntidadCallID
+		}
+		e, err := a.resolveEntidadCall(r.Context(), role, requested)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
 		}
 		entidadCall = e
 	}
-	if in.TiendaID != nil || in.RegionalID != nil {
-		t, err := a.resolveTienda(r.Context(), target.Role, in.TiendaID, in.RegionalID)
+	switch {
+	case in.TiendaID != nil || in.RegionalID != nil:
+		t, err := a.resolveTienda(r.Context(), role, in.TiendaID, in.RegionalID)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
 		}
 		tienda = t
+	case roleChanged && !auth.RoleNeedsTienda(role):
+		tienda = assignment{}
+	case roleChanged && target.TiendaID == nil:
+		tienda = assignment{field: "Selecciona la tienda del usuario."}
 	}
-	if in.EntidadID.Set {
-		e, err := a.resolveEntidad(r.Context(), target.Role, in.EntidadID.Value)
+	if in.EntidadID.Set || roleChanged {
+		requested := in.EntidadID.Value
+		if !in.EntidadID.Set && auth.RoleUsesEntidad(role) {
+			requested = target.EntidadID
+		}
+		e, err := a.resolveEntidad(r.Context(), role, requested)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
@@ -775,19 +819,55 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	// Al desactivar se revocan las sesiones abiertas del usuario. El cambio de
 	// entidad o de tienda aplica de inmediato: cada servicio lee el alcance de
 	// la base en cada petición.
-	_, err := a.pool.Exec(r.Context(), `
-		WITH upd AS (
+	//
+	// El cambio de rol también revoca las sesiones: el token lleva el rol, así
+	// que la persona vuelve a ingresar y entra ya con los módulos del rol
+	// nuevo (y con la verificación en dos pasos, si ese rol la exige).
+	var released int64
+	ctx := r.Context()
+	err := db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
 			UPDATE users SET full_name = $2, is_active = $3, tienda_id = $4::bigint, username = $5,
-			                 entidad_id = $6::bigint, entidad_call_id = $9::bigint,
+			                 entidad_id = $6::bigint, entidad_call_id = $9::bigint, role = $10,
 			                 email = coalesce($7::text, email), email_hash = coalesce($8::text, email_hash)
-			 WHERE id = $1::bigint),
-		gestiones AS (
-			UPDATE solicitudes_cancelacion SET entidad_call_id = $9::bigint
+			 WHERE id = $1::bigint`,
+			target.ID, fullName, isActive, tienda.id, username, entidad.id, email, emailHash, entidadCall.id, role); err != nil {
+			return err
+		}
+		if roleChanged {
+			n, err := releaseOpenGestiones(ctx, tx, target.ID)
+			if err != nil {
+				return err
+			}
+			released = n
+			// El Administrador no puede quedar en la lista de exclusión de
+			// la verificación en dos pasos.
+			if role == auth.RoleAdministrador {
+				tag, err := tx.Exec(ctx, `DELETE FROM mfa_exclusions WHERE user_id = $1::bigint`, target.ID)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() > 0 {
+					if err := mfaAudit(ctx, tx, mfaEvent{Actor: c.UserID, Target: &target.ID, Role: &role,
+						Accion: mfaExclusionQuitada, IP: httpx.ClientIP(r)}); err != nil {
+						return err
+					}
+				}
+			}
+		} else if _, err := tx.Exec(ctx, `
+			UPDATE solicitudes_cancelacion SET entidad_call_id = $2::bigint
 			 WHERE assigned_agent_id = $1::bigint AND estado_gestion <> 'GESTIONADO'
-			   AND entidad_call_id IS DISTINCT FROM $9::bigint)
-		UPDATE user_sessions SET revoked_at = now()
-		 WHERE user_id = $1::bigint AND revoked_at IS NULL AND NOT $3::boolean`,
-		target.ID, fullName, isActive, tienda.id, username, entidad.id, email, emailHash, entidadCall.id)
+			   AND entidad_call_id IS DISTINCT FROM $2::bigint`, target.ID, entidadCall.id); err != nil {
+			return err
+		}
+		if isActive && !roleChanged {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE user_sessions SET revoked_at = now()
+			 WHERE user_id = $1::bigint AND revoked_at IS NULL`, target.ID)
+		return err
+	})
 	if constraint, dup := db.IsUniqueViolation(err); dup {
 		httpx.FieldErrors(w, duplicateUserField(constraint))
 		return
@@ -796,13 +876,17 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	if !isActive {
+	if !isActive || roleChanged {
 		a.sessions.Forget()
 	}
 	v, err := a.scanUserView(a.pool.QueryRow(r.Context(), userViewSelect+"WHERE u.id = $1::bigint", target.ID))
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
+	}
+	if roleChanged {
+		slog.Info("rol de usuario cambiado", "por", c.UserID, "usuario", target.ID,
+			"antes", target.Role, "ahora", v.Role, "gestiones_liberadas", released)
 	}
 	if !sameID(target.EntidadID, v.EntidadID) {
 		slog.Info("entidad de usuario cambiada", "por", c.UserID, "usuario", target.ID,
@@ -822,6 +906,37 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			"regional", labelOr(v.Regional, "ninguna"))
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"user": v})
+}
+
+// releaseOpenGestiones devuelve a la cola las gestiones que el usuario tenía
+// abiertas, porque con otro rol ya no las atiende. Hace lo mismo que la
+// liberación por inactividad: la que tomó de la cola vuelve a PENDIENTE sin
+// asesor y conserva su created_at, así que recupera su lugar en la cola FIFO.
+// Las que tenía por retomar siguen por retomar, sin asesor: las asume otro
+// asesor desde Búsqueda. Cada una queda en el historial. Devuelve cuántas
+// liberó.
+func releaseOpenGestiones(ctx context.Context, tx pgx.Tx, userID int64) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+		WITH abiertas AS (
+			SELECT id, estado_gestion AS antes,
+			       CASE WHEN estado_gestion = 'EN_GESTION' THEN COALESCE(prev_estado, 'PENDIENTE')
+			            ELSE estado_gestion END AS destino
+			  FROM solicitudes_cancelacion
+			 WHERE assigned_agent_id = $1::bigint AND estado_gestion IN ('EN_GESTION', 'RETOMAR')
+			 FOR UPDATE),
+		liberadas AS (
+			UPDATE solicitudes_cancelacion s
+			   SET estado_gestion = ab.destino, prev_estado = NULL, assigned_agent_id = NULL, assigned_at = NULL
+			  FROM abiertas ab
+			 WHERE s.id = ab.id
+			RETURNING s.id)
+		INSERT INTO gestion_historial (solicitud_id, agent_id, accion, estado_anterior, estado_nuevo, observacion)
+		SELECT ab.id, $1::bigint, 'LIBERACION_AUTOMATICA', ab.antes, ab.destino, $2
+		  FROM abiertas ab JOIN liberadas l ON l.id = ab.id`, userID, roleChangeRelease)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func sameID(a, b *int64) bool {

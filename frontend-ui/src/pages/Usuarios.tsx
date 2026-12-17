@@ -115,11 +115,14 @@ export default function Usuarios() {
   const [copied, setCopied] = useState(false);
   const [confirmReset, setConfirmReset] = useState<UserView | null>(null);
 
-  // Edición de nombre y cédula de un usuario existente.
+  // Edición de un usuario existente. El rol solo lo cambia el Administrador.
   const [editing, setEditing] = useState<UserView | null>(null);
   const [editName, setEditName] = useState('');
   const [editCedula, setEditCedula] = useState('');
   const [editEmail, setEditEmail] = useState('');
+  const [editRole, setEditRole] = useState<Role | ''>('');
+  const [editRegionalId, setEditRegionalId] = useState<number | null>(null);
+  const [editTiendaId, setEditTiendaId] = useState<number | null>(null);
   const [editEntidad, setEditEntidad] = useState<string>('');
   const [editEntidadCall, setEditEntidadCall] = useState<string>('');
   const [editFields, setEditFields] = useState<Record<string, string>>({});
@@ -136,6 +139,23 @@ export default function Usuarios() {
   const pickRegional = (regional: number | null) => {
     setRegionalId(regional);
     setTiendaId(null);
+  };
+
+  // Al cambiar el rol se piden los datos que el rol nuevo necesita: la tienda
+  // en los de tienda, la entidad y la operación en los de Call Center.
+  const editRoleChanged = editing != null && editRole !== '' && editRole !== editing.role;
+  const editUsesEntidad = editing != null && usesEntidad(editRole || editing.role);
+  const editNeedsTienda = editRoleChanged && NEEDS_TIENDA.includes(editRole);
+  const editTiendaOptions = (catalogs?.TIENDA ?? [])
+    .filter((t) => editRegionalId != null && t.parent_id === editRegionalId)
+    .map((t) => ({ key: t.id, value: t.id, text: t.label }));
+  const editTiendaElegida = editTiendaId ?? (editTiendaOptions.length === 1 ? editTiendaOptions[0].value : null);
+  const pickEditRole = (next: Role) => {
+    setEditRole(next);
+    // Un Asesor Call no puede quedar en la entidad general.
+    if (next === 'ASESOR_CALL' && entidadesCall.some((e) => String(e.id) === editEntidadCall && e.alcance_general)) {
+      setEditEntidadCall('');
+    }
   };
 
   const load = useCallback(() => {
@@ -240,6 +260,9 @@ export default function Usuarios() {
     setEditName(u.full_name);
     setEditCedula(normalizeCedula(u.username));
     setEditEmail(u.email ?? '');
+    setEditRole(u.role);
+    setEditRegionalId(u.regional_id);
+    setEditTiendaId(u.tienda_id);
     setEditEntidad(u.entidad_id != null ? String(u.entidad_id) : me.mixto_enabled ? MIXTO : '');
     setEditEntidadCall(u.entidad_call_id != null ? String(u.entidad_call_id) : '');
     setEditFields({});
@@ -257,9 +280,14 @@ export default function Usuarios() {
       // y solo si hay una elegida: a quien sigue sin ellas se le puede corregir
       // otro dato sin asignárselas.
       const body: Record<string, unknown> = { full_name: editName, username: editCedula, email: normalizeEmail(editEmail) };
-      if (usesEntidad(editing.role)) {
+      if (editRoleChanged) body.role = editRole;
+      if (editUsesEntidad) {
         if (editEntidad !== '') body.entidad_id = editEntidad === MIXTO ? null : Number(editEntidad);
         if (editEntidadCall !== '') body.entidad_call_id = Number(editEntidadCall);
+      }
+      if (editNeedsTienda) {
+        body.tienda_id = editTiendaElegida;
+        body.regional_id = editRegionalId;
       }
       await patch(`/api/users/${editing.id}`, body);
       setEditing(null);
@@ -751,19 +779,57 @@ export default function Usuarios() {
                 (editEmail.trim() !== '' && !validEmail(normalizeEmail(editEmail)) ? EMAIL_RULE : editFields.email) || undefined
               }
             />
-            {editing && usesEntidad(editing.role) && (
+            {isAdmin && editing && (
+              <Form.Select
+                id="tt-usuarios-editar-rol"
+                required
+                label="Rol"
+                options={roles.map((r) => ({ key: r, value: r, text: ROLE_LABEL[r] }))}
+                value={editRole}
+                onChange={(_, d) => pickEditRole(d.value as Role)}
+                error={editFields.role || undefined}
+              />
+            )}
+            {editNeedsTienda && (
+              <Form.Select
+                id="tt-usuarios-editar-regional"
+                required
+                label="Regional"
+                placeholder="Selecciona"
+                options={regionalOptions}
+                value={editRegionalId ?? ''}
+                onChange={(_, d) => {
+                  setEditRegionalId(Number(d.value));
+                  setEditTiendaId(null);
+                }}
+              />
+            )}
+            {editNeedsTienda && (
+              <Form.Select
+                id="tt-usuarios-editar-tienda"
+                required
+                label="Tienda"
+                placeholder={editRegionalId == null ? 'Elige primero la regional' : 'Selecciona'}
+                options={editTiendaOptions}
+                value={editTiendaElegida ?? ''}
+                disabled={editTiendaOptions.length <= 1}
+                onChange={(_, d) => setEditTiendaId(Number(d.value))}
+                error={editFields.tienda_id || undefined}
+              />
+            )}
+            {editUsesEntidad && (
               <Form.Select
                 id="tt-usuarios-editar-entidad-call"
                 required
                 label="Entidad"
                 placeholder="Sin entidad asignada"
-                options={entidadCallOptions(editing.role)}
+                options={entidadCallOptions(editRole)}
                 value={editEntidadCall}
                 onChange={(_, d) => setEditEntidadCall(String(d.value))}
                 error={editFields.entidad_call_id || undefined}
               />
             )}
-            {editing && usesEntidad(editing.role) && (
+            {editUsesEntidad && (
               <Form.Select
                 id="tt-usuarios-editar-entidad"
                 required
@@ -775,8 +841,17 @@ export default function Usuarios() {
                 error={editFields.entidad_id || undefined}
               />
             )}
+            {editRoleChanged && editing && (
+              <Message
+                visible
+                warning
+                size="small"
+                id="tt-usuarios-editar-aviso-rol"
+                content={`${editing.full_name} pasa de ${ROLE_LABEL[editing.role]} a ${ROLE_LABEL[editRole as Role]}. Se cierran sus sesiones: vuelve a ingresar con la misma contraseña y ve los módulos del rol nuevo. Si tiene gestiones abiertas, vuelven a la cola.`}
+              />
+            )}
             <p className="tt-hint">
-              {editing && usesEntidad(editing.role)
+              {editing && !editRoleChanged && usesEntidad(editing.role)
                 ? editing.entidad_call_id == null || (editing.entidad_id == null && !me.mixto_enabled)
                   ? 'A este usuario le falta la entidad o la operación: no verá solicitudes hasta que se las asignes. El cambio aplica de inmediato. '
                   : 'El cambio de entidad u operación aplica de inmediato: sus gestiones abiertas pasan con él a la entidad nueva y deja de ver las de la anterior. '
@@ -795,7 +870,14 @@ export default function Usuarios() {
             type="submit"
             form="tt-user-edit-form"
             loading={saving}
-            disabled={saving || !validCedula(editCedula) || !editName.trim() || !validEmail(normalizeEmail(editEmail))}
+            disabled={
+              saving ||
+              !validCedula(editCedula) ||
+              !editName.trim() ||
+              !validEmail(normalizeEmail(editEmail)) ||
+              (editNeedsTienda && !editTiendaElegida) ||
+              (editRoleChanged && editUsesEntidad && (editEntidad === '' || editEntidadCall === ''))
+            }
           >
             Guardar cambios
           </Button>
