@@ -549,6 +549,11 @@ func mailDatePtr(t *time.Time, loc *time.Location) string {
 
 // mailHTML es el cuerpo HTML. Usa tablas y estilos en línea, que es lo que
 // leen bien todos los clientes de correo. html/template escapa cada dato.
+//
+// Los fondos van como background-color y, en las tablas, también como bgcolor:
+// los filtros de correo no deseado no entienden la forma corta "background" y
+// toman el texto blanco del encabezado y del botón por texto oculto (blanco
+// sobre blanco), que es una señal de spam.
 var mailHTML = htmltemplate.Must(htmltemplate.New("aviso").Parse(`<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -557,30 +562,30 @@ var mailHTML = htmltemplate.Must(htmltemplate.New("aviso").Parse(`<!DOCTYPE html
 <meta name="color-scheme" content="light">
 <title>{{.Asunto}}</title>
 </head>
-<body style="margin:0;padding:0;background:#f3f5fb;font-family:Arial,Helvetica,sans-serif;color:#1b1f3b;">
+<body bgcolor="#f3f5fb" style="margin:0;padding:0;background-color:#f3f5fb;font-family:Arial,Helvetica,sans-serif;color:#1b1f3b;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">{{.Resumen}}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f5fb;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f3f5fb" style="background-color:#f3f5fb;">
 <tr><td align="center" style="padding:24px 12px;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background:#ffffff;border-radius:16px;overflow:hidden;">
-<tr><td style="background:#0119B9;padding:22px 28px;color:#ffffff;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:560px;background-color:#ffffff;border-radius:16px;overflow:hidden;">
+<tr><td bgcolor="#0119B9" style="background-color:#0119B9;padding:22px 28px;color:#ffffff;">
 <div style="font-size:13px;letter-spacing:0.3px;color:#dfe4ff;">Gestión de Cancelaciones · Mesa de ayuda</div>
 <div style="font-size:22px;font-weight:bold;margin-top:6px;color:#ffffff;">{{.Titulo}}</div>
 </td></tr>
-<tr><td style="height:5px;line-height:5px;font-size:0;background:{{.Acento}};">&nbsp;</td></tr>
+<tr><td bgcolor="{{.Acento}}" style="height:5px;line-height:5px;font-size:0;background-color:{{.Acento}};">&nbsp;</td></tr>
 <tr><td style="padding:26px 28px 6px;">
 <p style="margin:0 0 12px;font-size:16px;">Hola, {{.Nombre}}:</p>
 <p style="margin:0 0 18px;font-size:15px;line-height:1.5;">{{.Intro}}</p>
-{{if .Caso}}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f5fb;border-radius:12px;">
+{{if .Caso}}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f3f5fb" style="background-color:#f3f5fb;border-radius:12px;">
 <tr><td style="padding:16px 18px;">
 <div style="font-size:12px;color:#5b6180;text-transform:uppercase;letter-spacing:0.5px;">Número de caso</div>
 <div style="font-size:26px;font-weight:bold;color:#0119B9;margin:2px 0 10px;">{{.Caso}}</div>
 {{range .Datos}}<div style="font-size:14px;margin:4px 0;line-height:1.4;"><span style="color:#5b6180;">{{.Etiqueta}}:</span> <strong>{{.Valor}}</strong></div>
 {{end}}</td></tr>
 </table>{{end}}
-{{if .Nota}}<div style="margin:18px 0 0;padding:14px 16px;border-left:4px solid #00C9F4;background:#effbfe;border-radius:8px;font-size:14px;line-height:1.5;white-space:pre-line;"><div style="font-size:12px;color:#5b6180;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;white-space:normal;">{{.NotaTitulo}}</div>{{.Nota}}</div>
+{{if .Nota}}<div style="margin:18px 0 0;padding:14px 16px;border-left:4px solid #00C9F4;background-color:#effbfe;border-radius:8px;font-size:14px;line-height:1.5;white-space:pre-line;"><div style="font-size:12px;color:#5b6180;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;white-space:normal;">{{.NotaTitulo}}</div>{{.Nota}}</div>
 {{end}}{{range .Parrafos}}<p style="margin:18px 0 0;font-size:15px;line-height:1.5;">{{.}}</p>
-{{end}}{{if .Boton}}<p style="margin:22px 0 4px;"><a href="{{.Boton}}" style="display:inline-block;background:#0119B9;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;padding:12px 22px;border-radius:10px;">{{if .BotonTexto}}{{.BotonTexto}}{{else}}Ingresar a la plataforma{{end}}</a></p>
-{{end}}<div style="margin:22px 0 6px;padding:12px 14px;border-left:4px solid #FFBF01;background:#fff8e1;border-radius:8px;font-size:13px;line-height:1.5;color:#3d2c00;"><strong>Por tu seguridad:</strong> ` + mailSecurity + `</div>
+{{end}}{{if .Boton}}<p style="margin:22px 0 4px;"><a href="{{.Boton}}" style="display:inline-block;background-color:#0119B9;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;padding:12px 22px;border-radius:10px;">{{if .BotonTexto}}{{.BotonTexto}}{{else}}Ingresar a la plataforma{{end}}</a></p>
+{{end}}<div style="margin:22px 0 6px;padding:12px 14px;border-left:4px solid #FFBF01;background-color:#fff8e1;border-radius:8px;font-size:13px;line-height:1.5;color:#3d2c00;"><strong>Por tu seguridad:</strong> ` + mailSecurity + `</div>
 </td></tr>
 <tr><td style="padding:14px 28px 24px;font-size:12px;line-height:1.5;color:#7a7f99;">` + mailNoReply + `{{if .Pie}} {{.Pie}}{{end}}</td></tr>
 </table>

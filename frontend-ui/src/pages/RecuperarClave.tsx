@@ -258,7 +258,7 @@ export function RestablecerClave() {
           <Message.Content>
             <p id="tt-clave-cambiada">{state.result.message}</p>
             {state.result.unlocked && <p>Tu cuenta estaba bloqueada y quedó desbloqueada.</p>}
-            <p>Cerramos todas tus sesiones abiertas y te enviamos un correo de aviso. Si no fuiste tú, contacta la mesa de ayuda.</p>
+            <p>Por seguridad cerramos todas tus sesiones abiertas. Ingresa de nuevo con tu contraseña nueva.</p>
           </Message.Content>
         </Message>
         <Button primary fluid size="large" onClick={goToLogin}>
@@ -316,7 +316,7 @@ export function RestablecerClave() {
           ? 'Escribe tu contraseña nueva y el código de tu app de verificación en dos pasos.'
           : 'Escribe tu contraseña nueva. Si tu cuenta estaba bloqueada, queda desbloqueada.'
       }
-      foot="Al guardar se cierran todas tus sesiones abiertas y te llega un correo de aviso."
+      foot="Al guardar se cierran todas tus sesiones abiertas."
     >
       <Form onSubmit={submit} error={!!error}>
         <Form.Input
