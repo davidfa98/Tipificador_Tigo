@@ -392,7 +392,7 @@ func (a *app) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if f.OperacionID != nil {
 		// Alcance por entidad: el informe es el de la entidad del usuario.
 		if entidadID != nil && *entidadID != *f.OperacionID {
-			httpx.Error(w, http.StatusForbidden, "forbidden_scope", "Solo puedes consultar los informes de tu entidad.")
+			httpx.Error(w, http.StatusForbidden, "forbidden_scope", "Solo puedes consultar los informes de tu operación.")
 			return
 		}
 		lim.entidad, lim.entidadFija, entidad = f.OperacionID, true, sc.Entidad

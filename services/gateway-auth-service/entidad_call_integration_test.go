@@ -14,7 +14,7 @@ import (
 // lista ni filtrando, y cualquier intento sobre ellos por la API responde
 // como si no existieran, sin cambiar nada. Con Emtelco pasa lo mismo, al
 // revés.
-func TestSupervisorCallSoloAdministraLosAsesoresDeSuEntidad(t *testing.T) {
+func TestSupervisorCallSoloVeYCreaLosAsesoresDeSuEntidad(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
 	api := newUsersAPI(t, a, f)
 	tigo, coltel := operations(t, a, ctx)
@@ -79,43 +79,42 @@ func TestSupervisorCallSoloAdministraLosAsesoresDeSuEntidad(t *testing.T) {
 	}
 	antes := estado()
 
-	// El Supervisor de ABAI contra lo que no es suyo, llamando a la API
-	// directamente: un asesor de otra entidad o de otra operación responde 404,
-	// igual que un usuario que no existe; otros roles, 403.
-	for nombre, c := range map[string]struct {
-		id   int64
-		code int
-	}{
-		"un asesor de Emtelco":          {asesorEmtelco, http.StatusNotFound},
-		"un asesor de ABAI en Coltel":   {asesorAbaiColtel, http.StatusNotFound},
-		"un usuario que no existe":      {1 << 60, http.StatusNotFound},
-		"otro supervisor de su entidad": {otroSupAbai, http.StatusForbidden},
-		"un asesor de tienda":           {asesorTienda, http.StatusForbidden},
+	// Editar, desactivar, mover y restablecer sigue centralizado: el Supervisor
+	// de ABAI no cambia a nadie llamando a la API directamente, ni siquiera a
+	// su propio asesor. La respuesta es el mismo 403 para cualquiera, exista o
+	// no, así que tampoco sirve para averiguar quién trabaja en otra entidad.
+	respuestas := map[string]bool{}
+	for nombre, id := range map[string]int64{
+		"su propio asesor":              asesorAbai,
+		"un asesor de Emtelco":          asesorEmtelco,
+		"un asesor de ABAI en Coltel":   asesorAbaiColtel,
+		"un usuario que no existe":      1 << 60,
+		"otro supervisor de su entidad": otroSupAbai,
+		"un asesor de tienda":           asesorTienda,
 	} {
 		for accion, body := range map[string]map[string]any{
 			"editar":               {"full_name": "Agente " + f.tag + " Cambiado"},
 			"desactivar":           {"is_active": false},
 			"traer a su entidad":   {"entidad_call_id": abai},
-			"cambiar de operación": {"entidad_id": tigo},
+			"pasar a Emtelco":      {"entidad_call_id": emtelco},
+			"cambiar de operación": {"entidad_id": coltel},
 		} {
-			if code, out := api.patch(supAbai, c.id, body); code != c.code {
-				t.Errorf("%s a %s debía responder %d: %d %v", accion, nombre, c.code, code, out)
+			code, out := api.patch(supAbai, id, body)
+			if code != http.StatusForbidden || errorCode(out) != "forbidden" {
+				t.Errorf("%s a %s debía responder 403: %d %v", accion, nombre, code, out)
 			}
+			respuestas[fmt.Sprint(code, out)] = true
 		}
-		if code, out := api.reset(supAbai, c.id); code != c.code {
-			t.Errorf("restablecer a %s debía responder %d: %d %v", nombre, c.code, code, out)
+		code, out := api.reset(supAbai, id)
+		if code != http.StatusForbidden || out["temporary_password"] != nil {
+			t.Errorf("restablecer a %s debía responder 403: %d %v", nombre, code, out)
 		}
+		respuestas[fmt.Sprint(code, out)] = true
 	}
-	// Tampoco puede sacar a su asesor de su entidad ni de su operación, ni
-	// crear asesores de otra entidad, de otra operación o de otro rol.
-	for accion, body := range map[string]map[string]any{
-		"pasar a Emtelco": {"entidad_call_id": emtelco},
-		"pasar a Coltel":  {"entidad_id": coltel},
-	} {
-		if code, out := api.patch(supAbai, asesorAbai, body); code != http.StatusForbidden || errorCode(out) != "forbidden_scope" {
-			t.Errorf("%s a su asesor debía responder 403: %d %v", accion, code, out)
-		}
+	if len(respuestas) != 1 {
+		t.Errorf("la respuesta debía ser idéntica para cualquier usuario, exista o no: %v", respuestas)
 	}
+	// Tampoco crea asesores de otra entidad, de otra operación o de otro rol.
 	for nombre, extra := range map[string]map[string]any{
 		"de Emtelco":             {"entidad_id": tigo, "entidad_call_id": emtelco},
 		"de la entidad general":  {"entidad_id": tigo, "entidad_call_id": general},
@@ -139,7 +138,7 @@ func TestSupervisorCallSoloAdministraLosAsesoresDeSuEntidad(t *testing.T) {
 	}
 
 	// Lo que sí puede: crear asesores de su entidad (sin decirla se asume la
-	// suya), editarlos, desactivarlos y restablecerles la contraseña.
+	// suya) y verlos en su lista.
 	nuevo, user := api.mustCreate(supAbai, auth.RoleAsesorCall, map[string]any{"entidad_id": nil, "entidad_call_id": nil})
 	if user["entidad_call"] != "ABAI" || user["entidad"] != "Tigo" {
 		t.Errorf("el asesor creado por el supervisor debía quedar en su entidad y su operación: %v", user)
@@ -147,30 +146,30 @@ func TestSupervisorCallSoloAdministraLosAsesoresDeSuEntidad(t *testing.T) {
 	if _, user := api.mustCreate(supAbai, auth.RoleAsesorCall, map[string]any{"entidad_id": tigo, "entidad_call_id": abai}); user["entidad_call"] != "ABAI" {
 		t.Errorf("asesor creado indicando la entidad del supervisor: %v", user)
 	}
-	if code, user := api.patch(supAbai, nuevo, map[string]any{"full_name": "Agente " + f.tag + " Editado", "is_active": false}); code != http.StatusOK ||
-		user["is_active"] != false {
-		t.Errorf("el supervisor debía poder editar y desactivar a su asesor: %d %v", code, user)
+	if got, out := api.list(supAbai, url.Values{}); got[nuevo] == nil {
+		t.Errorf("el supervisor debía ver en su lista al asesor que creó: %v", out)
 	}
-	if code, out := api.reset(supAbai, asesorAbai); code != http.StatusOK || out["temporary_password"] == nil {
-		t.Errorf("el supervisor debía poder restablecer a su asesor: %d %v", code, out)
+	// El de Emtelco no lo ve ni lo toca.
+	if got, _ := api.list(supEmtelco, url.Values{}); got[nuevo] != nil {
+		t.Errorf("el Supervisor de Emtelco no debía ver a un asesor de ABAI: %v", got[nuevo])
 	}
-	// El de Emtelco no ve ni toca al asesor recién creado en ABAI.
-	if code, _ := api.patch(supEmtelco, nuevo, map[string]any{"is_active": true}); code != http.StatusNotFound {
+	if code, _ := api.patch(supEmtelco, nuevo, map[string]any{"is_active": false}); code != http.StatusForbidden {
 		t.Errorf("el Supervisor de Emtelco no debía tocar a un asesor de ABAI: %d", code)
 	}
 
 	// Si al supervisor lo pasan a Emtelco, su alcance cambia de inmediato, con
-	// el mismo token: ya no alcanza a los de ABAI y sí a los de Emtelco.
+	// el mismo token: ya no ve a los de ABAI y sí a los de Emtelco.
 	supMovil, tokMovil := call("Supervisor Movil", auth.RoleSupervisorCall, tigo, abai)
-	if code, _ := api.patch(tokMovil, asesorAbai, map[string]any{"is_active": true}); code != http.StatusOK {
-		t.Fatalf("antes de moverlo debía alcanzar a los de ABAI: %d", code)
+	if got, out := api.list(tokMovil, url.Values{"q": {f.tag}}); got[asesorAbai] == nil || got[nuevo] == nil || got[asesorEmtelco] != nil {
+		t.Fatalf("antes de moverlo debía ver solo a los asesores de ABAI: %v", out)
 	}
 	f.setEntidadCall(supMovil, &emtelco)
-	if code, _ := api.patch(tokMovil, asesorAbai, map[string]any{"is_active": true}); code != http.StatusNotFound {
-		t.Errorf("movido a Emtelco no debía alcanzar a los de ABAI: %d", code)
+	if got, out := api.list(tokMovil, url.Values{"q": {f.tag}}); len(got) != 1 || got[asesorEmtelco] == nil {
+		t.Errorf("movido a Emtelco debía ver solo al asesor de Emtelco: %v", out)
 	}
-	if code, _ := api.patch(tokMovil, asesorEmtelco, map[string]any{"is_active": true}); code != http.StatusOK {
-		t.Errorf("movido a Emtelco debía alcanzar a los de Emtelco: %d", code)
+	if code, out := api.create(tokMovil, auth.RoleAsesorCall, map[string]any{"entidad_id": tigo, "entidad_call_id": abai}); code != http.StatusForbidden ||
+		errorCode(out) != "forbidden_scope" {
+		t.Errorf("movido a Emtelco no debía crear asesores de ABAI: %d %v", code, out)
 	}
 	// Y sin entidad de Call Center no alcanza a nadie.
 	f.setEntidadCall(supMovil, nil)
@@ -182,9 +181,9 @@ func TestSupervisorCallSoloAdministraLosAsesoresDeSuEntidad(t *testing.T) {
 	}
 }
 
-// Un Supervisor Call de la entidad general (Tigo) administra a los asesores de
-// todos los aliados, dentro de su operación, y los filtra por entidad. Igual
-// que el Líder, que además no tiene límite de operación.
+// Un Supervisor Call de la entidad general (Tigo) ve y crea asesores de todos
+// los aliados, dentro de su operación, y los filtra por entidad. El Líder ve a
+// todos, sin límite de operación, y es quien los cambia de entidad.
 func TestEntidadGeneralYLiderVenTodasLasEntidades(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
 	api := newUsersAPI(t, a, f)
@@ -208,15 +207,24 @@ func TestEntidadGeneralYLiderVenTodasLasEntidades(t *testing.T) {
 	if got, _ := api.list(supGeneral, url.Values{"q": {f.tag}, "entidad_call": {fmt.Sprint(emtelco)}}); len(got) != 1 || got[deEmtelco] == nil {
 		t.Errorf("filtro por Emtelco del supervisor general: %v", got)
 	}
-	if code, _ := api.patch(supGeneral, deColtel, map[string]any{"is_active": false}); code != http.StatusNotFound {
-		t.Errorf("la entidad general no quita el límite de operación: %d", code)
+	// La entidad general no quita el límite de operación.
+	if got, _ := api.list(supGeneral, url.Values{"q": {f.tag}, "entidad": {fmt.Sprint(coltel)}}); got[deColtel] != nil {
+		t.Errorf("el supervisor general de Tigo no debía ver al asesor de Coltel: %v", got)
 	}
-	// Puede pasar a un asesor de un aliado a otro, y crear asesores de cualquiera.
-	if code, user := api.patch(supGeneral, deAbai, map[string]any{"entidad_call_id": emtelco}); code != http.StatusOK || user["entidad_call"] != "Emtelco" {
-		t.Errorf("pasar un asesor de ABAI a Emtelco: %d %v", code, user)
+	if code, out := api.create(supGeneral, auth.RoleAsesorCall, map[string]any{"entidad_id": coltel, "entidad_call_id": abai}); code != http.StatusForbidden ||
+		errorCode(out) != "forbidden_scope" {
+		t.Errorf("el supervisor general de Tigo no debía crear asesores de Coltel: %d %v", code, out)
 	}
+	// Crea asesores de cualquier aliado, pero pasarlos de uno a otro es del
+	// Líder, el Back de Accesos o el Administrador.
 	if _, user := api.mustCreate(supGeneral, auth.RoleAsesorCall, map[string]any{"entidad_id": tigo, "entidad_call_id": abai}); user["entidad_call"] != "ABAI" {
 		t.Errorf("asesor de ABAI creado por el supervisor general: %v", user)
+	}
+	if code, out := api.patch(supGeneral, deAbai, map[string]any{"entidad_call_id": emtelco}); code != http.StatusForbidden {
+		t.Errorf("el supervisor general no debía cambiar de entidad a un asesor: %d %v", code, out)
+	}
+	if code, user := api.patch(lider, deAbai, map[string]any{"entidad_call_id": emtelco}); code != http.StatusOK || user["entidad_call"] != "Emtelco" {
+		t.Errorf("el Líder debía pasar un asesor de ABAI a Emtelco: %d %v", code, user)
 	}
 
 	// El Líder ve a todos y filtra por entidad.

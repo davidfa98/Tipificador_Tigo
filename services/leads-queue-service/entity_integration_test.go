@@ -312,7 +312,7 @@ func TestColaPorEntidad(t *testing.T) {
 	// Sin entidad y con Mixto desactivado: no ve ni toma nada, y se le dice por qué.
 	ids, _, out, _ = p.queueIDs(tokSin)
 	if aviso, _ := out["aviso"].(string); len(ids) != 0 || out["total_pendientes"] != float64(0) ||
-		out["entidad"] != "Sin entidad" || out["entidad_id"] != nil || !strings.Contains(aviso, "entidad") {
+		out["entidad"] != "Sin operación" || out["entidad_id"] != nil || !strings.Contains(aviso, "operación") {
 		t.Fatalf("cola de un asesor sin entidad: %v %v", ids, out)
 	}
 	code, out, _ := p.call(tokSin, http.MethodPost, "/api/queue/take-next", nil)
@@ -538,7 +538,7 @@ func TestRetomarYReabrirRespetanLaEntidad(t *testing.T) {
 	code, out = reopen(tokSin, cerrada.id)
 	wantUnassigned(t, "reabrir", code, out)
 	ids, out, _ = mine(tokSin)
-	if aviso, _ := out["aviso"].(string); len(ids) != 0 || out["entidad"] != "Sin entidad" || !strings.Contains(aviso, "entidad") {
+	if aviso, _ := out["aviso"].(string); len(ids) != 0 || out["entidad"] != "Sin operación" || !strings.Contains(aviso, "operación") {
 		t.Fatalf("un asesor sin entidad no debía ver gestiones por retomar: %v %v", ids, out)
 	}
 	// Esa gestión no queda huérfana: la asume un asesor de Tigo.
@@ -632,12 +632,12 @@ func TestResumenDeAsesoresPorEntidad(t *testing.T) {
 	if got := propios(rows); !slices.Equal(got, []int64{deTigo, otroTigo, deColtel, sinEntidad, admin, tienda}) {
 		t.Fatalf("el Administrador debía ver a todos los asesores de la prueba: %v", got)
 	}
-	if rows[sinEntidad]["entidad"] != "Sin entidad" || rows[sinEntidad]["entidad_id"] != nil {
+	if rows[sinEntidad]["entidad"] != "Sin operación" || rows[sinEntidad]["entidad_id"] != nil {
 		t.Fatalf("el asesor sin entidad debía salir como pendiente de asignar: %v", rows[sinEntidad])
 	}
 	// Sin entidad: lista vacía, con el motivo.
 	rows, out := summary(p.token(sinEntidad, auth.RoleAsesorCall))
-	if aviso, _ := out["aviso"].(string); len(rows) != 0 || !strings.Contains(aviso, "entidad") {
+	if aviso, _ := out["aviso"].(string); len(rows) != 0 || !strings.Contains(aviso, "operación") {
 		t.Fatalf("un asesor sin entidad no debía ver el resumen de nadie: %v", out)
 	}
 	// Un asesor de Tigo con una gestión de Coltel a su nombre (de antes de un

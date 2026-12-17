@@ -85,12 +85,12 @@ func TestCorreoDeLosUsuarios(t *testing.T) {
 		t.Errorf("ponerle correo a un usuario anterior: %d %v", code, user)
 	}
 
-	// Un supervisor de otra entidad no alcanza al usuario: tampoco su correo.
-	// Se le responde igual que si no existiera.
+	// Un supervisor no edita usuarios: tampoco su correo, ni el de su entidad.
 	supID, sup := f.addCall("Supervisor "+f.tag, auth.RoleSupervisorCall, &tigo)
-	_, emtelco, _ := callEntities(t, a, ctx)
-	f.setEntidadCall(supID, &emtelco)
-	if code, _ := api.patch(sup, id, map[string]any{"email": "otro." + f.tag + "@correo.com"}); code != http.StatusNotFound {
-		t.Errorf("un supervisor de otra entidad no debía cambiar correos: %d", code)
+	abai, _, _ := callEntities(t, a, ctx)
+	f.setEntidadCall(supID, &abai)
+	f.setEntidadCall(id, &abai)
+	if code, _ := api.patch(sup, id, map[string]any{"email": "otro." + f.tag + "@correo.com"}); code != http.StatusForbidden {
+		t.Errorf("un supervisor no debía cambiar correos: %d", code)
 	}
 }

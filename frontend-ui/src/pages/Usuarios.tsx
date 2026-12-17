@@ -23,15 +23,17 @@ interface Filters {
   q: string;
   role: Role | '';
   estado: EstadoFiltro;
-  /** '' todas, 'mixto' los de Call Center sin entidad, o el id de la operación. */
+  /** '' todas, 'mixto' los de Call Center sin operación, o el id de la operación. */
   entidad: string;
+  /** '' todas, o el id de la entidad de Call Center (ABAI, Emtelco, Tigo). */
+  entidadCall: string;
   page: number;
 }
 
-const NO_FILTERS: Filters = { q: '', role: '', estado: '', entidad: '', page: 1 };
+const NO_FILTERS: Filters = { q: '', role: '', estado: '', entidad: '', entidadCall: '', page: 1 };
 
-// Valor del selector para un usuario de Call Center sin entidad. Es la entidad
-// Mixto (atiende todas) cuando está activada; si no, está pendiente de asignar.
+// Valor del selector para un usuario de Call Center sin operación. Es Mixto
+// (atiende todas) cuando está activado; si no, está pendiente de asignar.
 const MIXTO = 'mixto';
 
 // Semantic UI no muestra el texto de una opción con valor vacío: "todos" tiene valor propio.
@@ -61,22 +63,30 @@ export default function Usuarios() {
   const isAdmin = me.role === 'ADMINISTRADOR';
   const canMfa = managesMfa(me.role);
   const [tab, setTab] = useState<'usuarios' | 'mesa' | 'permisos' | 'verificacion'>('usuarios');
-  // La bandeja de la mesa de ayuda la tienen todos los que administran usuarios.
+  // Administran a todos los usuarios el Administrador, el Líder y el Back de
+  // Accesos. El Supervisor Call solo a los asesores de su entidad y operación.
+  const managesAll = me.role === 'ADMINISTRADOR' || me.role === 'LIDER' || me.role === 'BACK';
+  // La bandeja de la mesa de ayuda la tienen quienes administran a todos.
   const tabs = [
     { key: 'usuarios' as const, label: 'Usuarios', show: true },
-    { key: 'mesa' as const, label: 'Mesa de ayuda', show: true },
+    { key: 'mesa' as const, label: 'Mesa de ayuda', show: managesAll },
     { key: 'permisos' as const, label: 'Roles y permisos', show: isAdmin },
     { key: 'verificacion' as const, label: 'Verificación en dos pasos', show: canMfa },
   ].filter((t) => t.show);
-  // Control de accesos centralizado: solo administran usuarios el
-  // Administrador, el Líder y el Back de Accesos, y lo hacen para todas las
-  // entidades y regionales. El servidor lo exige en cada petición.
+  // El servidor exige el alcance de cada quien en cada petición.
   const managesCall = roles.some(usesEntidad);
-  // Entidades: las operaciones del catálogo. Mixto solo si está activado.
+  // Operaciones del catálogo. Mixto solo si está activado.
   const operaciones = (catalogs?.OPERACION ?? []).map((o) => ({ key: String(o.id), value: String(o.id), text: o.label }));
   const entidadOptions = me.mixto_enabled
     ? [{ key: MIXTO, value: MIXTO, text: 'Mixto (todas las operaciones)' }, ...operaciones]
     : operaciones;
+  // Entidades de Call Center del catálogo. El Asesor Call pertenece siempre a
+  // un aliado: la entidad general es para quien supervisa a todas.
+  const entidadesCall = catalogs?.ENTIDAD ?? [];
+  const entidadCallOptions = (forRole: Role | '') =>
+    entidadesCall
+      .filter((e) => forRole !== 'ASESOR_CALL' || !e.alcance_general)
+      .map((e) => ({ key: String(e.id), value: String(e.id), text: e.alcance_general ? `${e.label} (ve todas las entidades)` : e.label }));
   const regionalOptions = (catalogs?.REGIONAL ?? []).map((r) => ({ key: r.id, value: r.id, text: r.label }));
   // El servidor busca, filtra y pagina: la pantalla solo guarda la página visible.
   const [data, setData] = useState<UsersPage | null>(null);
@@ -96,6 +106,7 @@ export default function Usuarios() {
   const [tiendaId, setTiendaId] = useState<number | null>(null);
   // '' es sin elegir todavía.
   const [entidad, setEntidad] = useState<string>('');
+  const [entidadCall, setEntidadCall] = useState<string>('');
   const [fields, setFields] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -110,6 +121,7 @@ export default function Usuarios() {
   const [editCedula, setEditCedula] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editEntidad, setEditEntidad] = useState<string>('');
+  const [editEntidadCall, setEditEntidadCall] = useState<string>('');
   const [editFields, setEditFields] = useState<Record<string, string>>({});
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -133,6 +145,7 @@ export default function Usuarios() {
     if (filters.role) params.set('role', filters.role);
     if (filters.estado) params.set('estado', filters.estado);
     if (filters.entidad) params.set('entidad', filters.entidad);
+    if (filters.entidadCall) params.set('entidad_call', filters.entidadCall);
     setLoading(true);
     get<UsersPage>(`/api/users?${params}`)
       .then((r) => {
@@ -169,7 +182,8 @@ export default function Usuarios() {
     setSearch('');
     setFilters(NO_FILTERS);
   };
-  const filtered = filters.q !== '' || filters.role !== '' || filters.estado !== '' || filters.entidad !== '';
+  const filtered =
+    filters.q !== '' || filters.role !== '' || filters.estado !== '' || filters.entidad !== '' || filters.entidadCall !== '';
   const users = data?.users ?? null;
   const total = data?.total ?? 0;
   const pageSize = data?.page_size ?? 20;
@@ -183,7 +197,9 @@ export default function Usuarios() {
     setEmail('');
     setRole(roles.length === 1 ? roles[0] : '');
     pickRegional(null);
-    setEntidad('');
+    // Quien solo administra su entidad y su operación crea en ellas.
+    setEntidad(!managesAll && me.entidad_id != null ? String(me.entidad_id) : '');
+    setEntidadCall(!managesAll && me.entidad_call_id != null ? String(me.entidad_call_id) : '');
     setFields({});
     setFormError(null);
     setOpen(true);
@@ -203,8 +219,9 @@ export default function Usuarios() {
         role,
         tienda_id: needsTienda ? tiendaElegida : null,
         regional_id: needsTienda ? regionalId : null,
-        // La entidad solo aplica a los roles de Call Center.
+        // La operación y la entidad solo aplican a los roles de Call Center.
         entidad_id: needsEntidad && entidad !== MIXTO && entidad !== '' ? Number(entidad) : null,
+        entidad_call_id: needsEntidad && entidadCall !== '' ? Number(entidadCall) : null,
       });
       setOpen(false);
       setCopied(false);
@@ -224,6 +241,7 @@ export default function Usuarios() {
     setEditCedula(normalizeCedula(u.username));
     setEditEmail(u.email ?? '');
     setEditEntidad(u.entidad_id != null ? String(u.entidad_id) : me.mixto_enabled ? MIXTO : '');
+    setEditEntidadCall(u.entidad_call_id != null ? String(u.entidad_call_id) : '');
     setEditFields({});
     setEditError(null);
   };
@@ -235,10 +253,14 @@ export default function Usuarios() {
     setEditFields({});
     setEditError(null);
     try {
-      // La entidad solo se envía para los roles de Call Center, y solo si hay
-      // una elegida: quien sigue sin entidad se puede corregir sin asignársela.
+      // La operación y la entidad solo se envían para los roles de Call Center,
+      // y solo si hay una elegida: a quien sigue sin ellas se le puede corregir
+      // otro dato sin asignárselas.
       const body: Record<string, unknown> = { full_name: editName, username: editCedula, email: normalizeEmail(editEmail) };
-      if (usesEntidad(editing.role) && editEntidad !== '') body.entidad_id = editEntidad === MIXTO ? null : Number(editEntidad);
+      if (usesEntidad(editing.role)) {
+        if (editEntidad !== '') body.entidad_id = editEntidad === MIXTO ? null : Number(editEntidad);
+        if (editEntidadCall !== '') body.entidad_call_id = Number(editEntidadCall);
+      }
       await patch(`/api/users/${editing.id}`, body);
       setEditing(null);
       load();
@@ -292,7 +314,11 @@ export default function Usuarios() {
       <PageHeader
         icon="users"
         title="Usuarios"
-        subtitle={`Puedes crear y administrar: ${roles.map((r) => ROLE_LABEL[r]).join(', ')}.`}
+        subtitle={
+          managesAll
+            ? `Puedes crear y administrar: ${roles.map((r) => ROLE_LABEL[r]).join(', ')}.`
+            : `Puedes crear y consultar: ${roles.map((r) => ROLE_LABEL[r]).join(', ')} de ${me.entidad_call ?? 'tu entidad'}${me.entidad ? `, operación ${me.entidad}` : ''}. Los cambios y las contraseñas los atiende la mesa de ayuda.`
+        }
       >
         {tabs.length > 1 && (
           <div className="tt-segmented" role="tablist" aria-label="Secciones de Usuarios">
@@ -376,14 +402,28 @@ export default function Usuarios() {
             value={filters.estado || ALL}
             onChange={(_, d) => setFilters((f) => ({ ...f, estado: d.value === ALL ? '' : (d.value as EstadoFiltro), page: 1 }))}
           />
-          {managesCall && (
+          {managesCall && managesAll && (
             <Dropdown
-              id="tt-usuarios-filtro-entidad"
+              id="tt-usuarios-filtro-entidad-call"
               selection
               aria-label="Filtrar por entidad"
               className="tt-users-filter"
               options={[
                 { key: ALL, value: ALL, text: 'Todas las entidades' },
+                ...entidadesCall.map((e) => ({ key: String(e.id), value: String(e.id), text: e.label })),
+              ]}
+              value={filters.entidadCall || ALL}
+              onChange={(_, d) => setFilters((f) => ({ ...f, entidadCall: d.value === ALL ? '' : String(d.value), page: 1 }))}
+            />
+          )}
+          {managesCall && managesAll && (
+            <Dropdown
+              id="tt-usuarios-filtro-entidad"
+              selection
+              aria-label="Filtrar por operación"
+              className="tt-users-filter"
+              options={[
+                { key: ALL, value: ALL, text: 'Todas las operaciones' },
                 ...operaciones,
                 { key: MIXTO, value: MIXTO, text: entidadLabel(null, me.mixto_enabled) },
               ]}
@@ -433,7 +473,7 @@ export default function Usuarios() {
                 <Table.HeaderCell>Entidad</Table.HeaderCell>
                 <Table.HeaderCell>Estado</Table.HeaderCell>
                 <Table.HeaderCell>Último ingreso</Table.HeaderCell>
-                <Table.HeaderCell />
+                {managesAll && <Table.HeaderCell />}
               </Table.Row>
             </Table.Header>
             <Table.Body>
@@ -450,7 +490,14 @@ export default function Usuarios() {
                     {u.regional && <div className="tt-sub">Regional {u.regional}</div>}
                   </Table.Cell>
                   <Table.Cell data-label="Entidad">
-                    {usesEntidad(u.role) ? entidadLabel(u.entidad, me.mixto_enabled) : '—'}
+                    {usesEntidad(u.role) ? (
+                      <>
+                        {u.entidad_call ?? 'Sin entidad'}
+                        <div className="tt-sub">Operación {entidadLabel(u.entidad, me.mixto_enabled)}</div>
+                      </>
+                    ) : (
+                      '—'
+                    )}
                   </Table.Cell>
                   <Table.Cell data-label="Estado" className="tt-rt-estado">
                     {u.is_active ? (
@@ -462,17 +509,20 @@ export default function Usuarios() {
                     {u.must_change_password && u.is_active && <div className="tt-sub">Debe cambiar la contraseña</div>}
                   </Table.Cell>
                   <Table.Cell data-label="Último ingreso">{formatDateTime(u.last_login_at)}</Table.Cell>
-                  <Table.Cell collapsing textAlign="right" className="tt-rt-actions">
-                    <Button size="tiny" basic onClick={() => openEdit(u)} disabled={busyId != null}>
-                      Editar
-                    </Button>
-                    <Button size="tiny" basic onClick={() => setConfirmReset(u)} disabled={busyId != null}>
-                      Restablecer contraseña
-                    </Button>
-                    <Button size="tiny" basic onClick={() => void toggleActive(u)} disabled={busyId != null}>
-                      {u.is_active ? 'Desactivar' : 'Activar'}
-                    </Button>
-                  </Table.Cell>
+                  {/* Editar, desactivar y restablecer es del Administrador, el Líder y el Back de Accesos. */}
+                  {managesAll && (
+                    <Table.Cell collapsing textAlign="right" className="tt-rt-actions">
+                      <Button size="tiny" basic onClick={() => openEdit(u)} disabled={busyId != null}>
+                        Editar
+                      </Button>
+                      <Button size="tiny" basic onClick={() => setConfirmReset(u)} disabled={busyId != null}>
+                        Restablecer contraseña
+                      </Button>
+                      <Button size="tiny" basic onClick={() => void toggleActive(u)} disabled={busyId != null}>
+                        {u.is_active ? 'Desactivar' : 'Activar'}
+                      </Button>
+                    </Table.Cell>
+                  )}
                 </Table.Row>
               ))}
             </Table.Body>
@@ -574,19 +624,35 @@ export default function Usuarios() {
             )}
             {needsEntidad && (
               <Form.Select
-                id="tt-usuarios-entidad"
+                id="tt-usuarios-entidad-call"
                 required
                 label="Entidad"
                 placeholder="Selecciona"
+                options={entidadCallOptions(role)}
+                value={entidadCall}
+                disabled={!managesAll}
+                onChange={(_, d) => setEntidadCall(String(d.value))}
+                error={fields.entidad_call_id || undefined}
+              />
+            )}
+            {needsEntidad && (
+              <Form.Select
+                id="tt-usuarios-entidad"
+                required
+                label="Operación"
+                placeholder="Selecciona"
                 options={entidadOptions}
                 value={entidad}
+                disabled={!managesAll}
                 onChange={(_, d) => setEntidad(String(d.value))}
                 error={fields.entidad_id || undefined}
               />
             )}
             {needsEntidad && (
               <p className="tt-hint">
-                La entidad define qué solicitudes ve y atiende el usuario: solo las de esa operación.
+                {managesAll
+                  ? 'La entidad es la empresa a la que pertenece el usuario: solo ve las gestiones, los asesores y los informes de su entidad. La operación define qué solicitudes le llegan.'
+                  : 'El asesor queda en tu entidad y tu operación.'}
               </p>
             )}
             <p className="tt-hint">
@@ -612,7 +678,7 @@ export default function Usuarios() {
               !validEmail(normalizeEmail(email)) ||
               !role ||
               (needsTienda && !tiendaElegida) ||
-              (needsEntidad && entidad === '')
+              (needsEntidad && (entidad === '' || entidadCall === ''))
             }
           >
             Crear usuario
@@ -687,10 +753,22 @@ export default function Usuarios() {
             />
             {editing && usesEntidad(editing.role) && (
               <Form.Select
-                id="tt-usuarios-editar-entidad"
+                id="tt-usuarios-editar-entidad-call"
                 required
                 label="Entidad"
                 placeholder="Sin entidad asignada"
+                options={entidadCallOptions(editing.role)}
+                value={editEntidadCall}
+                onChange={(_, d) => setEditEntidadCall(String(d.value))}
+                error={editFields.entidad_call_id || undefined}
+              />
+            )}
+            {editing && usesEntidad(editing.role) && (
+              <Form.Select
+                id="tt-usuarios-editar-entidad"
+                required
+                label="Operación"
+                placeholder="Sin operación asignada"
                 options={entidadOptions}
                 value={editEntidad}
                 onChange={(_, d) => setEditEntidad(String(d.value))}
@@ -699,9 +777,9 @@ export default function Usuarios() {
             )}
             <p className="tt-hint">
               {editing && usesEntidad(editing.role)
-                ? editing.entidad_id == null && !me.mixto_enabled
-                  ? 'Este usuario no tiene entidad: no verá solicitudes hasta que le asignes una. El cambio aplica de inmediato. '
-                  : 'El cambio de entidad aplica de inmediato: el usuario deja de ver las solicitudes de la anterior. '
+                ? editing.entidad_call_id == null || (editing.entidad_id == null && !me.mixto_enabled)
+                  ? 'A este usuario le falta la entidad o la operación: no verá solicitudes hasta que se las asignes. El cambio aplica de inmediato. '
+                  : 'El cambio de entidad u operación aplica de inmediato: sus gestiones abiertas pasan con él a la entidad nueva y deja de ver las de la anterior. '
                 : ''}
               Si cambias la cédula, la persona ingresa con la nueva y la misma contraseña.
             </p>

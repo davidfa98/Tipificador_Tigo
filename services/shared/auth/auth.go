@@ -52,14 +52,15 @@ var AllRoles = []string{
 // operativeRoles son los roles de la operación: supervisores y asesores.
 var operativeRoles = []string{RoleSupervisorCall, RoleSupervisorTienda, RoleAsesorCall, RoleAsesorTienda}
 
-// creatable indica qué roles puede crear y administrar cada rol. El control de
-// accesos está centralizado en el Administrador, el Líder y el Back de
-// Accesos, que crean y administran usuarios de cualquier entidad y regional.
+// creatable indica qué roles puede crear cada rol. El control de accesos está
+// centralizado en el Administrador, el Líder y el Back de Accesos, que crean y
+// administran usuarios de cualquier entidad y regional (ManagesAllUsers).
 //
-// La excepción es el Supervisor Call: crea y administra a los Asesores Call de
-// su propia entidad de Call Center (ABAI, Emtelco...) y de su misma operación,
-// y a nadie más. El límite por entidad lo aplica gateway-auth-service en cada
-// petición. El Supervisor Tienda y los asesores no administran a nadie.
+// La excepción es el Supervisor Call: crea Asesores Call de su propia entidad
+// de Call Center (ABAI, Emtelco...) y de su misma operación, y los consulta,
+// pero no los edita, no los desactiva ni les restablece la contraseña. El
+// límite por entidad lo aplica gateway-auth-service en cada petición. El
+// Supervisor Tienda y los asesores no crean ni administran a nadie.
 //
 // El Líder y el Back de Accesos administran a los supervisores y a los
 // asesores. Solo el Administrador crea a otro Administrador, a un Líder o a un
@@ -71,9 +72,10 @@ var creatable = map[string][]string{
 	RoleSupervisorCall: {RoleAsesorCall},
 }
 
-// ManagesAllUsers indica si el rol administra usuarios sin límite de entidad:
-// el Administrador, el Líder y el Back de Accesos. Los demás roles con módulo
-// Usuarios (el Supervisor Call) solo alcanzan a los de su entidad.
+// ManagesAllUsers indica si el rol administra usuarios (editar, desactivar,
+// restablecer) sin límite de entidad: el Administrador, el Líder y el Back de
+// Accesos. Los demás roles con módulo Usuarios (el Supervisor Call) solo crean
+// y consultan a los de su entidad.
 func ManagesAllUsers(role string) bool {
 	return role == RoleAdministrador || role == RoleLider || role == RoleBack
 }

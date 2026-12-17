@@ -26,15 +26,17 @@ export default function Layout({ children }: { children: ReactNode }) {
     label: MODULE_LABEL[n.module],
     icon: n.icon,
   }));
-  // Los roles de Call Center ven en su menú la entidad a la que están limitados.
+  // Los roles de Call Center ven en su menú su entidad (ABAI, Emtelco, Tigo) y
+  // la operación a la que están limitados.
   const scope = [
     ROLE_LABEL[user.role],
     user.tienda,
+    usesEntidad(user.role) ? (user.entidad_call ?? 'Sin entidad asignada') : null,
     !usesEntidad(user.role)
       ? null
       : user.entidad || user.mixto_enabled
-        ? `Entidad ${entidadLabel(user.entidad, user.mixto_enabled)}`
-        : 'Sin entidad asignada',
+        ? `Operación ${entidadLabel(user.entidad, user.mixto_enabled)}`
+        : 'Sin operación asignada',
   ]
     .filter(Boolean)
     .join(' · ');

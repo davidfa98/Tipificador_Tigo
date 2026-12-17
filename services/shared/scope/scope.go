@@ -51,7 +51,7 @@ func NoEntityLabel(mixto bool) string {
 	if mixto {
 		return "Mixto"
 	}
-	return "Sin entidad"
+	return "Sin operación"
 }
 
 // Querier es lo mínimo que se necesita de un pool o una transacción.
@@ -209,7 +209,7 @@ func (s Scope) Unassigned() string {
 	case auth.RoleUsesEntidad(s.Role) && s.EntidadCallID == nil:
 		return "Tu usuario no tiene una entidad de Call Center asignada. Pide a tu líder que te asigne una para poder trabajar."
 	case auth.RoleUsesEntidad(s.Role):
-		return "Tu usuario no tiene una entidad asignada. Pide a tu líder que te asigne una para poder trabajar."
+		return "Tu usuario no tiene una operación asignada. Pide a tu líder que te asigne una para poder trabajar."
 	case auth.RoleNeedsTienda(s.Role):
 		return "Tu usuario no tiene una tienda asignada. Pide a tu líder que te la asigne para poder trabajar."
 	}

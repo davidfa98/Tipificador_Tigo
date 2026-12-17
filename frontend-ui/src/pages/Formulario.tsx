@@ -7,7 +7,15 @@ import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
 import { ESTADO_LABEL, formatDateTime } from '../lib/format';
 import { useCatalogs } from '../lib/useCatalogs';
-import { normalizeDocument, normalizeName, onlyDigits, validDocument, validName, validPhone } from '../lib/validation';
+import {
+  normalizeDocument,
+  normalizeName,
+  normalizeSentence,
+  onlyDigits,
+  validDocument,
+  validName,
+  validPhone,
+} from '../lib/validation';
 
 interface Values {
   regional_id: number | null;
@@ -20,6 +28,9 @@ interface Values {
   numero_contacto_1: string;
   numero_contacto_2: string;
   numero_qr: string;
+  motivo_escalamiento_id: number | null;
+  /** «¿Cuál otro motivo?»: solo cuando el motivo es Otro motivo. */
+  motivo_escalamiento_otro: string;
 }
 
 type Errors = Partial<Record<keyof Values, string>>;
@@ -37,6 +48,8 @@ const FIELD_IDS: [keyof Values, string][] = [
   ['numero_contacto_1', 'tt-formulario-numero-de-contacto-1'],
   ['numero_contacto_2', 'tt-formulario-numero-de-contacto-2-opcional'],
   ['numero_qr', 'tt-formulario-numero-desde-donde-se-escaneo-el-qr'],
+  ['motivo_escalamiento_id', 'tt-formulario-motivo-de-escalamiento'],
+  ['motivo_escalamiento_otro', 'tt-formulario-cual-otro-motivo'],
 ];
 
 /** Solicitud abierta de un cliente: mientras exista no se puede registrar otra. */
@@ -73,6 +86,8 @@ export default function Formulario() {
       numero_contacto_1: '',
       numero_contacto_2: '',
       numero_qr: '',
+      motivo_escalamiento_id: null,
+      motivo_escalamiento_otro: '',
     }),
     [user.regional_id, user.tienda_id],
   );
@@ -112,6 +127,11 @@ export default function Formulario() {
     [catalogs, v.regional_id],
   );
   const tiendaFija = user.tienda_id != null;
+  // «Otro motivo» pide escribir cuál. Se reconoce por su código, no por su
+  // nombre, que el Líder puede cambiar en Catálogos.
+  const otroMax = rules?.escalation_other_max_length ?? 200;
+  const motivo = catalogs?.MOTIVO_ESCALAMIENTO?.find((m) => m.id === v.motivo_escalamiento_id) ?? null;
+  const esOtroMotivo = motivo != null && motivo.code === (rules?.escalation_other_code ?? 'OTRO_MOTIVO');
 
   // Validación inmediata con las mismas reglas del backend.
   const errors = useMemo<Errors>(() => {
@@ -133,8 +153,14 @@ export default function Formulario() {
       else if (v.numero_contacto_2 === v.numero_contacto_1) e.numero_contacto_2 = 'Debe ser distinto al contacto 1.';
     }
     if (!validPhone(v.numero_qr, digits)) e.numero_qr = `Debe tener exactamente ${digits} dígitos.`;
+    if (!v.motivo_escalamiento_id) e.motivo_escalamiento_id = 'Selecciona el motivo de escalamiento.';
+    if (esOtroMotivo) {
+      const otro = normalizeSentence(v.motivo_escalamiento_otro);
+      if (!otro) e.motivo_escalamiento_otro = 'Escribe cuál es el otro motivo.';
+      else if ([...otro].length > otroMax) e.motivo_escalamiento_otro = `El motivo no puede superar ${otroMax} caracteres.`;
+    }
     return e;
-  }, [v, tipoDoc, rules, digits]);
+  }, [v, tipoDoc, rules, digits, esOtroMotivo, otroMax]);
 
   const set = <K extends keyof Values>(key: K, value: Values[K]) => {
     setV((prev) => ({ ...prev, [key]: value }));
@@ -196,7 +222,10 @@ export default function Formulario() {
     const key = clientKey(v.tipo_documento_id, v.numero_documento);
     lastCheck.current = key; // una consulta previa que llegue tarde ya no aplica
     try {
-      const res = await post<{ solicitud: Solicitud }>('/api/solicitudes', v);
+      const res = await post<{ solicitud: Solicitud }>('/api/solicitudes', {
+        ...v,
+        motivo_escalamiento_otro: esOtroMotivo ? normalizeSentence(v.motivo_escalamiento_otro) : '',
+      });
       setCreated(res.solicitud);
       setJustSaved(true);
       savedTimer.current = window.setTimeout(() => setJustSaved(false), SAVED_MS);
@@ -404,6 +433,41 @@ export default function Formulario() {
               error={show('numero_qr')}
             />
           </Form.Group>
+
+          <Header as="h4" className="tt-section">Escalamiento</Header>
+          <Form.Select
+            id="tt-formulario-motivo-de-escalamiento"
+            required
+            label="Motivo de escalamiento"
+            placeholder="¿Por qué se escala al Call Center?"
+            options={options(catalogs?.MOTIVO_ESCALAMIENTO ?? [])}
+            value={v.motivo_escalamiento_id ?? ''}
+            onChange={(_, d) => set('motivo_escalamiento_id', Number(d.value))}
+            onBlur={() => touch('motivo_escalamiento_id')}
+            error={show('motivo_escalamiento_id')}
+          />
+          {esOtroMotivo && (
+            <>
+              <Form.TextArea
+                id="tt-formulario-cual-otro-motivo"
+                required
+                label="¿Cuál otro motivo?"
+                placeholder="Cuéntalo en una frase"
+                rows={2}
+                maxLength={otroMax}
+                value={v.motivo_escalamiento_otro}
+                onChange={(_, d) => set('motivo_escalamiento_otro', String(d.value ?? ''))}
+                onBlur={() => {
+                  set('motivo_escalamiento_otro', normalizeSentence(v.motivo_escalamiento_otro));
+                  touch('motivo_escalamiento_otro');
+                }}
+                error={show('motivo_escalamiento_otro')}
+              />
+              <div className="tt-counter">
+                {[...v.motivo_escalamiento_otro].length}/{otroMax}
+              </div>
+            </>
+          )}
 
           <div className="tt-form-actions">
             <Button

@@ -87,6 +87,7 @@ const form = () => ({
   numero_contacto_1: '3001234567',
   numero_contacto_2: '',
   numero_qr: '3109876543',
+  motivo_escalamiento_id: cat.MOTIVO_ESCALAMIENTO[0].id,
 });
 await measure('Formulario', 'GET /api/catalogs', () => tienda.get('/api/catalogs'));
 await measure('Formulario', 'GET /api/form/rules', () => tienda.get('/api/form/rules'));

@@ -222,7 +222,7 @@ func TestEntityLabel(t *testing.T) {
 	}{
 		{Scope{Role: auth.RoleAsesorCall, EntidadID: ptr(tigo), Entidad: str("Tigo")}, "Tigo"},
 		{Scope{Role: auth.RoleSupervisorCall, EntidadID: ptr(coltel), Entidad: str("Coltel")}, "Coltel"},
-		{Scope{Role: auth.RoleAsesorCall}, "Sin entidad"},
+		{Scope{Role: auth.RoleAsesorCall}, "Sin operación"},
 		{Scope{Role: auth.RoleAsesorCall, Mixto: true}, "Mixto"},
 		{Scope{Role: auth.RoleAdministrador}, AllEntitiesLabel},
 		{Scope{Role: auth.RoleLider}, AllEntitiesLabel},
@@ -233,7 +233,7 @@ func TestEntityLabel(t *testing.T) {
 			t.Errorf("EntityLabel de %s (entidad %v, mixto %v) = %q, se esperaba %q", tc.sc.Role, tc.sc.Entidad, tc.sc.Mixto, got, tc.want)
 		}
 	}
-	if NoEntityLabel(true) != "Mixto" || NoEntityLabel(false) != "Sin entidad" {
+	if NoEntityLabel(true) != "Mixto" || NoEntityLabel(false) != "Sin operación" {
 		t.Error("el nombre del usuario sin entidad depende de si Mixto está activado")
 	}
 }

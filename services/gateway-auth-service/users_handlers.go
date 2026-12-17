@@ -151,7 +151,7 @@ type assignment struct {
 func (a *app) resolveEntidad(ctx context.Context, role string, requested *int64) (assignment, error) {
 	if !auth.RoleUsesEntidad(role) {
 		if requested != nil {
-			return assignment{field: "La entidad solo aplica a los roles de Call Center."}, nil
+			return assignment{field: "La operación solo aplica a los roles de Call Center."}, nil
 		}
 		return assignment{}, nil
 	}
@@ -159,7 +159,7 @@ func (a *app) resolveEntidad(ctx context.Context, role string, requested *int64)
 		if a.mixto {
 			return assignment{}, nil
 		}
-		return assignment{field: "Selecciona la entidad del usuario."}, nil
+		return assignment{field: "Selecciona la operación del usuario."}, nil
 	}
 	var ok bool
 	err := a.pool.QueryRow(ctx, `
@@ -169,7 +169,7 @@ func (a *app) resolveEntidad(ctx context.Context, role string, requested *int64)
 		return assignment{}, err
 	}
 	if !ok {
-		return assignment{field: "La entidad no está en el catálogo activo de operaciones."}, nil
+		return assignment{field: "La operación no está en el catálogo activo."}, nil
 	}
 	return assignment{id: requested}, nil
 }
@@ -181,19 +181,19 @@ func (a *app) resolveEntidad(ctx context.Context, role string, requested *int64)
 func (a *app) resolveEntidadCall(ctx context.Context, role string, requested *int64) (assignment, error) {
 	if !auth.RoleUsesEntidad(role) {
 		if requested != nil {
-			return assignment{field: "La entidad de Call Center solo aplica a los roles de Call Center."}, nil
+			return assignment{field: "La entidad solo aplica a los roles de Call Center."}, nil
 		}
 		return assignment{}, nil
 	}
 	if requested == nil {
-		return assignment{field: "Selecciona la entidad de Call Center del usuario."}, nil
+		return assignment{field: "Selecciona la entidad del usuario."}, nil
 	}
 	var general bool
 	err := a.pool.QueryRow(ctx, `
 		SELECT alcance_general FROM catalog_items
 		 WHERE id = $1::bigint AND catalog_type = 'ENTIDAD' AND is_active`, *requested).Scan(&general)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return assignment{field: "La entidad no está en el catálogo activo de entidades."}, nil
+		return assignment{field: "La entidad no está en el catálogo activo."}, nil
 	}
 	if err != nil {
 		return assignment{}, err
@@ -207,8 +207,8 @@ func (a *app) resolveEntidadCall(ctx context.Context, role string, requested *in
 // managerScope es hasta dónde administra usuarios quien hace la petición.
 //
 // El Administrador, el Líder y el Back de Accesos administran a todos (all).
-// El Supervisor Call solo a los Asesores Call de su entidad de Call Center y
-// de su operación: entidadCall y operacion son esos límites (nil es sin
+// El Supervisor Call solo ve y crea a los Asesores Call de su entidad de Call
+// Center y de su operación: entidadCall y operacion son esos límites (nil es sin
 // límite: la entidad general ve a todos los aliados, y Mixto todas las
 // operaciones). none es que no alcanza a nadie: un supervisor sin entidad.
 //
@@ -248,7 +248,7 @@ func (m managerScope) covers(entidadCall, operacion *int64) bool {
 		(m.operacion == nil || (operacion != nil && *operacion == *m.operacion))
 }
 
-const outOfScopeUser = "Solo puedes administrar asesores de tu entidad."
+const onlyAccessTeamEdits = "Solo el Administrador, el Líder y el Back de Accesos editan, desactivan o restablecen usuarios."
 
 // resolveTienda aplica las reglas de tienda y regional para un usuario con rol
 // role. tienda y regional son lo que pide la petición:
@@ -641,8 +641,17 @@ func (a *app) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 // administrar: que su rol sea uno de los que el rol del actor administra y que
 // no sea él mismo. Si no, responde 403, sea para editarlo, activarlo,
 // desactivarlo o restablecer su contraseña.
+//
+// Editar, desactivar y restablecer sigue centralizado en el Administrador, el
+// Líder y el Back de Accesos. El Supervisor Call crea asesores de su entidad y
+// los consulta, pero no los cambia: se le responde 403 antes de buscar al
+// usuario, así la respuesta no dice si ese usuario existe ni de quién es.
 func (a *app) loadManaged(w http.ResponseWriter, r *http.Request) (userView, bool) {
 	c := auth.From(r.Context())
+	if !auth.ManagesAllUsers(c.Role) {
+		httpx.Error(w, http.StatusForbidden, "forbidden", onlyAccessTeamEdits)
+		return userView{}, false
+	}
 	id, ok := httpx.PathID(w, r, "id")
 	if !ok {
 		return userView{}, false
@@ -658,18 +667,6 @@ func (a *app) loadManaged(w http.ResponseWriter, r *http.Request) (userView, boo
 	}
 	if v.ID == c.UserID || !auth.CanManageRole(c.Role, v.Role) {
 		httpx.Error(w, http.StatusForbidden, "forbidden", "No puedes administrar este usuario.")
-		return userView{}, false
-	}
-	// Un asesor de otra entidad se responde igual que uno que no existe: así
-	// un supervisor no puede averiguar, probando números, quién trabaja en
-	// otra entidad.
-	ms, err := a.managerScopeOf(r.Context(), c)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return userView{}, false
-	}
-	if !ms.covers(v.EntidadCallID, v.EntidadID) {
-		httpx.Error(w, http.StatusNotFound, "not_found", "El usuario no existe.")
 		return userView{}, false
 	}
 	return v, true
@@ -726,20 +723,6 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		entidad = e
-	}
-	// Un supervisor no puede sacar a un asesor de su entidad ni de su
-	// operación: lo dejaría fuera de su propio alcance y dentro del de otro.
-	if in.EntidadCallID.Set || in.EntidadID.Set {
-		ms, err := a.managerScopeOf(r.Context(), c)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		if entidadCall.field == "" && entidad.field == "" && !ms.covers(entidadCall.id, entidad.id) {
-			slog.Warn("intento de mover un usuario fuera del alcance", "por", c.UserID, "usuario", target.ID)
-			httpx.Error(w, http.StatusForbidden, "forbidden_scope", outOfScopeUser)
-			return
-		}
 	}
 	errs := map[string]string{}
 	if tienda.field != "" {

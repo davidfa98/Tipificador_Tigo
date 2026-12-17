@@ -8,7 +8,8 @@ import EstadoLabel from '../components/EstadoLabel';
 import Semaforo from '../components/Semaforo';
 import PageHeader from '../components/PageHeader';
 import { Historial, SolicitudData } from '../components/SolicitudCard';
-import { formatDateTime, usesEntidad } from '../lib/format';
+import { formatDateTime, seesAllCallEntities, usesEntidad } from '../lib/format';
+import { useCatalogs } from '../lib/useCatalogs';
 
 const CRITERIA = [
   { key: 'auto', value: 'auto', text: 'Todo' },
@@ -24,6 +25,10 @@ export default function Busqueda() {
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState(params.get('q') ?? '');
   const [by, setBy] = useState(params.get('by') ?? 'auto');
+  // Filtro por entidad de Call Center: solo para quien las ve todas.
+  const canFilterEntity = seesAllCallEntities(user);
+  const { catalogs } = useCatalogs();
+  const [entidadCall, setEntidadCall] = useState(canFilterEntity ? (params.get('entidad_call') ?? '') : '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<Solicitud[] | null>(null);
@@ -40,14 +45,15 @@ export default function Busqueda() {
   // demás la búsqueda es de solo lectura (y el backend rechaza cualquier intento).
   const canManage = user.modules.includes('GESTION');
 
-  const search = useCallback(async (text: string, criterion: string) => {
+  const search = useCallback(async (text: string, criterion: string, entidad: string) => {
     const term = text.trim();
     if (!term) return;
     setLoading(true);
     setError(null);
     try {
       const res = await get<{ items: Solicitud[]; truncated: boolean }>(
-        `/api/search?q=${encodeURIComponent(term)}&by=${encodeURIComponent(criterion)}`,
+        `/api/search?q=${encodeURIComponent(term)}&by=${encodeURIComponent(criterion)}` +
+          (entidad ? `&entidad_call=${encodeURIComponent(entidad)}` : ''),
       );
       setResults(res.items);
       setTruncated(res.truncated);
@@ -62,15 +68,15 @@ export default function Busqueda() {
   // Permite llegar con la búsqueda ya hecha (por ejemplo, desde un aviso de duplicado).
   useEffect(() => {
     const initial = params.get('q');
-    if (initial) void search(initial, params.get('by') ?? 'auto');
+    if (initial) void search(initial, params.get('by') ?? 'auto', entidadCall);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!q.trim()) return;
-    setParams({ q: q.trim(), by }, { replace: true });
-    void search(q, by);
+    setParams({ q: q.trim(), by, ...(entidadCall ? { entidad_call: entidadCall } : {}) }, { replace: true });
+    void search(q, by, entidadCall);
   };
 
   const openDetail = async (id: number) => {
@@ -112,7 +118,11 @@ export default function Busqueda() {
   // no le entrega las demás. Esto solo evita ofrecer un botón que va a responder
   // que no, si su entidad cambió después de abrir la pantalla.
   const allEntities = !usesEntidad(user.role) || (user.entidad_id == null && user.mixto_enabled);
-  const myEntity = s != null && (allEntities || user.entidad_id === s.operacion_id);
+  // Lo mismo con la entidad de Call Center: una gestión que tiene o cerró otra
+  // entidad no es suya (las que nadie ha tomado son de todos).
+  const myCallEntity =
+    s != null && (canFilterEntity || s.entidad_call_id == null || s.entidad_call_id === user.entidad_call_id);
+  const myEntity = s != null && myCallEntity && (allEntities || user.entidad_id === s.operacion_id);
   // Una gestión por retomar de otro asesor se puede asumir si él ya no la puede
   // terminar: está inactivo o ya no atiende la entidad de la solicitud.
   const agentGone =
@@ -148,7 +158,7 @@ export default function Busqueda() {
             />
             <Form.Input
               id="tt-busqueda-input"
-              width={10}
+              width={canFilterEntity ? 7 : 10}
               icon="search"
               iconPosition="left"
               placeholder="Ej.: 1032456789, 3001234567, María Pérez"
@@ -156,6 +166,20 @@ export default function Busqueda() {
               value={q}
               onChange={(_, d) => setQ(d.value)}
             />
+            {canFilterEntity && (
+              <Form.Select
+                id="tt-busqueda-entidad-call"
+                width={3}
+                aria-label="Entidad de Call Center"
+                placeholder="Todas las entidades"
+                options={[
+                  { key: 'todas', value: '', text: 'Todas las entidades' },
+                  ...(catalogs?.ENTIDAD ?? []).map((e) => ({ key: e.id, value: String(e.id), text: e.label })),
+                ]}
+                value={entidadCall}
+                onChange={(_, d) => setEntidadCall(String(d.value ?? ''))}
+              />
+            )}
             <Form.Button width={3} primary fluid type="submit" loading={loading} disabled={loading || !q.trim()}>
               Buscar
             </Form.Button>
@@ -189,6 +213,7 @@ export default function Busqueda() {
                     <Table.HeaderCell>Contacto</Table.HeaderCell>
                     <Table.HeaderCell>Producto</Table.HeaderCell>
                     <Table.HeaderCell>Tienda</Table.HeaderCell>
+                    <Table.HeaderCell>Motivo de escalamiento</Table.HeaderCell>
                     <Table.HeaderCell>Estado</Table.HeaderCell>
                     <Table.HeaderCell>Registrada</Table.HeaderCell>
                     <Table.HeaderCell />
@@ -212,9 +237,14 @@ export default function Busqueda() {
                         {r.tienda}
                         <div className="tt-sub">{r.regional}</div>
                       </Table.Cell>
+                      <Table.Cell data-label="Motivo de escalamiento" className="tt-rt-motivo">
+                        {r.motivo_escalamiento ?? '—'}
+                        {r.motivo_escalamiento_otro && <div className="tt-sub">{r.motivo_escalamiento_otro}</div>}
+                      </Table.Cell>
                       <Table.Cell data-label="Estado" className="tt-rt-estado">
                         <EstadoLabel estado={r.estado_gestion} />
                         {r.resultado && <div className="tt-sub">{r.resultado}</div>}
+                        {r.entidad_call && <div className="tt-sub">{r.entidad_call}</div>}
                       </Table.Cell>
                       <Table.Cell data-label="Registrada">
                         {formatDateTime(r.created_at)}

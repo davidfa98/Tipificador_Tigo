@@ -18,8 +18,9 @@ export function exportDashboardCsv(d: Dashboard, rangeLabel: string) {
     rows.push([title], header, ...body, []);
   };
   const p = d.periodo;
-  section('Informe de operación', ['Periodo', 'Producto', 'Entidad', 'Generado'], [
-    [rangeLabel, d.producto ?? 'Todos', d.entidad ?? 'Todas', new Date(d.generado_en).toLocaleString('es-CO', { timeZone: 'America/Bogota' })],
+  section('Informe de operación', ['Periodo', 'Producto', 'Entidad', 'Operación', 'Motivo de escalamiento', 'Generado'], [
+    [rangeLabel, d.producto ?? 'Todos', d.entidad_call ?? 'Todas', d.entidad ?? 'Todas', d.motivo_escalamiento ?? 'Todos',
+      new Date(d.generado_en).toLocaleString('es-CO', { timeZone: 'America/Bogota' })],
   ]);
   section('Indicadores', ['Indicador', 'Valor'], [
     ['En cola', d.general.pendientes],
@@ -36,14 +37,16 @@ export function exportDashboardCsv(d: Dashboard, rangeLabel: string) {
   section('Antigüedad de la cola', ['Tramo (min)', 'Pendientes'],
     d.antiguedad.map((b) => [b.hasta_min ? `${b.desde_min}-${b.hasta_min}` : `+${b.desde_min}`, b.cantidad]));
   section('Por hora', ['Hora', 'Radicadas', 'Gestionadas'], d.por_hora.map((h) => [h.hora, h.radicadas, h.gestionadas]));
-  section('Agentes', ['Agente', 'Entidad', 'Tomadas', 'Cerradas', 'Seguimientos', 'En gestión', 'Por retomar', 'Tiempo medio (min)', 'Tomas a tiempo', 'Tomas'],
-    d.agentes.map((a) => [a.full_name, a.entidad, a.tomadas, a.cerradas, a.seguimientos, a.en_gestion, a.por_retomar,
+  section('Agentes', ['Agente', 'Entidad', 'Operación', 'Tomadas', 'Cerradas', 'Seguimientos', 'En gestión', 'Por retomar', 'Tiempo medio (min)', 'Tomas a tiempo', 'Tomas'],
+    d.agentes.map((a) => [a.full_name, a.entidad_call ?? '', a.entidad, a.tomadas, a.cerradas, a.seguimientos, a.en_gestion, a.por_retomar,
       mins(a.promedio_gestion_segundos), a.tomas_a_tiempo, a.tomas_nuevas]));
-  section('Por motivo', ['Motivo', 'Cierres'], d.por_motivo.map((r) => [r.resultado, r.cantidad]));
+  section('Por motivo de escalamiento', ['Motivo de escalamiento', 'Radicadas'],
+    d.por_motivo_escalamiento.map((r) => [r.motivo, r.cantidad]));
+  section('Por motivo de cancelación', ['Motivo', 'Cierres'], d.por_motivo.map((r) => [r.resultado, r.cantidad]));
   section('Por resultado', ['Resultado', 'Cierres'], d.por_resultado.map((r) => [r.resultado, r.cantidad]));
   section('Por tienda', ['Tienda', 'Regional', 'Registradas', 'Gestionadas', 'En cola', 'En gestión', 'Por retomar'],
     d.tiendas.map((t) => [t.tienda, t.regional, t.creadas, t.gestionadas, t.pendientes, t.en_gestion, t.por_retomar]));
-  section('Cola por entidad', ['Entidad', 'En cola', 'En gestión', 'Por retomar', 'Asesores'],
+  section('Cola por operación', ['Operación', 'En cola', 'En gestión', 'Por retomar', 'Asesores'],
     d.cola_por_entidad.map((e) => [e.entidad, e.pendientes, e.en_gestion, e.por_retomar, e.asesores]));
 
   const csv = '﻿' + rows.map((r) => r.map(cell).join(';')).join('\r\n');

@@ -104,6 +104,7 @@ function solicitudValida(session, extra = {}) {
     numero_contacto_1: '3001234567',
     numero_contacto_2: '',
     numero_qr: '3109876543',
+    motivo_escalamiento_id: cat.MOTIVO_ESCALAMIENTO[0].id,
     ...extra,
   };
 }
@@ -124,6 +125,9 @@ test('el formulario rechaza HTML, SQL y datos fuera de catálogo', async () => {
     { tipo_documento_id: 0 },
     { regional_id: cat.REGIONAL.find((r) => r.id !== tienda.user.regional_id).id },
   ];
+  // El cuerpo base sí se registra: cada rechazo de abajo es por el dato cambiado.
+  const buena = await tienda.post('/api/solicitudes', solicitudValida(tienda));
+  assert.equal(buena.status, 201, `el cuerpo base no se registró: ${JSON.stringify(buena.body)}`);
   for (const extra of malos) {
     const res = await tienda.post('/api/solicitudes', solicitudValida(tienda, extra));
     assert.ok([400, 403, 422].includes(res.status), `registro con ${JSON.stringify(extra)} respondió ${res.status}: ${JSON.stringify(res.body)}`);

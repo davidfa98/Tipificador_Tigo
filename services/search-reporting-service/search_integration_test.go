@@ -634,7 +634,7 @@ func TestInformesPorEntidad(t *testing.T) {
 		return got
 	}
 	todos := agents(all)
-	if todos[deTigo] != (agent{labelTigo, 0, 0}) || todos[deColtel] != (agent{labelColtel, 0, 1}) || todos[mixto] != (agent{"Sin entidad", 1, 0}) {
+	if todos[deTigo] != (agent{labelTigo, 0, 0}) || todos[deColtel] != (agent{labelColtel, 0, 1}) || todos[mixto] != (agent{"Sin operación", 1, 0}) {
 		t.Fatalf("cada asesor debía salir con su entidad y sus gestiones: %v %v %v", todos[deTigo], todos[deColtel], todos[mixto])
 	}
 	enTigo := agents(soloTigo)
@@ -647,7 +647,7 @@ func TestInformesPorEntidad(t *testing.T) {
 		}
 	}
 	enColtel := agents(soloColtel)
-	if enColtel[deColtel] != (agent{labelColtel, 0, 1}) || enColtel[mixto] != (agent{"Sin entidad", 1, 0}) {
+	if enColtel[deColtel] != (agent{labelColtel, 0, 1}) || enColtel[mixto] != (agent{"Sin operación", 1, 0}) {
 		t.Fatalf("filtro por Coltel: %v %v", enColtel[deColtel], enColtel[mixto])
 	}
 	if _, ok := enColtel[deTigo]; ok {

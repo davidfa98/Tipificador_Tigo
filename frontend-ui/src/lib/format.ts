@@ -105,11 +105,12 @@ export function usesEntidad(role: Role): boolean {
 }
 
 /**
- * Nombre de la entidad de un usuario de Call Center. Sin entidad es Mixto
- * (atiende todas) solo si Mixto está activado; si no, está pendiente de asignar.
+ * Nombre de la operación (Tigo, Coltel) que atiende un usuario de Call Center.
+ * Sin operación es Mixto (atiende todas) solo si Mixto está activado; si no,
+ * está pendiente de asignar.
  */
 export function entidadLabel(entidad: string | null | undefined, mixtoEnabled = false): string {
-  return entidad || (mixtoEnabled ? 'Mixto' : 'Sin entidad');
+  return entidad || (mixtoEnabled ? 'Mixto' : 'Sin operación');
 }
 
 // Qué módulos usa cada rol lo define la matriz de permisos que configura el
@@ -124,4 +125,13 @@ export function homeFor(user: Pick<Profile, 'role' | 'modules'>): string {
   if (user.role !== 'ASESOR_TIENDA' && user.role !== 'ASESOR_CALL' && has('INFORMES')) return MODULE_PATH.INFORMES;
   const first = HOME_ORDER.find(has);
   return first ? MODULE_PATH[first] : '/sin-modulos';
+}
+
+/**
+ * Ve todas las entidades de Call Center (ABAI, Emtelco y las demás) y puede
+ * filtrar por ellas: el Administrador, el Líder y quien pertenece a la entidad
+ * general. Un aliado solo ve la suya; el servidor aplica lo mismo.
+ */
+export function seesAllCallEntities(user: Pick<Profile, 'role' | 'entidad_call_general'>): boolean {
+  return user.role === 'ADMINISTRADOR' || user.role === 'LIDER' || (usesEntidad(user.role) && user.entidad_call_general);
 }
