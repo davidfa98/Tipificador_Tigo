@@ -334,9 +334,10 @@ falta en la versión anterior.
   tardan hasta 0,1 s más que antes, porque su código ahora se descarga aparte.
   Es el costo de que el ingreso y los asesores no lo bajen.
 - **Primera consulta de un informe** que nadie ha pedido en 10 minutos: espera
-  el cálculo, unos 185 ms para 30 días con el volumen simulado y hasta 306 ms
-  en plena prueba de carga. Si el volumen real llega a esa escala, el paso
-  siguiente es una tabla de resumen diario.
+  el cálculo. Con el tablero visual son entre 0,35 y 0,5 s para 30 días con el
+  volumen simulado y hasta 0,6 s en plena prueba de carga (ver la
+  [revisión del 17 de diciembre](#revisión-del-17-de-diciembre)). Si el volumen
+  real llega a esa escala, el paso siguiente es una tabla de resumen diario.
 - **Resumen por agente:** crece con la actividad del día, no con el histórico.
   Con cuatro veces la actividad de un día normal tardó 30 ms.
 - **No se midió en DigitalOcean.** Conviene correr la prueba de carga del
@@ -344,6 +345,74 @@ falta en la versión anterior.
   versión.
 - **Sitio estático:** DigitalOcean no deja configurar sus cabeceras, así que el
   tiempo que el navegador guarda los archivos lo decide la plataforma.
+
+## Revisión del 17 de diciembre
+
+Después de la auditoría entraron el tablero visual de Informes, el motivo de
+escalamiento, las entidades de Call Center, la mesa de ayuda y la recuperación
+de contraseña. Se repitieron las mismas mediciones, con el mismo volumen
+(200 000 solicitudes y un millón de registros de historial), para ver qué se
+había vuelto lento.
+
+**Lo que se encontró y se corrigió**
+
+| Qué | Antes | Después |
+| --- | --- | --- |
+| Calcular Informes a 30 días, Líder (sin caché, mediana) | 1 705 ms | 385 ms |
+| Calcular Informes a 30 días, Supervisor Call | 2 295 ms | 514 ms |
+| Calcular Informes a 30 días, Supervisor Tienda | 1 606 ms | 499 ms |
+| Calcular Informes a 7 días, Líder | 271 ms | 100 ms |
+| Informes más lento durante la prueba de carga | 1 613 ms | 591 ms |
+| Prueba de carga de 200 usuarios | Falló: 4 060 respuestas 403 | Pasó: 0 fallos en 9 296 peticiones |
+| Formulario en celular, clic en el menú | 240 ms | 66 ms |
+| Informes en celular, clic en el menú | 572 ms | 464 ms |
+
+- **Informes.** El nivel de servicio y la espera hasta la toma, que llegaron
+  con el tablero visual, buscaban la primera toma de cada solicitud en el
+  historial, solicitud por solicitud: más de 130 000 búsquedas por informe de
+  30 días, dos veces (el periodo y el anterior). Ahora la primera toma queda
+  guardada en la solicitud (`primera_toma_at`); la mantiene un disparador de la
+  base, así que vale lo mismo que el historial sin que los servicios cambien
+  cómo toman. Se comprobó que da los mismos números: el periodo coincide en 15
+  combinaciones de rol, rango y filtros; con fechas fijas, la fórmula nueva y
+  la anterior coinciden en todas las operaciones y regionales; y la columna
+  coincide con el historial en las 202 440 solicitudes después de la prueba de
+  carga (2 029 tomas). La toma automática tarda lo mismo: 5 ms.
+- **Prueba de carga.** Desde las entidades de Call Center, un asesor sin
+  entidad no alcanza ninguna solicitud. Los usuarios de carga se seguían
+  creando sin entidad, así que todas sus tomas respondían 403 y la prueba ya no
+  medía la gestión. `services/loadtest/usuarios.sql` ahora los reparte entre
+  las entidades activas.
+- **Catálogos.** Cada pantalla esperaba la respuesta de los catálogos antes de
+  pintar sus listas, aunque ya los tuviera de la pantalla anterior, e Informes
+  la esperaba para pedir el tablero. Ahora arranca con los que ya tiene y los
+  confirma con el servidor. En escritorio no se nota (son 2 ms); en celular con
+  datos lentos es una ida y vuelta menos.
+
+**Lo que se revisó y no necesitó cambios**
+
+- Fuera de Informes y del ingreso (59 ms, que es la comprobación de la
+  contraseña), los endpoints medidos siguen entre 1 y 11 ms sin caché: cola
+  6 ms, toma automática 5 ms, registro 3,5 ms, búsqueda por nombre muy común
+  5 ms.
+- En escritorio todas las pantallas quedan completas entre 46 y 77 ms después
+  del clic. La carga inicial pesa 284 KB, 7 KB más que en la auditoría por las
+  pantallas nuevas y el ingreso nuevo (JavaScript 114 KB, CSS 64 KB).
+- Escribir la observación en Gestión con 50 solicitudes en la cola cuesta 2 ms
+  por tecla (8 ms con el procesador cuatro veces más lento).
+- Fuera del ingreso, el tema tiene tres transiciones de un cuarto de segundo o
+  menos y tres animaciones cortas de confirmación. No pesan y se dejaron.
+- Seguridad: las 77 pruebas de API (permisos por rol, alcance por entidad y
+  regional, inyección, datos personales) y las 36 de navegador pasan.
+
+**Lo que queda**
+
+- Calcular Informes a 30 días sigue por encima de 300 ms sin caché. Lo que
+  queda es el cálculo en sí (ranking por agente, radicación por hora, tiendas)
+  sobre 34 000 solicitudes. Quien consulta recibe la copia en memoria, en unos
+  pocos milisegundos.
+- En el celular emulado, Gestión, Búsqueda e Informes siguen entre 300 y 465
+  ms: 150 ms son la latencia de la red simulada.
 
 ## Cómo repetir las mediciones
 
