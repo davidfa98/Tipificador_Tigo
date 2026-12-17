@@ -102,7 +102,7 @@ Autogestión desde la pantalla de ingreso. Las tres rutas son públicas (no pide
 
 - **No sirve para adivinar usuarios.** Lo que depende de la cuenta ocurre después de responder, así que la respuesta y el tiempo son iguales para cualquier cédula.
 - **El token no se guarda.** En `password_resets` queda su hash SHA-256; el token solo va en el correo. Un usuario tiene como máximo un enlace vivo, y dos usos simultáneos del mismo enlace no pasan los dos.
-- **Límites.** `PASSWORD_RESET_PER_HOUR` (3) solicitudes por cédula y `PASSWORD_RESET_IP_PER_HOUR` (3) por dirección IP en una hora, contadas en la base: pasado el límite no sale correo y la respuesta es la misma. `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20) llamadas a `validate` y `reset` por dirección IP: `429 too_many_requests` con `Retry-After`.
+- **Límites.** `PASSWORD_RESET_PER_HOUR` (3) solicitudes por cédula y `PASSWORD_RESET_IP_PER_HOUR` (20) por dirección IP en una hora, contadas en la base: pasado el límite no sale correo y la respuesta es la misma. `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20) llamadas a `validate` y `reset` por dirección IP: `429 too_many_requests` con `Retry-After`.
 - **Auditoría.** Cada paso queda en `password_reset_audit` (`SOLICITUD`, `SOLICITUD_LIMITE`, `ENLACE_ENVIADO`, `ENVIO_FALLIDO`, `SIN_CORREO`, `SIN_USUARIO`, `USUARIO_INACTIVO`, `ENLACE_INVALIDO`, `VERIFICACION_FALLIDA`, `CONTRASENA_CAMBIADA`, `CUENTA_DESBLOQUEADA`), con la dirección IP.
 - **Correos.** Salen por Resend con la plantilla de la mesa de ayuda. Sin `RESEND_API_KEY` o sin `APP_PUBLIC_URL` no se envía el enlace y queda `ENVIO_FALLIDO`.
 

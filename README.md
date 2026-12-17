@@ -295,7 +295,7 @@ En la pantalla de ingreso, el enlace **¿Olvidaste tu contraseña o estás bloqu
 
 **Límites.**
 
-- `PASSWORD_RESET_PER_HOUR` (3) solicitudes por cédula por hora y `PASSWORD_RESET_IP_PER_HOUR` (3) por dirección IP por hora. Pasado el límite la respuesta no cambia: simplemente no sale otro correo. Se cuentan en la base, así que valen igual con varias copias del servicio. Una sede completa sale a internet por una sola dirección: sube el de la IP si su gente llega al tope.
+- `PASSWORD_RESET_PER_HOUR` (3) solicitudes por cédula por hora y `PASSWORD_RESET_IP_PER_HOUR` (20) por dirección IP por hora. Pasado el límite la respuesta no cambia: simplemente no sale otro correo. Se cuentan en la base, así que valen igual con varias copias del servicio. Una sede completa sale a internet por una sola dirección: sube el de la IP si su gente llega al tope.
 - `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20) intentos de usar un enlace por dirección IP por minuto. Además, un enlace se anula a los pocos intentos fallidos del código de dos pasos.
 - `PASSWORD_RESET_MINUTES` (15) es la vigencia del enlace.
 - La misma verificación anti-bot del ingreso (Turnstile), si está activa, y solo se acepta el envío desde la propia interfaz.
@@ -470,7 +470,7 @@ Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base
 1. No hay SQL manual. Al arrancar, los servicios crean los catálogos `MOTIVO_ESCALAMIENTO` y `ENTIDAD` con sus valores, las columnas y los índices nuevos, y las tablas `password_resets` y `password_reset_audit`. Los pasos son idempotentes: se pueden repetir sin daño.
 2. Los Asesores Call y Supervisores Call que ya existían quedan en **ABAI**, una sola vez. Después de desplegar, pasa a Emtelco (o a Tigo, la entidad general, si es un Supervisor Call que debe ver todo) a quienes corresponda, en **Usuarios > Editar**.
 3. El Supervisor Call recibe el módulo Usuarios, una sola vez, para crear y consultar asesores de su entidad. Si no lo quieres, el Administrador lo desmarca en **Usuarios > Roles y permisos**.
-4. Variables nuevas, todas opcionales y solo de `gateway-auth-service`: `PASSWORD_RESET_MINUTES` (15), `PASSWORD_RESET_PER_HOUR` (3), `PASSWORD_RESET_IP_PER_HOUR` (3) y `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20). Para que salgan los enlaces deben estar `RESEND_API_KEY` y `APP_PUBLIC_URL`, las mismas de los avisos de la mesa de ayuda.
+4. Variables nuevas, todas opcionales y solo de `gateway-auth-service`: `PASSWORD_RESET_MINUTES` (15), `PASSWORD_RESET_PER_HOUR` (3), `PASSWORD_RESET_IP_PER_HOUR` (20) y `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20). Para que salgan los enlaces deben estar `RESEND_API_KEY` y `APP_PUBLIC_URL`, las mismas de los avisos de la mesa de ayuda.
 5. Las solicitudes anteriores quedan sin motivo de escalamiento y, si están pendientes, en la cola compartida. Las que ya estaban en gestión o cerradas quedan con la entidad del asesor que las tiene o las cerró.
 6. Para volver a la versión anterior basta desplegarla: ignora las columnas y tablas nuevas, y no hay que tocar la base. Solo si además quieres quitar esos cambios de la base, ejecuta después `database/revertir_motivo_autogestion_entidades.sql`. **Ese archivo borra datos** (los motivos registrados, la entidad de cada usuario y gestión, y la auditoría de contraseñas): léelo antes. Se puede ejecutar más de una vez, y al final muestra una verificación que debe dar cero en sus cuatro filas.
 
