@@ -17,6 +17,7 @@ const PROTEGIDAS = [
   ['POST', '/api/users'],
   ['PATCH', '/api/users/1'],
   ['POST', '/api/users/1/reset-password'],
+  ['POST', '/api/users/emails'],
   ['GET', '/api/permissions'],
   ['PUT', '/api/permissions'],
   ['GET', '/api/permissions/audit'],

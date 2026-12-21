@@ -233,6 +233,9 @@ func (a *app) routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/users", guard.RequireModule(u, a.handleCreateUser))
 	mux.Handle("PATCH /api/users/{id}", guard.RequireModule(u, a.handleUpdateUser))
 	mux.Handle("POST /api/users/{id}/reset-password", guard.RequireModule(u, a.handleResetPassword))
+	// Carga de correos en bloque (users_email_import.go): solo quien administra
+	// a todos, y solo completa correos vacíos.
+	mux.Handle("POST /api/users/emails", guard.RequireModule(u, a.handleImportEmails))
 
 	// Roles y permisos: exclusivo del Administrador y no configurable, para que
 	// nadie pueda darse permisos a sí mismo.

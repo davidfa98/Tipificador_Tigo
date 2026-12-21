@@ -950,6 +950,10 @@ code {
   font-size: 0.9rem;
   margin: 12px 0 4px;
 }
+.tt-cargar-correos-detalle {
+  max-height: 260px;
+  overflow: auto;
+}
 .tt-users-pages {
   display: flex;
   justify-content: center;
