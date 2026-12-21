@@ -456,8 +456,9 @@ const (
 	mailNoReply  = "Este es un correo automático: no lo respondas, nadie lee las respuestas."
 )
 
-// motivos de acceso: los que pueden terminar en una contraseña nueva o en
-// reiniciar la verificación, que se entregan por llamada.
+// motivos de acceso: los que pueden terminar en una contraseña nueva, que se
+// entrega por llamada. CODIGO_DOS_PASOS ya no se ofrece (la verificación en
+// dos pasos se retiró), pero sigue aquí por los casos que quedaron abiertos.
 var mailAccessReasons = map[string]bool{"OLVIDE_CONTRASENA": true, "USUARIO_BLOQUEADO": true, "CODIGO_DOS_PASOS": true}
 
 // renderHelpDeskMail arma el asunto y los cuerpos (HTML y texto) del aviso.

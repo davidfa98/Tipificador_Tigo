@@ -16,7 +16,6 @@ import (
 
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/auth"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
-	"github.com/davidfa98/Tipificador_Tigo/services/shared/totp"
 )
 
 // Pruebas de integración de la autogestión de contraseña. Requieren
@@ -254,13 +253,9 @@ func (rf *resetFixture) login(cedula, password string) (int, map[string]any) {
 	return request(rf.t, rf.h, "", http.MethodPost, "/api/auth/login", map[string]string{"username": cedula, "password": password})
 }
 
-func (rf *resetFixture) reset(ip, token, password, code string) (int, map[string]any) {
+func (rf *resetFixture) reset(ip, token, password string) (int, map[string]any) {
 	rf.t.Helper()
-	body := map[string]string{"token": token, "new_password": password}
-	if code != "" {
-		body["code"] = code
-	}
-	status, out, _ := rf.post(ip, "/api/auth/password/reset", body)
+	status, out, _ := rf.post(ip, "/api/auth/password/reset", map[string]string{"token": token, "new_password": password})
 	return status, out
 }
 
@@ -388,12 +383,12 @@ func TestClaveElEnlaceSirveUnaSolaVez(t *testing.T) {
 		t.Errorf("el enlace debe vencer en 15 minutos, vence en %s", ttl)
 	}
 
-	if code, out := rf.validate(rf.ip(1), tok); code != http.StatusOK || out["valid"] != true || out["mfa_required"] != false {
+	if code, out := rf.validate(rf.ip(1), tok); code != http.StatusOK || out["valid"] != true {
 		t.Fatalf("comprobar el enlace: %d %v", code, out)
 	}
 	// Una contraseña que no cumple las reglas se rechaza y no gasta el enlace.
 	for _, weak := range []string{"corta1A", "sinnumeros", cedula} {
-		if code, out := rf.reset(rf.ip(1), tok, weak, ""); code != http.StatusUnprocessableEntity {
+		if code, out := rf.reset(rf.ip(1), tok, weak); code != http.StatusUnprocessableEntity {
 			t.Errorf("contraseña %q: se esperaba 422, respondió %d %v", weak, code, out)
 		}
 	}
@@ -401,12 +396,12 @@ func TestClaveElEnlaceSirveUnaSolaVez(t *testing.T) {
 		t.Fatal("una contraseña rechazada no debía cambiar la anterior")
 	}
 
-	code, out := rf.reset(rf.ip(1), tok, resetNewPassword, "")
+	code, out := rf.reset(rf.ip(1), tok, resetNewPassword)
 	if code != http.StatusOK || out["unlocked"] != false {
 		t.Fatalf("cambiar la contraseña: %d %v", code, out)
 	}
 	// El mismo enlace ya no sirve: ni para cambiarla otra vez ni para comprobarlo.
-	if code, out := rf.reset(rf.ip(1), tok, "Otra2028clave", ""); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
+	if code, out := rf.reset(rf.ip(1), tok, "Otra2028clave"); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
 		t.Fatalf("reutilizar el enlace debía rechazarse: %d %v", code, out)
 	}
 	if code, out := rf.validate(rf.ip(1), tok); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
@@ -468,7 +463,7 @@ func TestClaveEnlaceUsadoALaVezSoloPasaUno(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			codes[i], _ = rf.reset(rf.ip(1), tok, fmt.Sprintf("Carrera%d2027clave", i), "")
+			codes[i], _ = rf.reset(rf.ip(1), tok, fmt.Sprintf("Carrera%d2027clave", i))
 		}(i)
 	}
 	wg.Wait()
@@ -509,7 +504,7 @@ func TestClaveEnlaceVenceYSeAnulaAlPedirOtro(t *testing.T) {
 	if len(ls) != 2 || !ls[0].revoked || ls[1].revoked || ls[1].used {
 		t.Fatalf("pedir otro enlace debía anular el anterior y dejar uno solo vigente: %+v", ls)
 	}
-	if code, out := rf.reset(rf.ip(1), primero, resetNewPassword, ""); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
+	if code, out := rf.reset(rf.ip(1), primero, resetNewPassword); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
 		t.Fatalf("el enlace anterior debía dejar de servir: %d %v", code, out)
 	}
 	if code, _ := rf.validate(rf.ip(1), segundo); code != http.StatusOK {
@@ -523,7 +518,7 @@ func TestClaveEnlaceVenceYSeAnulaAlPedirOtro(t *testing.T) {
 		}
 	}
 	setActive(false)
-	if code, _ := rf.reset(rf.ip(1), segundo, resetNewPassword, ""); code != http.StatusBadRequest {
+	if code, _ := rf.reset(rf.ip(1), segundo, resetNewPassword); code != http.StatusBadRequest {
 		t.Fatalf("una cuenta inactiva no debía poder cambiar su contraseña: %d", code)
 	}
 	setActive(true)
@@ -537,11 +532,11 @@ func TestClaveEnlaceVenceYSeAnulaAlPedirOtro(t *testing.T) {
 	if code, out := rf.validate(rf.ip(1), segundo); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
 		t.Fatalf("un enlace vencido no debía verse vigente: %d %v", code, out)
 	}
-	if code, out := rf.reset(rf.ip(1), segundo, resetNewPassword, ""); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
+	if code, out := rf.reset(rf.ip(1), segundo, resetNewPassword); code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token" {
 		t.Fatalf("un enlace vencido no debía servir: %d %v", code, out)
 	}
 	for _, inventado := range []string{"", "corto", strings.Repeat("A", 43), segundo + "x"} {
-		if code, _ := rf.reset(rf.ip(1), inventado, resetNewPassword, ""); code != http.StatusBadRequest {
+		if code, _ := rf.reset(rf.ip(1), inventado, resetNewPassword); code != http.StatusBadRequest {
 			t.Errorf("token inventado %q: se esperaba 400, respondió %d", inventado, code)
 		}
 	}
@@ -666,7 +661,7 @@ func TestClaveDesbloqueaLaCuenta(t *testing.T) {
 		t.Fatalf("la cuenta debía estar bloqueada: %d %v", code, out)
 	}
 	tok := rf.token(rf.ip(1), id, cedula)
-	if code, out := rf.reset(rf.ip(1), tok, resetNewPassword, ""); code != http.StatusOK || out["unlocked"] != true {
+	if code, out := rf.reset(rf.ip(1), tok, resetNewPassword); code != http.StatusOK || out["unlocked"] != true {
 		t.Fatalf("cambiar la contraseña de una cuenta bloqueada: %d %v", code, out)
 	}
 	var bloqueada bool
@@ -686,78 +681,92 @@ func TestClaveDesbloqueaLaCuenta(t *testing.T) {
 	}
 }
 
-// Quien tiene la verificación en dos pasos debe dar el código de su app: el
-// correo solo no alcanza. Cinco códigos errados anulan el enlace.
-func TestClaveConVerificacionEnDosPasos(t *testing.T) {
-	m := newMFAFixture(t)
+// La verificación en dos pasos se retiró: quienes antes debían dar el código
+// de su app (el Administrador, el Líder y el Back de Accesos) ingresan solo
+// con su contraseña y cambian la contraseña solo con el enlace del correo. Un
+// campo "code" que todavía envíe una pantalla anterior se rechaza como
+// cualquier campo desconocido, sin gastar el enlace.
+func TestClaveEIngresoSinVerificacionEnDosPasos(t *testing.T) {
+	m := newAccountFixture(t)
 	rf := resetFixtureOn(t, m.a, m.ctx, m.f)
-	id, cedula, _ := m.user(auth.RoleLider)
-	rf.cedulas = append(rf.cedulas, cedula)
-	setEmail(t, m.a, m.ctx, id, rf.mail("lider"))
-	secret, backup := m.enroll(cedula)
-	// El enrolamiento gastó el código de este paso: la prueba usa el siguiente,
-	// que la tolerancia de reloj acepta.
-	next := func() string { return totp.CodeAt(secret, totp.Step(time.Now())+1) }
-	wrong := func() string {
-		if c := next(); c != "000000" {
-			return "000000"
+	for _, role := range []string{auth.RoleAdministrador, auth.RoleLider, auth.RoleBack} {
+		id, cedula, _ := m.user(role)
+		rf.cedulas = append(rf.cedulas, cedula)
+		setEmail(t, m.a, m.ctx, id, rf.mail(strings.ToLower(role)))
+
+		code, out := m.login(cedula)
+		if code != http.StatusOK || out["access_token"] == nil {
+			t.Fatalf("%s debía ingresar solo con la contraseña: %d %v", role, code, out)
 		}
-		return "111111"
-	}
-
-	tok := rf.token(rf.ip(1), id, cedula)
-	if code, out := rf.validate(rf.ip(1), tok); code != http.StatusOK || out["mfa_required"] != true {
-		t.Fatalf("el enlace debía pedir la verificación en dos pasos: %d %v", code, out)
-	}
-	if code, out := rf.reset(rf.ip(1), tok, resetNewPassword, ""); code != http.StatusBadRequest || errorCode(out) != "mfa_code_required" {
-		t.Fatalf("sin el código no debía cambiarse la contraseña: %d %v", code, out)
-	}
-	if code, out := rf.reset(rf.ip(1), tok, resetNewPassword, wrong()); code != http.StatusUnauthorized || errorCode(out) != "invalid_mfa_code" {
-		t.Fatalf("con un código errado no debía cambiarse: %d %v", code, out)
-	}
-	// Un código de respaldo no reemplaza al de la app en este flujo.
-	if code, out := rf.reset(rf.ip(1), tok, resetNewPassword, backup[0]); code != http.StatusUnauthorized {
-		t.Fatalf("un código de respaldo no debía aceptarse: %d %v", code, out)
-	}
-	if code, _ := m.login(cedula); code != http.StatusOK {
-		t.Fatal("la contraseña anterior debía seguir sirviendo")
-	}
-	bueno := next()
-	if code, out := rf.reset(rf.ip(1), tok, resetNewPassword, bueno); code != http.StatusOK {
-		t.Fatalf("con el código de la app debía cambiarse: %d %v", code, out)
-	}
-	if code, out := request(t, rf.h, "", http.MethodPost, "/api/auth/login",
-		map[string]string{"username": cedula, "password": resetNewPassword}); code != http.StatusOK || out["mfa_required"] != true {
-		t.Fatalf("el ingreso con la contraseña nueva debía pedir el segundo paso: %d %v", code, out)
-	}
-	if n := rf.audit(id, resetMFAFallida); n != 2 {
-		t.Errorf("los dos códigos errados debían quedar en la auditoría, quedaron %d", n)
-	}
-
-	// Un código ya usado no sirve para otro enlace.
-	tok = rf.token(rf.ip(2), id, cedula)
-	if code, out := rf.reset(rf.ip(2), tok, "Tercera2028clave", bueno); code != http.StatusUnauthorized || errorCode(out) != "mfa_code_used" {
-		t.Fatalf("un código de la app ya usado no debía aceptarse: %d %v", code, out)
-	}
-
-	// Cinco códigos errados anulan el enlace, aunque después llegue el bueno.
-	tok = rf.token(rf.ip(3), id, cedula)
-	for i := 1; i <= 5; i++ {
-		code, out := rf.reset(rf.ip(3), tok, "Tercera2028clave", wrong())
-		if i < 5 && (code != http.StatusUnauthorized || errorCode(out) != "invalid_mfa_code") {
-			t.Fatalf("código errado %d: %d %v", i, code, out)
+		for _, campo := range []string{"mfa_required", "mfa", "backup_codes"} {
+			if _, ok := out[campo]; ok {
+				t.Errorf("%s: el ingreso ya no debe responder %s", role, campo)
+			}
 		}
-		if i == 5 && (code != http.StatusBadRequest || errorCode(out) != "invalid_reset_token") {
-			t.Fatalf("el quinto código errado debía anular el enlace: %d %v", code, out)
+
+		tok := rf.token(rf.ip(1), id, cedula)
+		code, out = rf.validate(rf.ip(1), tok)
+		if _, pide := out["mfa_required"]; code != http.StatusOK || out["valid"] != true || pide {
+			t.Fatalf("%s: comprobar el enlace: %d %v", role, code, out)
+		}
+		if status, _, _ := rf.post(rf.ip(1), "/api/auth/password/reset",
+			map[string]string{"token": tok, "new_password": resetNewPassword, "code": "123456"}); status != http.StatusBadRequest {
+			t.Fatalf("%s: un campo que ya no existe debía rechazarse: %d", role, status)
+		}
+		if code, out := rf.reset(rf.ip(1), tok, resetNewPassword); code != http.StatusOK {
+			t.Fatalf("%s: el enlace debía bastar para cambiar la contraseña: %d %v", role, code, out)
+		}
+		code, out = request(t, rf.h, "", http.MethodPost, "/api/auth/login",
+			map[string]string{"username": cedula, "password": resetNewPassword})
+		if code != http.StatusOK || out["access_token"] == nil {
+			t.Fatalf("%s debía ingresar con la contraseña nueva: %d %v", role, code, out)
 		}
 	}
-	if code, _ := rf.validate(rf.ip(3), tok); code != http.StatusBadRequest {
-		t.Fatal("el enlace anulado no debía verse vigente")
+	// Las rutas del segundo paso ya no existen.
+	for _, path := range []string{"/api/auth/mfa/verify", "/api/auth/mfa/enroll"} {
+		noRoute(t, rf.h, "", path)
 	}
-	if code, out := request(t, rf.h, "", http.MethodPost, "/api/auth/login",
-		map[string]string{"username": cedula, "password": "Tercera2028clave"}); code == http.StatusOK {
-		t.Fatalf("la contraseña no debía cambiar con códigos errados: %v", out)
+}
+
+// Pedir el enlace es público y cada solicitud escribe en la base: tiene un
+// tope por minuto por dirección IP que corta antes de llegar a ella. Pasado el
+// tope no queda ni un renglón más en la auditoría, y otra dirección sigue
+// siendo atendida.
+func TestClaveTopeDeSolicitudesPorMinuto(t *testing.T) {
+	rf := newResetFixture(t)
+	rf.a.resets.requests = testPasswordResetAttempts(2)
+	renglones := func() int {
+		t.Helper()
+		var n int
+		if err := rf.a.pool.QueryRow(rf.ctx,
+			`SELECT count(*) FROM password_reset_audit WHERE ip = $1`, rf.ip(1)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
+	// Cédulas que no existen: el tope no depende de la cuenta.
+	cedula := func(i int) string { return fmt.Sprintf("%d%d", rf.f.base, 90+i) }
+	for i := 1; i <= 2; i++ {
+		rf.cedulas = append(rf.cedulas, cedula(i))
+		rf.forgot(rf.ip(1), cedula(i))
+	}
+	antes := renglones()
+	if antes == 0 {
+		t.Fatal("las dos primeras solicitudes debían quedar en la auditoría")
+	}
+	for i := 3; i <= 6; i++ {
+		rf.cedulas = append(rf.cedulas, cedula(i))
+		code, out, _ := rf.post(rf.ip(1), "/api/auth/password/forgot", map[string]string{"cedula": cedula(i)})
+		if code != http.StatusTooManyRequests || errorCode(out) != "too_many_requests" {
+			t.Fatalf("la solicitud %d desde la misma dirección debía frenarse: %d %v", i, code, out)
+		}
+	}
+	if despues := renglones(); despues != antes {
+		t.Errorf("una solicitud frenada no debía llegar a la base: había %d renglones y quedaron %d", antes, despues)
+	}
+	// Otra dirección no paga por la primera.
+	rf.cedulas = append(rf.cedulas, cedula(7))
+	rf.forgot(rf.ip(2), cedula(7))
 }
 
 // Las comprobaciones de enlaces tienen tope por dirección IP: nadie puede
@@ -773,7 +782,7 @@ func TestClaveTopeDeIntentosConEnlaces(t *testing.T) {
 	if code, out := rf.validate(rf.ip(1), strings.Repeat("B", 43)); code != http.StatusTooManyRequests {
 		t.Fatalf("el cuarto intento desde la misma dirección debía frenarse: %d %v", code, out)
 	}
-	if code, out := rf.reset(rf.ip(1), strings.Repeat("B", 43), resetNewPassword, ""); code != http.StatusTooManyRequests {
+	if code, out := rf.reset(rf.ip(1), strings.Repeat("B", 43), resetNewPassword); code != http.StatusTooManyRequests {
 		t.Fatalf("el tope también vale para usar enlaces: %d %v", code, out)
 	}
 	if code, _ := rf.validate(rf.ip(2), strings.Repeat("B", 43)); code != http.StatusBadRequest {

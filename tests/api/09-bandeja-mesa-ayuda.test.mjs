@@ -114,10 +114,11 @@ test('el Back de Accesos no cambia cuentas que no administra', async () => {
   const back = await as(ACCESOS);
   const caso = await buscarCaso(ACCESOS, USERS.lider);
   assert.deepEqual(caso.cuenta, { administrable: false, role: 'LIDER' }, 'de un Líder solo ve el rol');
-  for (const accion of ['restablecer-contrasena', 'reiniciar-verificacion']) {
-    const res = await back.post(`${BANDEJA}/${caso.id}/${accion}`);
-    assert.equal(res.status, 403, accion);
-  }
+  const res = await back.post(`${BANDEJA}/${caso.id}/restablecer-contrasena`);
+  assert.equal(res.status, 403, 'restablecer-contrasena');
+  // Reiniciar la verificación en dos pasos ya no existe.
+  const retirada = await back.post(`${BANDEJA}/${caso.id}/reiniciar-verificacion`);
+  assert.ok([404, 405].includes(retirada.status), `reiniciar-verificacion respondió ${retirada.status}`);
   // El Líder sigue entrando con su contraseña de siempre.
   assert.ok((await login(USERS.lider)).token);
   const cierre = await back.post(`${BANDEJA}/${caso.id}/cerrar`, { resultado: 'DESCARTADO', nota: 'Se lo pasé al Administrador.' });

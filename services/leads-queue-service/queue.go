@@ -70,6 +70,14 @@ func (a *app) handleQueue(w http.ResponseWriter, r *http.Request) {
 			return httpx.Encoded{}, err
 		}
 		snap.Items = solicitud.MaskAll(items)
+		// Si la página no se llenó, ya se tienen todas las pendientes: el
+		// total es lo que llegó y no hace falta contarlas en la base. Solo con
+		// la página llena puede haber más, y entonces se cuentan (con el
+		// índice de pendientes, sin visitar la tabla).
+		if len(items) < a.queueMaxItems {
+			snap.Total = int64(len(items))
+			return httpx.Encode(snap)
+		}
 		where, args = f.Where("s", 1)
 		if err := a.pool.QueryRow(ctx,
 			"SELECT count(*) FROM solicitudes_cancelacion s WHERE s.estado_gestion = 'PENDIENTE'"+where,

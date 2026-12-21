@@ -4,11 +4,10 @@ import { ApiError, errorMessage, get, patch, post } from '../api/client';
 import type { Role, UserView, UsersPage } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
-import { ROLE_LABEL, entidadLabel, formatDateTime, managesMfa, usesEntidad } from '../lib/format';
+import { ROLE_LABEL, entidadLabel, formatDateTime, usesEntidad } from '../lib/format';
 import CargarCorreos from './CargarCorreos';
 import MesaAyudaBandeja from './MesaAyudaBandeja';
 import RolesPermisos from './RolesPermisos';
-import VerificacionDosPasos from './VerificacionDosPasos';
 import { useCatalogs } from '../lib/useCatalogs';
 import { normalizeCedula, normalizeEmail, validCedula, validEmail } from '../lib/validation';
 
@@ -59,11 +58,9 @@ export default function Usuarios() {
   const me = useUser();
   const { catalogs } = useCatalogs();
   const roles = me.creatable_roles;
-  // "Roles y permisos" es exclusivo del Administrador. La verificación en dos
-  // pasos la administran el Administrador y el Líder.
+  // "Roles y permisos" es exclusivo del Administrador.
   const isAdmin = me.role === 'ADMINISTRADOR';
-  const canMfa = managesMfa(me.role);
-  const [tab, setTab] = useState<'usuarios' | 'mesa' | 'permisos' | 'verificacion'>('usuarios');
+  const [tab, setTab] = useState<'usuarios' | 'mesa' | 'permisos'>('usuarios');
   // Administran a todos los usuarios el Administrador, el Líder y el Back de
   // Accesos. El Supervisor Call solo a los asesores de su entidad y operación.
   const managesAll = me.role === 'ADMINISTRADOR' || me.role === 'LIDER' || me.role === 'BACK';
@@ -72,7 +69,6 @@ export default function Usuarios() {
     { key: 'usuarios' as const, label: 'Usuarios', show: true },
     { key: 'mesa' as const, label: 'Mesa de ayuda', show: managesAll },
     { key: 'permisos' as const, label: 'Roles y permisos', show: isAdmin },
-    { key: 'verificacion' as const, label: 'Verificación en dos pasos', show: canMfa },
   ].filter((t) => t.show);
   // El servidor exige el alcance de cada quien en cada petición.
   const managesCall = roles.some(usesEntidad);
@@ -384,7 +380,6 @@ export default function Usuarios() {
 
       {tab === 'mesa' && <MesaAyudaBandeja />}
       {isAdmin && tab === 'permisos' && <RolesPermisos />}
-      {canMfa && tab === 'verificacion' && <VerificacionDosPasos />}
 
       {tab === 'usuarios' && error && <Message negative content={error} onDismiss={() => setError(null)} />}
 

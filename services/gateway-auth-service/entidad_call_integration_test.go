@@ -278,7 +278,6 @@ func TestSupervisorCallNoEntraALaBandejaDeLaMesaDeAyuda(t *testing.T) {
 		{http.MethodGet, "/api/mesa-ayuda/bandeja"},
 		{http.MethodPost, "/api/mesa-ayuda/bandeja/1/atender"},
 		{http.MethodPost, "/api/mesa-ayuda/bandeja/1/restablecer-contrasena"},
-		{http.MethodPost, "/api/mesa-ayuda/bandeja/1/reiniciar-verificacion"},
 		{http.MethodPost, "/api/mesa-ayuda/bandeja/1/cerrar"},
 	} {
 		if code, out := request(t, h, sup, c.method, c.path, map[string]any{}); code != http.StatusForbidden {

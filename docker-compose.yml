@@ -68,8 +68,6 @@ services:
       CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
-      MFA_ISSUER: ${MFA_ISSUER:-Tipificador Tigo}
-      MFA_CHALLENGE_MINUTES: ${MFA_CHALLENGE_MINUTES:-5}
       HELPDESK_RATE_PER_HOUR: ${HELPDESK_RATE_PER_HOUR:-20}
       HELPDESK_MAX_PER_DAY: ${HELPDESK_MAX_PER_DAY:-1000}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
@@ -81,6 +79,7 @@ services:
       PASSWORD_RESET_PER_HOUR: ${PASSWORD_RESET_PER_HOUR:-3}
       PASSWORD_RESET_IP_PER_HOUR: ${PASSWORD_RESET_IP_PER_HOUR:-20}
       PASSWORD_RESET_ATTEMPTS_PER_MINUTE: ${PASSWORD_RESET_ATTEMPTS_PER_MINUTE:-20}
+      PASSWORD_RESET_REQUESTS_PER_MINUTE: ${PASSWORD_RESET_REQUESTS_PER_MINUTE:-10}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       CATALOG_SERVICE_URL: http://catalog-form-service:8082
@@ -128,6 +127,18 @@ services:
   frontend-ui:
     build:
       context: ./frontend-ui
+      # Datos del responsable del tratamiento para las páginas legales
+      # (/legal/...). Se leen de .env al construir la imagen.
+      args:
+        VITE_LEGAL_RAZON_SOCIAL: ${LEGAL_RAZON_SOCIAL:-}
+        VITE_LEGAL_NIT: ${LEGAL_NIT:-}
+        VITE_LEGAL_DOMICILIO: ${LEGAL_DOMICILIO:-}
+        VITE_LEGAL_DIRECCION: ${LEGAL_DIRECCION:-}
+        VITE_LEGAL_CORREO: ${LEGAL_CORREO:-}
+        VITE_LEGAL_TELEFONO: ${LEGAL_TELEFONO:-}
+        VITE_LEGAL_AREA: ${LEGAL_AREA:-}
+        VITE_LEGAL_VIGENCIA: ${LEGAL_VIGENCIA:-}
+        VITE_LEGAL_POLITICA_URL: ${LEGAL_POLITICA_URL:-}
     restart: unless-stopped
     depends_on:
       - gateway-auth-service

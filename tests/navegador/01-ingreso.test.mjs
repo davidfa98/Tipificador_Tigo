@@ -1,10 +1,10 @@
-// El ingreso no cambió: cédula y contraseña, y para quien tiene verificación
-// en dos pasos, un solo código. Ningún paso nuevo.
+// El ingreso es un solo paso para todos los roles: cédula y contraseña. La
+// verificación en dos pasos se retiró.
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
-import { BASE, PASSWORD, USERS, login, secretoMfa, sleep, totp } from '../lib/api.mjs';
+import { BASE, PASSWORD, USERS } from '../lib/api.mjs';
 import { chromium, contexto, pagina, reposo } from '../lib/navegador.mjs';
 
 let browser;
@@ -50,28 +50,22 @@ test('una contraseña errada muestra el mismo aviso de siempre y no deja entrar'
   await context.close();
 });
 
-test('la verificación en dos pasos sigue siendo un solo código de 6 dígitos', async () => {
-  // El usuario queda enrolado (y su secreto guardado) con un ingreso por la API.
-  await login(USERS.lider);
-  const secreto = secretoMfa(USERS.lider);
-  assert.ok(secreto, 'el líder de prueba debe tener la verificación en dos pasos');
-  // Un código sirve una sola vez: se espera al siguiente intervalo de 30 segundos.
-  await sleep(30_000 - (Date.now() % 30_000) + 1_000);
-
+test('el Líder, que antes daba un código del celular, entra solo con su contraseña', async () => {
   const context = await contexto(browser);
   const { page } = await pagina(context);
+  const segundoPaso = [];
+  page.on('request', (r) => /\/api\/(auth\/)?mfa\//.test(r.url()) && segundoPaso.push(r.url()));
   await page.goto(BASE);
   await page.getByPlaceholder('Solo números, sin puntos').fill(USERS.lider);
   await page.locator('input[type="password"]').fill(PASSWORD);
   await page.locator('button[type="submit"]').click();
-  const codigo = page.getByPlaceholder('000000');
-  await codigo.waitFor();
-  assert.equal(await page.locator('form input:visible').count(), 1, 'el segundo paso pide solo el código');
-  // Con los 6 dígitos se envía solo.
-  await codigo.fill(totp(secreto));
   await page.waitForURL('**/informes');
   await reposo(page);
   assert.equal(await page.getByText('Informes de operación').count(), 1);
+  // Ni pantalla de código, ni QR, ni códigos de respaldo, ni llamadas al segundo paso.
+  assert.equal(await page.getByPlaceholder('000000').count(), 0);
+  assert.equal(await page.getByText(/verificación en dos pasos|código de respaldo/i).count(), 0);
+  assert.deepEqual(segundoPaso, []);
   await salir(page);
   await context.close();
 });

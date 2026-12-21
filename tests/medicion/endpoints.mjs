@@ -156,9 +156,6 @@ await measure('Usuarios', 'GET /api/mesa-ayuda/bandeja (abiertos)', () => back.g
 await measure('Usuarios', 'GET /api/mesa-ayuda/bandeja (cerrados)', () => back.get('/api/mesa-ayuda/bandeja?estado=cerrados'));
 await measure('Usuarios', 'GET /api/permissions', () => admin.get('/api/permissions'));
 await measure('Usuarios', 'GET /api/permissions/audit', () => admin.get('/api/permissions/audit'));
-await measure('Usuarios', 'GET /api/mfa/settings', () => admin.get('/api/mfa/settings'));
-await measure('Usuarios', 'GET /api/mfa/users', () => admin.get('/api/mfa/users'));
-await measure('Usuarios', 'GET /api/mfa/audit', () => admin.get('/api/mfa/audit'));
 
 // ---- Catálogos ----------------------------------------------------------------
 await measure('Catálogos', 'GET /api/catalogs/items?type=TIENDA', () => lider.get('/api/catalogs/items?type=TIENDA'));

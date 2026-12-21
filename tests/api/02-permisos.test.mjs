@@ -140,11 +140,10 @@ test('ni el Administrador puede darle Gestión a los roles de tienda, ni Usuario
   }
 });
 
-test('la matriz de permisos y la verificación en dos pasos no las administra cualquiera', async () => {
+test('la matriz de permisos no la administra cualquiera', async () => {
   for (const rol of ROLES) {
     const s = await as(rol);
     const esAdmin = s.user.role === 'ADMINISTRADOR';
-    const esLider = s.user.role === 'LIDER';
     for (const res of [
       await s.get('/api/permissions'),
       await s.put('/api/permissions', { matrix: { LIDER: { GESTION: true } } }),
@@ -152,32 +151,10 @@ test('la matriz de permisos y la verificación en dos pasos no las administra cu
     ]) {
       if (!esAdmin) assert.equal(res.status, 403, `${rol} llegó a la matriz de permisos`);
     }
-    for (const res of [
-      await s.get('/api/mfa/settings'),
-      await s.get('/api/mfa/users'),
-      await s.get('/api/mfa/audit'),
-      await s.put('/api/mfa/roles', { roles: {} }),
-      await s.post('/api/mfa/exclusions', { user_id: 999999999 }),
-      await s.del('/api/mfa/exclusions/999999999'),
-      await s.post('/api/mfa/users/999999999/reset'),
-    ]) {
-      if (!esAdmin && !esLider) assert.equal(res.status, 403, `${rol} llegó a la verificación en dos pasos`);
-    }
   }
   // Devuelve la matriz a su valor por si el Administrador de prueba la cambió arriba.
   const admin = await as('admin');
   await admin.put('/api/permissions', { matrix: { LIDER: { GESTION: false } } });
-});
-
-test('nadie apaga ni excluye la verificación en dos pasos del Administrador', async () => {
-  const lider = await as('lider');
-  const admin = await as('admin');
-  const apagar = await lider.put('/api/mfa/roles', { roles: { ADMINISTRADOR: false } });
-  assert.equal(apagar.status, 422);
-  const excluir = await lider.post('/api/mfa/exclusions', { user_id: admin.user.id });
-  assert.equal(excluir.status, 422);
-  const reiniciar = await lider.post(`/api/mfa/users/${admin.user.id}/reset`);
-  assert.equal(reiniciar.status, 403, 'un Líder no reinicia la verificación de un Administrador');
 });
 
 const nuevo = (role, extra = {}) => {

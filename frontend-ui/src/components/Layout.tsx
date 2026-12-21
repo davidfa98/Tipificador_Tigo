@@ -4,6 +4,7 @@ import { Container, Dropdown, Icon, Menu, type SemanticICONS } from 'semantic-ui
 import { useAuth, useUser } from '../auth/AuthContext';
 import type { Module } from '../api/types';
 import { APP_NAME } from '../branding';
+import { LEGAL_PATHS } from '../legal/config';
 import { MODULE_LABEL, MODULE_PATH, ROLE_LABEL, entidadLabel, usesEntidad } from '../lib/format';
 import Logo from './Logo';
 
@@ -75,6 +76,8 @@ export default function Layout({ children }: { children: ReactNode }) {
                 <Dropdown.Header className="tt-user-menu-role" content={`${scope} · ${user.username}`} />
                 <Dropdown.Divider />
                 <Dropdown.Item icon="key" text="Cambiar contraseña" onClick={() => navigate('/cambiar-clave')} />
+                <Dropdown.Item icon="shield alternate" text="Datos personales y cookies" onClick={() => navigate(LEGAL_PATHS.privacidad)} />
+                <Dropdown.Item icon="file alternate outline" text="Condiciones de uso" onClick={() => navigate(LEGAL_PATHS.terminos)} />
                 <Dropdown.Item icon="sign-out" text="Cerrar sesión" onClick={() => void logout()} />
               </Dropdown.Menu>
             </Dropdown>

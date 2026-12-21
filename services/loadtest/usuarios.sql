@@ -4,7 +4,7 @@
 -- NO EJECUTAR CON LA PLATAFORMA EN OPERACIÓN. Sirve en un entorno local o de
 -- pruebas, y en el despliegue real solo ANTES de abrirlo a la operación.
 --
--- Crea 400 asesores de tienda, 400 asesores de call y 100 supervisores, con
+-- Crea 1.000 asesores de tienda, 500 asesores de call y 100 supervisores, con
 -- cédulas inventadas que empiezan por 771, 772 y 773. Se reparten entre las
 -- tiendas, las operaciones y las entidades de Call Center activas del catálogo.
 --
@@ -35,14 +35,14 @@ WITH clave AS MATERIALIZED (
   SELECT '77100' || lpad(i::text, 5, '0') AS username, 'CARGA TIENDA ' || i AS full_name, 'ASESOR_TIENDA' AS role,
          (SELECT id FROM tiendas WHERE n = i % total) AS tienda_id, NULL::bigint AS entidad_id,
          NULL::bigint AS entidad_call_id
-    FROM generate_series(1, 400) AS i
+    FROM generate_series(1, 1000) AS i
   UNION ALL
   -- La entidad de Call Center se reparte con i / 2 para que no vaya al paso de
   -- la operación (i): así cada operación queda con asesores de todas las entidades.
   SELECT '77200' || lpad(i::text, 5, '0'), 'CARGA CALL ' || i, 'ASESOR_CALL',
          NULL, (SELECT id FROM operaciones WHERE n = i % total),
          (SELECT id FROM entidades_call WHERE n = (i / 2) % total)
-    FROM generate_series(1, 400) AS i
+    FROM generate_series(1, 500) AS i
   UNION ALL
   SELECT '77300' || lpad(i::text, 5, '0'), 'CARGA SUPERVISOR ' || i,
          CASE WHEN i % 2 = 0 THEN 'SUPERVISOR_TIENDA' ELSE 'SUPERVISOR_CALL' END,

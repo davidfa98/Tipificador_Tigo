@@ -90,10 +90,18 @@ func TestMesaDeAyudaMotivos(t *testing.T) {
 		}
 		seen[m.Code] = true
 	}
-	for _, want := range []string{"OLVIDE_CONTRASENA", "USUARIO_BLOQUEADO", "CODIGO_DOS_PASOS", "ERROR_APLICACION", "OTRO"} {
+	for _, want := range []string{"OLVIDE_CONTRASENA", "USUARIO_BLOQUEADO", "ERROR_APLICACION", "OTRO"} {
 		if !seen[want] {
 			t.Errorf("falta el motivo %s", want)
 		}
+	}
+	// La verificación en dos pasos se retiró: su motivo ya no se ofrece, pero
+	// los casos guardados conservan un texto legible.
+	if seen["CODIGO_DOS_PASOS"] {
+		t.Error("el formulario no debe ofrecer el motivo de la verificación en dos pasos")
+	}
+	if label := a.helpDeskLabels()["CODIGO_DOS_PASOS"]; !strings.Contains(label, "dos pasos") {
+		t.Errorf("los casos anteriores deben conservar el texto de su motivo: %q", label)
 	}
 	// El consejo del bloqueo dice el tiempo real configurado.
 	a.cfg.lockDuration = 20 * time.Minute

@@ -54,9 +54,6 @@ type userRecord struct {
 	IsActive           bool
 	MustChangePassword bool
 	LockedUntil        *time.Time
-	// Verificación en dos pasos: el secreto TOTP cifrado y si ya se enroló.
-	MFASecret   *string
-	MFAEnrolled bool
 }
 
 type profile struct {
@@ -98,18 +95,11 @@ type sessionResponse struct {
 	ExpiresAt          string  `json:"expires_at"`
 	IdleTimeoutSeconds int     `json:"idle_timeout_seconds"`
 	User               profile `json:"user"`
-	// BackupCodes son los códigos de respaldo recién creados al enrolarse en
-	// la verificación en dos pasos. Se entregan esta única vez.
-	BackupCodes []string `json:"backup_codes,omitempty"`
-	// BackupCodesRemaining es cuántos códigos de respaldo le quedan a quien
-	// acaba de ingresar con uno.
-	BackupCodesRemaining *int `json:"backup_codes_remaining,omitempty"`
 }
 
 const userSelect = `
 SELECT u.id, u.username, u.password_hash, u.full_name, u.role, u.tienda_id, t.label, t.parent_id, r.label,
        u.entidad_id, e.label, u.is_active, u.must_change_password, u.locked_until,
-       u.mfa_secret, u.mfa_enrolled_at IS NOT NULL,
        u.entidad_call_id, ec.label, COALESCE(ec.alcance_general, FALSE)
   FROM users u
   LEFT JOIN catalog_items t ON t.id = u.tienda_id
@@ -121,7 +111,7 @@ func scanUser(row pgx.Row) (userRecord, error) {
 	var u userRecord
 	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.FullName, &u.Role, &u.TiendaID, &u.Tienda,
 		&u.RegionalID, &u.Regional, &u.EntidadID, &u.Entidad, &u.IsActive, &u.MustChangePassword, &u.LockedUntil,
-		&u.MFASecret, &u.MFAEnrolled, &u.EntidadCallID, &u.EntidadCall, &u.EntidadCallGeneral)
+		&u.EntidadCallID, &u.EntidadCall, &u.EntidadCallGeneral)
 	return u, err
 }
 
@@ -150,9 +140,8 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// issue entrega el token de acceso de la sesión. extra, si no es nil, completa
-// la respuesta (por ejemplo, con los códigos de respaldo recién creados).
-func (a *app) issue(w http.ResponseWriter, r *http.Request, u userRecord, sessionID string, extra ...func(*sessionResponse)) {
+// issue entrega el token de acceso de la sesión.
+func (a *app) issue(w http.ResponseWriter, r *http.Request, u userRecord, sessionID string) {
 	prof, err := a.profileOf(r.Context(), u)
 	if err != nil {
 		httpx.Internal(w, r, err)
@@ -166,16 +155,12 @@ func (a *app) issue(w http.ResponseWriter, r *http.Request, u userRecord, sessio
 		httpx.Error(w, http.StatusInternalServerError, "internal_error", "No se pudo emitir la sesión.")
 		return
 	}
-	resp := sessionResponse{
+	httpx.JSON(w, http.StatusOK, sessionResponse{
 		AccessToken:        token,
 		ExpiresAt:          exp.UTC().Format(time.RFC3339),
 		IdleTimeoutSeconds: int(a.cfg.idleTimeout.Seconds()),
 		User:               prof,
-	}
-	for _, fn := range extra {
-		fn(&resp)
-	}
-	httpx.JSON(w, http.StatusOK, resp)
+	})
 }
 
 func (a *app) setRefreshCookie(w http.ResponseWriter, value string, maxAge int) {
@@ -205,10 +190,8 @@ func (a *app) handleAuthConfig(w http.ResponseWriter, _ *http.Request) {
 //  4. Bloqueo de la cuenta tras varios intentos fallidos (LOGIN_MAX_ATTEMPTS,
 //     LOGIN_LOCK_MINUTES), que vive en la base de datos.
 //
-// Si el rol del usuario exige la verificación en dos pasos (y no está en la
-// lista de exclusión), una contraseña correcta no abre la sesión: responde
-// mfa_required con un reto de pocos minutos y la sesión se abre en
-// /api/auth/mfa/verify o, la primera vez, en /api/auth/mfa/enroll (mfa.go).
+// Con la cédula y la contraseña correctas se abre la sesión: no hay un segundo
+// paso. La verificación en dos pasos se retiró de la plataforma.
 func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := httpx.ClientIP(r)
 	if !a.loginAllowed(w, ip) {
@@ -323,27 +306,10 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusForbidden, "user_inactive", "Tu usuario está inactivo. Comunícate con tu supervisor.")
 		return
 	}
-	required, err := a.mfaRequired(ctx, u.ID)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	if required {
-		// La contraseña fue correcta: sus intentos fallidos vuelven a cero. Los
-		// del código no, para que volver a escribir la contraseña no dé más
-		// oportunidades de adivinarlo.
-		if _, err := a.pool.Exec(ctx, `UPDATE users SET failed_attempts = 0 WHERE id = $1::bigint`, u.ID); err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		a.startMFA(w, r, u)
-		return
-	}
 	a.startSession(w, r, u)
 }
 
 // loginAllowed aplica las dos primeras barreras del ingreso, por dirección IP.
-// Las usan la contraseña y el código de la verificación en dos pasos.
 func (a *app) loginAllowed(w http.ResponseWriter, ip string) bool {
 	if !a.limiter.Allow(ip) {
 		httpx.Error(w, http.StatusTooManyRequests, "too_many_requests", "Demasiados intentos. Espera un minuto e intenta de nuevo.")
@@ -391,7 +357,7 @@ func accountLocked(w http.ResponseWriter, u userRecord) bool {
 // startSession abre la sesión de un usuario que ya pasó todas las barreras del
 // ingreso: reinicia sus intentos fallidos, crea la sesión con su cookie de
 // renovación y entrega el token de acceso.
-func (a *app) startSession(w http.ResponseWriter, r *http.Request, u userRecord, extra ...func(*sessionResponse)) {
+func (a *app) startSession(w http.ResponseWriter, r *http.Request, u userRecord) {
 	ctx := r.Context()
 	ip := httpx.ClientIP(r)
 	raw := make([]byte, 32)
@@ -407,7 +373,7 @@ func (a *app) startSession(w http.ResponseWriter, r *http.Request, u userRecord,
 	var sessionID string
 	err := a.pool.QueryRow(ctx, `
 		WITH upd AS (
-			UPDATE users SET failed_attempts = 0, mfa_failed_attempts = 0, locked_until = NULL, last_login_at = now()
+			UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = now()
 			 WHERE id = $1::bigint)
 		INSERT INTO user_sessions (user_id, refresh_token_hash, ip, user_agent, expires_at)
 		VALUES ($1::bigint, $2, $3, $4, now() + make_interval(secs => $5::int))
@@ -418,7 +384,7 @@ func (a *app) startSession(w http.ResponseWriter, r *http.Request, u userRecord,
 		return
 	}
 	a.setRefreshCookie(w, refresh, int(a.cfg.absoluteTimeout.Seconds()))
-	a.issue(w, r, u, sessionID, extra...)
+	a.issue(w, r, u, sessionID)
 }
 
 // handleRefresh renueva el token de acceso mientras la sesión siga viva: no

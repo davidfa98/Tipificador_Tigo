@@ -175,9 +175,10 @@ func TestMesaDeAyudaNoRevelaNiCambiaCuentas(t *testing.T) {
 	}
 	var answers []answer
 	for _, cedula := range []string{registrada, bloqueada, f.cedula()} {
-		for _, motivo := range []string{"OLVIDE_CONTRASENA", "USUARIO_BLOQUEADO", "CODIGO_DOS_PASOS"} {
+		for _, motivo := range []string{"OLVIDE_CONTRASENA", "USUARIO_BLOQUEADO", "ERROR_APLICACION"} {
 			body := helpDeskCase(cedula)
 			body["motivo"] = motivo
+			body["detalle"] = "La pantalla muestra un aviso y no deja seguir."
 			code, out, header := helpDeskPost(t, f.a, "198.51.100.91", body)
 			if header.Get("Set-Cookie") != "" {
 				t.Errorf("la mesa de ayuda no debía entregar ninguna cookie")
@@ -249,7 +250,7 @@ func TestMesaDeAyudaUnCasoAbiertoPorPersonaYMotivo(t *testing.T) {
 
 	// Otro motivo de la misma persona es otro caso.
 	other := helpDeskCase(cedula)
-	other["motivo"] = "CODIGO_DOS_PASOS"
+	other["motivo"] = "USUARIO_BLOQUEADO"
 	if code, out, _ := helpDeskPost(t, f.a, ip, other); code != http.StatusCreated {
 		t.Fatalf("otro motivo: %d %v", code, out)
 	}
@@ -315,7 +316,7 @@ func TestMesaDeAyudaRutasPublicas(t *testing.T) {
 	f := newHelpDeskFixture(t)
 	h := serve(f.a)
 	code, out := request(t, h, "", http.MethodGet, "/api/mesa-ayuda/motivos", nil)
-	if motivos, _ := out["motivos"].([]any); code != http.StatusOK || len(motivos) < 5 {
+	if motivos, _ := out["motivos"].([]any); code != http.StatusOK || len(motivos) != 4 {
 		t.Fatalf("los motivos debían entregarse sin sesión: %d %v", code, out)
 	}
 	// Sin la cabecera de la interfaz (request no la envía) el caso no entra.

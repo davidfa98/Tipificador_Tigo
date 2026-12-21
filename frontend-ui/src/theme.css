@@ -591,6 +591,9 @@ code {
 .tt-empty p {
   margin-bottom: 16px;
 }
+.tt-form-privacy {
+  margin: 16px 0 0;
+}
 .tt-form-actions {
   display: flex;
   gap: 10px;
@@ -1649,6 +1652,246 @@ code {
   font-size: 0.86rem;
   margin: 16px 6px 0;
 }
+/* Aviso de cookies y enlaces legales bajo la tarjeta del ingreso. */
+.tt-login-legal {
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  margin: 12px 6px 0;
+}
+.tt-login-legal p {
+  margin: 0 0 6px;
+}
+.tt-login-legal p:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: 0;
+}
+.tt-login-legal a {
+  color: var(--tt-white);
+  font-weight: 600;
+  /* Zona de toque cómoda en celular sin agrandar el texto. */
+  padding: 6px 0;
+}
+.tt-login-legal a:hover {
+  color: var(--tt-cyan);
+}
+.tt-login-legal a:focus-visible {
+  outline: 3px solid var(--tt-cyan);
+  outline-offset: 2px;
+}
+
+/* ---------- Páginas legales (/legal/...) ---------- */
+.tt-legal {
+  min-height: 100vh;
+  background: var(--tt-surface);
+}
+.tt-legal-top {
+  background: var(--tt-blue);
+  color: var(--tt-white);
+}
+.tt-legal-top-inner {
+  max-width: 940px;
+  margin: 0 auto;
+  min-height: var(--tt-topbar-h);
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tt-legal-brand,
+.tt-legal-back {
+  color: var(--tt-white);
+  font-weight: 700;
+  text-decoration: none;
+}
+.tt-legal-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.tt-legal-brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tt-legal-back {
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 999px;
+  padding: 8px 16px;
+  flex: none;
+}
+.tt-legal-brand:hover,
+.tt-legal-back:hover {
+  color: var(--tt-white);
+}
+.tt-legal-back:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.tt-legal-brand:focus-visible,
+.tt-legal-back:focus-visible,
+.tt-legal-nav a:focus-visible {
+  outline: 3px solid var(--tt-cyan);
+  outline-offset: 2px;
+}
+.tt-legal-main {
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 22px 20px 64px;
+}
+.tt-legal-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.tt-legal-nav a {
+  background: var(--tt-white);
+  border: 1px solid var(--tt-border);
+  border-radius: 999px;
+  color: var(--tt-blue);
+  font-weight: 600;
+  padding: 8px 16px;
+  text-decoration: none;
+}
+.tt-legal-nav a.is-active {
+  background: var(--tt-blue);
+  border-color: var(--tt-blue);
+  color: var(--tt-white);
+}
+.tt-legal-doc {
+  background: var(--tt-white);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius);
+  box-shadow: var(--tt-shadow);
+  padding: 28px 32px 32px;
+  line-height: 1.6;
+}
+.tt-legal-doc h1 {
+  color: var(--tt-blue);
+  font-size: 1.7rem;
+  margin: 0 0 12px;
+}
+.tt-legal-doc h2 {
+  font-size: 1.15rem;
+  margin: 28px 0 8px;
+}
+.tt-legal-doc h3 {
+  font-size: 1rem;
+  margin: 18px 0 6px;
+}
+.tt-legal-doc p,
+.tt-legal-doc ul {
+  margin: 0 0 12px;
+}
+.tt-legal-doc ul {
+  padding-left: 22px;
+}
+.tt-legal-doc li {
+  margin-bottom: 4px;
+}
+.tt-legal-lead {
+  color: var(--tt-muted);
+  font-size: 1.04rem;
+}
+.tt-legal-pending {
+  background: var(--tt-amber-tint);
+  border-left: 4px solid var(--tt-amber);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+}
+.tt-legal-data {
+  margin: 0 0 12px;
+  border: 1px solid var(--tt-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.tt-legal-data > div {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 4px 16px;
+  padding: 10px 16px;
+}
+.tt-legal-data > div + div {
+  border-top: 1px solid var(--tt-border);
+}
+.tt-legal-data dt {
+  color: var(--tt-muted);
+  font-weight: 600;
+}
+.tt-legal-data dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tt-legal-table-wrap {
+  border: 1px solid var(--tt-border);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.tt-legal-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.tt-legal-table th,
+.tt-legal-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 10px 14px;
+}
+.tt-legal-table th {
+  background: var(--tt-blue-tint);
+  font-size: 0.9rem;
+}
+.tt-legal-table tbody tr + tr td {
+  border-top: 1px solid var(--tt-border);
+}
+@media (max-width: 860px) {
+  .tt-legal-main {
+    padding: 16px 12px 48px;
+  }
+  .tt-legal-doc {
+    padding: 20px 16px 24px;
+  }
+  .tt-legal-doc h1 {
+    font-size: 1.4rem;
+  }
+  .tt-legal-data > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* La tabla de cookies pasa a tarjetas, como las demás tablas en celular. */
+  .tt-legal-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .tt-legal-table tr,
+  .tt-legal-table td {
+    display: block;
+  }
+  .tt-legal-table td {
+    padding: 4px 14px;
+  }
+  .tt-legal-table td:first-child {
+    padding-top: 12px;
+  }
+  .tt-legal-table td:last-child {
+    padding-bottom: 12px;
+  }
+  .tt-legal-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--tt-muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+}
 
 /* ---------- Mesa de ayuda (pantalla de ingreso) ---------- */
 .tt-helpdesk {
@@ -1677,118 +1920,14 @@ code {
   color: var(--tt-text);
 }
 
-/* ---------- Verificación en dos pasos ---------- */
-.ui.form .field > .ui.input > input.tt-mfa-input {
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: 0.3em;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.tt-mfa-links {
+/* ---------- Enlaces al pie de los formularios sin sesión ---------- */
+.tt-auth-links {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px 16px;
   margin-top: 6px;
   font-size: 0.92rem;
-}
-.tt-mfa-steps {
-  margin: 0 0 16px;
-  padding-left: 1.3em;
-}
-.tt-mfa-steps > li {
-  margin-bottom: 10px;
-  line-height: 1.45;
-}
-.tt-mfa-steps > li::marker {
-  color: var(--tt-blue);
-  font-weight: 800;
-}
-/* El QR siempre sobre blanco y con margen, para que el celular lo lea. */
-.tt-mfa-qr {
-  display: flex;
-  justify-content: center;
-  margin: 12px 0 8px;
-}
-.tt-mfa-qr > img {
-  background: var(--tt-white);
-  padding: 8px;
-  border: 1px solid var(--tt-border);
-  border-radius: 12px;
-  width: 228px;
-  height: 228px;
-  image-rendering: pixelated;
-}
-.tt-mfa-manual {
-  margin-top: 6px;
-  font-size: 0.92rem;
-}
-.tt-mfa-manual > summary {
-  cursor: pointer;
-  color: var(--tt-blue);
-  font-weight: 700;
-}
-.tt-mfa-manual > p {
-  margin: 8px 0;
-  color: var(--tt-muted);
-}
-.tt-mfa-secret {
-  display: block;
-  margin: 0 0 8px;
-  padding: 8px 10px;
-  font-size: 1rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  word-break: break-all;
-  background: var(--tt-surface);
-  user-select: all;
-}
-.tt-mfa-codes {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0 0 12px;
-  padding: 14px;
-  list-style: none;
-  background: var(--tt-surface);
-  border: 1px solid var(--tt-border);
-  border-radius: 12px;
-}
-.tt-mfa-codes code {
-  display: block;
-  text-align: center;
-  font-size: 1.05rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  background: var(--tt-white);
-  padding: 6px 4px;
-}
-.tt-mfa-codes-actions {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 14px;
-}
-.ui.checkbox.tt-mfa-saved {
-  display: block;
-  margin-bottom: 14px;
-}
-.tt-mfa-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-}
-.tt-mfa-toggle .ui.toggle.checkbox input:checked ~ label::before,
-.tt-mfa-toggle .ui.toggle.checkbox input:checked:focus ~ label::before {
-  background-color: var(--tt-blue) !important;
-}
-.tt-mfa-on {
-  font-weight: 700;
-  color: var(--tt-blue);
-}
-.tt-mfa-off {
-  color: var(--tt-muted);
 }
 @media (max-width: 860px) {
   .tt-segmented {

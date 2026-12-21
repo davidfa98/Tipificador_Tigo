@@ -19,7 +19,6 @@ import (
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/httpx"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/pii"
 	"github.com/davidfa98/Tipificador_Tigo/services/shared/ratelimit"
-	"github.com/davidfa98/Tipificador_Tigo/services/shared/totp"
 )
 
 // Autogestión de contraseña y desbloqueo desde el ingreso.
@@ -45,9 +44,12 @@ import (
 //   - Límite de PASSWORD_RESET_PER_HOUR (3) solicitudes por cédula y de
 //     PASSWORD_RESET_IP_PER_HOUR (20) por dirección IP en una hora. Se cuenta
 //     en la base, así que vale para todas las copias del servicio.
-//   - La contraseña nueva cumple las mismas reglas de siempre. Quien tiene
-//     enrolada la verificación en dos pasos debe dar además el código de su
-//     app: el correo solo no alcanza para entrar a su cuenta.
+//   - Antes de tocar la base, un tope en memoria por dirección IP
+//     (PASSWORD_RESET_REQUESTS_PER_MINUTE, 10): la ruta es pública y cada
+//     solicitud abre una transacción y deja un renglón en la auditoría, así
+//     que sin él cualquiera podía ocupar las conexiones del ingreso y llenar
+//     la tabla con solo repetir la llamada.
+//   - La contraseña nueva cumple las mismas reglas de siempre.
 //   - Al cambiarla se cierran todas las sesiones del usuario y se levanta el
 //     bloqueo por intentos fallidos. No se envía un correo de confirmación: la
 //     pantalla ya lo confirma y el cambio queda en la auditoría.
@@ -59,6 +61,8 @@ import (
 // único correo de este flujo: uno por solicitud.
 
 // Acciones de la auditoría. Deben coincidir con password_reset_audit_accion_chk.
+// La restricción admite además VERIFICACION_FALLIDA, que ya no se escribe (la
+// verificación en dos pasos se retiró) pero puede estar en filas anteriores.
 const (
 	resetSolicitud      = "SOLICITUD"
 	resetLimite         = "SOLICITUD_LIMITE"
@@ -68,7 +72,6 @@ const (
 	resetSinUsuario     = "SIN_USUARIO"
 	resetInactivo       = "USUARIO_INACTIVO"
 	resetEnlaceInvalido = "ENLACE_INVALIDO"
-	resetMFAFallida     = "VERIFICACION_FALLIDA"
 	resetCambiada       = "CONTRASENA_CAMBIADA"
 	resetDesbloqueada   = "CUENTA_DESBLOQUEADA"
 )
@@ -86,12 +89,12 @@ type passwordReset struct {
 	ttl time.Duration
 	// perCedula y perIP son los topes de solicitudes en una hora.
 	perCedula, perIP int
-	// mfaAttempts es cuántos códigos de verificación errados aguanta un enlace
-	// antes de anularse.
-	mfaAttempts int
 	// attempts limita, por dirección IP, las comprobaciones y los usos de
 	// enlaces: nadie puede probar tokens en masa.
 	attempts *ratelimit.Limiter
+	// requests limita, por dirección IP y en memoria, las solicitudes de
+	// enlace antes de consultar la base.
+	requests *ratelimit.Limiter
 	// async ejecuta lo que ocurre después de responder. Las pruebas lo
 	// reemplazan para esperar a que termine.
 	async func(func())
@@ -99,12 +102,12 @@ type passwordReset struct {
 
 func newPasswordReset() *passwordReset {
 	return &passwordReset{
-		ttl:         config.Minutes("PASSWORD_RESET_MINUTES", 15),
-		perCedula:   config.Int("PASSWORD_RESET_PER_HOUR", 3),
-		perIP:       config.Int("PASSWORD_RESET_IP_PER_HOUR", 20),
-		mfaAttempts: 5,
-		attempts:    ratelimit.New(config.Int("PASSWORD_RESET_ATTEMPTS_PER_MINUTE", 20), time.Minute),
-		async:       func(f func()) { go f() },
+		ttl:       config.Minutes("PASSWORD_RESET_MINUTES", 15),
+		perCedula: config.Int("PASSWORD_RESET_PER_HOUR", 3),
+		perIP:     config.Int("PASSWORD_RESET_IP_PER_HOUR", 20),
+		attempts:  ratelimit.New(config.Int("PASSWORD_RESET_ATTEMPTS_PER_MINUTE", 20), time.Minute),
+		requests:  ratelimit.New(config.Int("PASSWORD_RESET_REQUESTS_PER_MINUTE", 10), time.Minute),
+		async:     func(f func()) { go f() },
 	}
 }
 
@@ -186,6 +189,13 @@ func (a *app) publicPost(w http.ResponseWriter, r *http.Request, limit bool) (st
 func (a *app) handlePasswordForgot(w http.ResponseWriter, r *http.Request) {
 	ip, ok := a.publicPost(w, r, false)
 	if !ok {
+		return
+	}
+	// El tope por minuto va antes de leer el cuerpo y de tocar la base. Solo
+	// depende de la dirección, no de la cédula: no dice nada de quién existe.
+	if !a.resets.requests.Allow(ip) {
+		w.Header().Set("Retry-After", "60")
+		httpx.Error(w, http.StatusTooManyRequests, "too_many_requests", "Demasiados intentos. Espera un minuto e intenta de nuevo.")
 		return
 	}
 	var in struct {
@@ -416,7 +426,6 @@ func renderResetMail(nombre, link string, ttl time.Duration) (mailMessage, error
 			"plataforma de Gestión de Cancelaciones.",
 		Parrafos: []string{
 			fmt.Sprintf("El enlace sirve una sola vez y vence en %d minutos. Si pides otro, este deja de funcionar.", mins),
-			"Si tienes activa la verificación en dos pasos, ten a la mano el código de tu app.",
 		},
 		Boton:      link,
 		BotonTexto: "Crear mi contraseña nueva",
@@ -427,18 +436,13 @@ func renderResetMail(nombre, link string, ttl time.Duration) (mailMessage, error
 
 // resetLink es un enlace vigente con los datos de su cuenta.
 type resetLink struct {
-	ID          int64
-	UserID      int64
-	Username    string
-	FullName    string
-	MFASecret   *string
-	MFAEnrolled bool
-	Locked      bool
-	ExpiresAt   time.Time
+	ID        int64
+	UserID    int64
+	Username  string
+	FullName  string
+	Locked    bool
+	ExpiresAt time.Time
 }
-
-// needsMFA dice si para usar el enlace hay que dar el código de la app.
-func (l resetLink) needsMFA() bool { return l.MFAEnrolled && l.MFASecret != nil }
 
 // loadResetLink busca un enlace vigente por su token: sin usar, sin anular,
 // sin vencer y de una cuenta activa. Cualquier otro caso es pgx.ErrNoRows:
@@ -449,12 +453,12 @@ func (a *app) loadResetLink(ctx context.Context, token string) (resetLink, error
 		return l, pgx.ErrNoRows
 	}
 	err := a.pool.QueryRow(ctx, `
-		SELECT pr.id, u.id, u.username, u.full_name, u.mfa_secret, u.mfa_enrolled_at IS NOT NULL,
+		SELECT pr.id, u.id, u.username, u.full_name,
 		       (u.locked_until IS NOT NULL AND u.locked_until > now()), pr.expires_at
 		  FROM password_resets pr JOIN users u ON u.id = pr.user_id
 		 WHERE pr.token_hash = $1 AND pr.used_at IS NULL AND pr.revoked_at IS NULL
 		   AND pr.expires_at > now() AND u.is_active`, hashToken(token)).
-		Scan(&l.ID, &l.UserID, &l.Username, &l.FullName, &l.MFASecret, &l.MFAEnrolled, &l.Locked, &l.ExpiresAt)
+		Scan(&l.ID, &l.UserID, &l.Username, &l.FullName, &l.Locked, &l.ExpiresAt)
 	return l, err
 }
 
@@ -463,9 +467,8 @@ func (a *app) invalidResetLink(w http.ResponseWriter, r *http.Request, ip string
 	httpx.Error(w, http.StatusBadRequest, "invalid_reset_token", resetInvalidLink)
 }
 
-// handlePasswordResetValidate dice si un enlace sigue vigente y si pedirá el
-// código de la verificación en dos pasos, para que la pantalla lo muestre. No
-// consume el enlace.
+// handlePasswordResetValidate dice si un enlace sigue vigente, para que la
+// pantalla lo muestre. No consume el enlace.
 func (a *app) handlePasswordResetValidate(w http.ResponseWriter, r *http.Request) {
 	ip, ok := a.publicPost(w, r, true)
 	if !ok {
@@ -487,7 +490,7 @@ func (a *app) handlePasswordResetValidate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"valid": true, "mfa_required": l.needsMFA(), "expires_at": l.ExpiresAt.UTC().Format(time.RFC3339),
+		"valid": true, "expires_at": l.ExpiresAt.UTC().Format(time.RFC3339),
 	})
 }
 
@@ -500,7 +503,6 @@ func (a *app) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Token       string `json:"token"`
 		NewPassword string `json:"new_password"`
-		Code        string `json:"code"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -519,14 +521,6 @@ func (a *app) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 	if msg := governance.ValidatePassword(in.NewPassword, l.Username); msg != "" {
 		httpx.FieldErrors(w, map[string]string{"new_password": msg})
 		return
-	}
-	var step *int64
-	if l.needsMFA() {
-		s, ok := a.resetMFA(w, r, l, in.Code, ip)
-		if !ok {
-			return
-		}
-		step = &s
 	}
 	hash, busy, err := a.passwords.hash(ctx, in.NewPassword)
 	if busy {
@@ -550,22 +544,10 @@ func (a *app) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 		if tag.RowsAffected() == 0 {
 			return pgx.ErrNoRows
 		}
-		if step != nil {
-			// Un código de la app sirve una sola vez, también aquí.
-			tag, err := tx.Exec(ctx, `
-				UPDATE users SET mfa_last_step = $2::bigint
-				 WHERE id = $1::bigint AND (mfa_last_step IS NULL OR mfa_last_step < $2::bigint)`, l.UserID, *step)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() == 0 {
-				return errResetCodeUsed
-			}
-		}
 		if _, err := tx.Exec(ctx, `
 			WITH upd AS (
 				UPDATE users SET password_hash = $2, must_change_password = FALSE, password_changed_at = now(),
-				                 failed_attempts = 0, mfa_failed_attempts = 0, locked_until = NULL
+				                 failed_attempts = 0, locked_until = NULL
 				 WHERE id = $1::bigint)
 			UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1::bigint AND revoked_at IS NULL`,
 			l.UserID, string(hash)); err != nil {
@@ -586,10 +568,6 @@ func (a *app) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, pgx.ErrNoRows):
 		a.invalidResetLink(w, r, ip)
 		return
-	case errors.Is(err, errResetCodeUsed):
-		httpx.Error(w, http.StatusUnauthorized, "mfa_code_used",
-			"Ese código ya se usó. Espera a que la app muestre uno nuevo e intenta de nuevo.")
-		return
 	case err != nil:
 		httpx.Internal(w, r, err)
 		return
@@ -600,59 +578,6 @@ func (a *app) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"message": "Tu contraseña fue cambiada. Ya puedes ingresar con ella.", "unlocked": l.Locked,
 	})
-}
-
-var errResetCodeUsed = errors.New("código de verificación ya usado")
-
-// resetMFA comprueba el código de la app de quien tiene la verificación en dos
-// pasos. Devuelve el paso del código, para marcarlo como usado junto con el
-// cambio. Cada código errado cuenta contra el enlace: al llegar al tope se
-// anula y hay que pedir otro.
-func (a *app) resetMFA(w http.ResponseWriter, r *http.Request, l resetLink, code, ip string) (int64, bool) {
-	ctx := r.Context()
-	if code == "" {
-		httpx.Error(w, http.StatusBadRequest, "mfa_code_required",
-			"Escribe el código de 6 dígitos de tu app de verificación.")
-		return 0, false
-	}
-	valid := false
-	var step int64
-	if totp.LooksLikeCode(code) {
-		plain, err := a.cipher.Decrypt(pii.TOTPSecret, *l.MFASecret)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return 0, false
-		}
-		secret, err := totp.DecodeSecret(plain)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return 0, false
-		}
-		step, valid = totp.Verify(secret, code, time.Now())
-	}
-	if valid {
-		return step, true
-	}
-	var revoked bool
-	err := a.pool.QueryRow(ctx, `
-		UPDATE password_resets
-		   SET intentos = intentos + 1,
-		       revoked_at = CASE WHEN intentos + 1 >= $2::int THEN now() ELSE revoked_at END
-		 WHERE id = $1::bigint
-		RETURNING revoked_at IS NOT NULL`, l.ID, a.resets.mfaAttempts).Scan(&revoked)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return 0, false
-	}
-	a.resetLog(ctx, resetEvent{UserID: &l.UserID, Cedula: l.Username, IP: ip, Accion: resetMFAFallida})
-	if revoked {
-		httpx.Error(w, http.StatusBadRequest, "invalid_reset_token",
-			"Demasiados códigos errados: el enlace dejó de servir. Pide uno nuevo desde la pantalla de ingreso.")
-		return 0, false
-	}
-	httpx.Error(w, http.StatusUnauthorized, "invalid_mfa_code",
-		"El código no es correcto. Revisa la app e intenta de nuevo con el código que se ve ahora.")
-	return 0, false
 }
 
 // cleanupPasswordResets borra los enlaces viejos. La auditoría se conserva.

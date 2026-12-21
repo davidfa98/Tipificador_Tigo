@@ -741,16 +741,18 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 		return nil, err
 	}
 
-	// 8. Gestiones por agente. El JOIN con solicitudes solo se usa cuando hay
-	// que filtrar por tienda, regional, entidad o producto; sin filtro se lee
-	// únicamente el historial. Con filtro por entidad salen los asesores que
+	// 8. Gestiones por agente. Con filtro por entidad salen los asesores que
 	// la atienden (los de esa entidad y, si Mixto está activado, los Mixto) y
 	// los que tengan gestiones en ella.
-	histFrom := `gestion_historial h`
-	if lim.tienda != nil || lim.entidad != nil || lim.regional != nil || lim.producto != nil ||
-		lim.entidadCall != nil || lim.motivoEsc != nil {
-		histFrom = `gestion_historial h JOIN solicitudes_cancelacion sh ON sh.id = h.solicitud_id AND ` + inScope("sh.")
-	}
+	//
+	// El historial del rango se recorre una sola vez (subconsulta h): de ahí
+	// salen los cierres, los seguimientos, las tomas y, de las tomas nuevas,
+	// cuántas fueron a tiempo. Antes eran dos recorridos del mismo rango, cada
+	// uno cruzado con las solicitudes, y era la consulta más cara del informe.
+	// El cruce con la solicitud hace falta siempre: da el alcance y la fecha
+	// de registro contra la que se mide la toma. Todo registro del historial
+	// tiene su solicitud (llave foránea obligatoria), así que sin filtros el
+	// cruce no descarta nada y los números son los mismos.
 	if err := queryRows(ctx, a, "por agente", `
 		SELECT u.id, u.full_name, u.is_active,
 		       CASE WHEN u.role = 'ASESOR_CALL' THEN u.entidad_id END,
@@ -758,7 +760,7 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 		       ec.label,
 		       COALESCE(h.cierres, 0), COALESCE(h.seguimientos, 0), COALESCE(h.tomadas, 0),
 		       COALESCE(s.en_gestion, 0), COALESCE(s.retomar, 0), g.promedio,
-		       COALESCE(n.a_tiempo, 0), COALESCE(n.nuevas, 0)
+		       COALESCE(h.a_tiempo, 0), COALESCE(h.nuevas, 0)
 		  FROM users u
 		  LEFT JOIN catalog_items e ON e.id = u.entidad_id
 		  LEFT JOIN catalog_items ec ON ec.id = u.entidad_call_id
@@ -766,8 +768,12 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 		        SELECT h.agent_id,
 		               count(*) FILTER (WHERE h.accion = 'CIERRE') AS cierres,
 		               count(*) FILTER (WHERE h.accion = 'SEGUIMIENTO') AS seguimientos,
-		               count(*) FILTER (WHERE h.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA', 'RETOMA')) AS tomadas
-		          FROM `+histFrom+`
+		               count(*) FILTER (WHERE h.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA', 'RETOMA')) AS tomadas,
+		               count(*) FILTER (WHERE h.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA')) AS nuevas,
+		               count(*) FILTER (WHERE h.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA')
+		                                  AND h.created_at - sh.created_at <= @ns::interval) AS a_tiempo
+		          FROM gestion_historial h
+		          JOIN solicitudes_cancelacion sh ON sh.id = h.solicitud_id AND `+inScope("sh.")+`
 		         WHERE `+inRange("h.created_at")+`
 		           AND h.accion IN ('CIERRE', 'SEGUIMIENTO', 'TOMA_MANUAL', 'TOMA_AUTOMATICA', 'RETOMA')
 		         GROUP BY h.agent_id) h ON h.agent_id = u.id
@@ -783,12 +789,6 @@ func (a *app) buildDashboard(ctx context.Context, rng string, since time.Time, u
 		          FROM solicitudes_cancelacion
 		         WHERE `+inRange("managed_at")+` AND assigned_at IS NOT NULL AND `+inScope("")+`
 		         GROUP BY assigned_agent_id) g ON g.assigned_agent_id = u.id
-		  LEFT JOIN (
-		        SELECT hn.agent_id, count(*) AS nuevas,
-		               count(*) FILTER (WHERE hn.created_at - sn.created_at <= @ns::interval) AS a_tiempo
-		          FROM gestion_historial hn JOIN solicitudes_cancelacion sn ON sn.id = hn.solicitud_id AND `+inScope("sn.")+`
-		         WHERE `+inRange("hn.created_at")+` AND hn.accion IN ('TOMA_MANUAL', 'TOMA_AUTOMATICA')
-		         GROUP BY hn.agent_id) n ON n.agent_id = u.id
 		 WHERE (@entidad_call::bigint IS NULL OR u.entidad_call_id = @entidad_call::bigint)
 		   AND ((u.role = 'ASESOR_CALL'
 		         AND (h.agent_id IS NOT NULL OR s.assigned_agent_id IS NOT NULL

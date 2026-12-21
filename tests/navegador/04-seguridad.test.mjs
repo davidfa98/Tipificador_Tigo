@@ -13,7 +13,8 @@ before(async () => {
 }, { timeout: 60_000 });
 after(() => browser?.close());
 
-const enlaces = (page) => page.evaluate(() => [...new Set([...document.querySelectorAll('a[href^="/"]')].map((a) => a.getAttribute('href')))].filter((h) => h !== '/').sort());
+// Las páginas legales son públicas y no dependen del rol: no cuentan como módulo.
+const enlaces = (page) => page.evaluate(() => [...new Set([...document.querySelectorAll('a[href^="/"]')].map((a) => a.getAttribute('href')))].filter((h) => h !== '/' && !h.startsWith('/legal/')).sort());
 
 test('el asesor de tienda no ve Gestión, ni por el menú ni por la dirección', async () => {
   const context = await contexto(browser, { userKey: 'asesorTiendaBogota' });
@@ -54,7 +55,7 @@ test('el Supervisor Call crea y consulta asesores de su entidad, sin editarlos n
   const context = await contexto(browser, { userKey: 'supCallTigo' });
   const { page } = await pagina(context);
   const ajenas = [];
-  page.on('request', (r) => /\/api\/(mesa-ayuda\/bandeja|permissions|mfa\/(settings|users|audit)|queue|gestion)/.test(r.url()) && ajenas.push(r.url()));
+  page.on('request', (r) => /\/api\/(mesa-ayuda\/bandeja|permissions|queue|gestion)/.test(r.url()) && ajenas.push(r.url()));
   await page.goto(`${BASE}/informes`);
   await page.getByText('Informes de operación').waitFor();
   assert.deepEqual(await enlaces(page), ['/busqueda', '/informes', '/usuarios']);
@@ -65,7 +66,7 @@ test('el Supervisor Call crea y consulta asesores de su entidad, sin editarlos n
   await page.goto(`${BASE}/usuarios`);
   await page.getByRole('button', { name: 'Nuevo usuario' }).waitFor();
   await page.locator('table tbody tr').first().waitFor();
-  // Solo la lista: ni Mesa de ayuda, ni permisos, ni verificación en dos pasos.
+  // Solo la lista: ni Mesa de ayuda ni permisos.
   assert.equal(await page.getByRole('tab').count(), 0);
   // La lista es de consulta: sin Editar, Restablecer contraseña ni Desactivar.
   for (const accion of ['Editar', 'Restablecer contraseña', 'Desactivar', 'Activar']) {
@@ -92,7 +93,7 @@ test('el Back de Accesos solo ve Usuarios, y desde ahí crea supervisores y ases
   const context = await contexto(browser, { userKey: 'back' });
   const { page } = await pagina(context);
   const ajenas = [];
-  page.on('request', (r) => /\/api\/(queue|gestion|search|reports|permissions|mfa\/(settings|users|audit))/.test(r.url()) && ajenas.push(r.url()));
+  page.on('request', (r) => /\/api\/(queue|gestion|search|reports|permissions)/.test(r.url()) && ajenas.push(r.url()));
   await page.goto(`${BASE}/`);
   await page.waitForURL('**/usuarios');
   await page.getByRole('button', { name: 'Nuevo usuario' }).waitFor();
@@ -102,7 +103,7 @@ test('el Back de Accesos solo ve Usuarios, y desde ahí crea supervisores y ases
     await page.waitForURL('**/usuarios');
   }
   // La lista de usuarios y la bandeja de la mesa de ayuda: sin Roles y
-  // permisos ni Verificación en dos pasos.
+  // permisos.
   await page.getByRole('button', { name: 'Nuevo usuario' }).waitFor();
   assert.deepEqual(await page.getByRole('tab').allInnerTexts(), ['Usuarios', 'Mesa de ayuda']);
   // El formulario ofrece los cuatro roles de la operación y deja elegir entidad o regional.

@@ -45,11 +45,6 @@ type Field string
 const (
 	Document Field = "doc"
 	Phone    Field = "tel"
-	// TOTPSecret es el secreto de la verificación en dos pasos de un usuario.
-	TOTPSecret Field = "totp"
-	// BackupCode es un código de respaldo de la verificación en dos pasos. Solo
-	// se guarda su huella.
-	BackupCode Field = "mfa_backup"
 	// Email es un correo electrónico: el que registra cada usuario y que la
 	// mesa de ayuda copia a sus casos para avisarle.
 	Email Field = "correo"

@@ -32,15 +32,12 @@ import (
 //   - Atender pone el caso EN_PROCESO a nombre de quien lo toma, para que los
 //     demás lo vean. Si ya lo tiene otra persona responde 409.
 //   - Desde el caso se restablece la contraseña (eso también quita el
-//     bloqueo) o se reinicia la verificación en dos pasos. Solo de una cuenta
-//     activa que quien atiende administra (auth.CanManageRole), nunca la
-//     propia y solo con el caso abierto. Así el Back de Accesos puede
-//     reiniciar la verificación de supervisores y asesores, pero solo cuando
-//     la persona la pidió por la mesa de ayuda.
+//     bloqueo). Solo de una cuenta activa que quien atiende administra
+//     (auth.CanManageRole), nunca la propia y solo con el caso abierto.
 //   - Cerrar (RESUELTO o DESCARTADO) pide una nota, que le llega a la persona
-//     en el aviso de cierre (mesa_ayuda_correo.go). Restablecer, reiniciar y
-//     cerrar los puede hacer cualquiera de ellos aunque otra persona tenga el
-//     caso, para que nunca quede atascado.
+//     en el aviso de cierre (mesa_ayuda_correo.go). Restablecer y cerrar los
+//     puede hacer cualquiera de ellos aunque otra persona tenga el caso, para
+//     que nunca quede atascado.
 //   - Un caso cerrado no se reabre. Si la persona vuelve a escribir con el
 //     mismo motivo, entra como caso nuevo.
 const (
@@ -110,8 +107,6 @@ type helpDeskAccount struct {
 	IsActive      *bool      `json:"is_active,omitempty"`
 	Locked        *bool      `json:"locked,omitempty"`
 	MustChange    *bool      `json:"must_change_password,omitempty"`
-	MFARequired   *bool      `json:"mfa_required,omitempty"`
-	MFAEnrolled   *bool      `json:"mfa_enrolled,omitempty"`
 	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
 }
 
@@ -127,19 +122,17 @@ type helpDeskAccountRow struct {
 	IsActive    *bool
 	Locked      *bool
 	MustChange  *bool
-	MFAEnrolled *bool
-	MFARequired *bool
 	LastLoginAt *time.Time
 }
 
 // helpDeskCaseSelect lee los casos con quien los atiende y la cuenta de la
-// cédula. $1 son los roles que exigen la verificación por defecto.
-var helpDeskCaseSelect = `
+// cédula.
+const helpDeskCaseSelect = `
 SELECT c.id, c.motivo, c.cedula, c.nombre, c.telefono_contacto, c.detalle, c.estado, c.reintentos,
        c.ultimo_intento_at, c.created_at, c.atendido_por_user_id, ap.full_name, c.atendido_at, c.nota_atencion,
        u.id, u.full_name, u.role, t.label, r.label, e.label, u.is_active,
        (u.locked_until IS NOT NULL AND u.locked_until > now()), u.must_change_password,
-       u.mfa_enrolled_at IS NOT NULL, ` + mfaRequiredExpr("$1") + `, u.last_login_at,
+       u.last_login_at,
        c.correo,
        (SELECT coalesce(json_agg(json_build_object('tipo', m.tipo, 'estado', m.estado,
                                                    'enviado_at', m.enviado_at, 'error', m.error)
@@ -148,7 +141,6 @@ SELECT c.id, c.motivo, c.cedula, c.nombre, c.telefono_contacto, c.detalle, c.est
   FROM mesa_ayuda_casos c
   LEFT JOIN users ap ON ap.id = c.atendido_por_user_id
   LEFT JOIN users u ON u.username = c.cedula
-  LEFT JOIN mfa_role_settings s ON s.role = u.role
   LEFT JOIN catalog_items t ON t.id = u.tienda_id
   LEFT JOIN catalog_items r ON r.id = t.parent_id
   LEFT JOIN catalog_items e ON e.id = u.entidad_id `
@@ -160,7 +152,7 @@ func (a *app) scanHelpDeskCase(row pgx.Row) (helpDeskCaseView, helpDeskAccountRo
 	err := row.Scan(&v.ID, &v.Motivo, &v.Cedula, &v.Nombre, &v.Telefono, &v.Detalle, &v.Estado, &v.Reintentos,
 		&v.UltimoIntentoAt, &v.CreatedAt, &v.AtendidoPorID, &v.AtendidoPor, &v.AtendidoAt, &v.Nota,
 		&u.ID, &u.FullName, &u.Role, &u.Tienda, &u.Regional, &u.Entidad, &u.IsActive,
-		&u.Locked, &u.MustChange, &u.MFAEnrolled, &u.MFARequired, &u.LastLoginAt, &v.Correo, &v.Avisos)
+		&u.Locked, &u.MustChange, &u.LastLoginAt, &v.Correo, &v.Avisos)
 	if err != nil {
 		return v, u, err
 	}
@@ -194,14 +186,19 @@ func presentHelpDeskCase(c *auth.Claims, v helpDeskCaseView, u helpDeskAccountRo
 		acc.Administrable = true
 		acc.ID, acc.FullName, acc.Tienda, acc.Regional = u.ID, u.FullName, u.Tienda, u.Regional
 		acc.Entidad, acc.IsActive, acc.Locked, acc.MustChange = u.Entidad, u.IsActive, u.Locked, u.MustChange
-		acc.MFARequired, acc.MFAEnrolled, acc.LastLoginAt = u.MFARequired, u.MFAEnrolled, u.LastLoginAt
+		acc.LastLoginAt = u.LastLoginAt
 	}
 	v.Cuenta = acc
 	return v
 }
 
+// helpDeskLabels son los textos de los motivos: los que ofrece el formulario
+// y los retirados, que siguen apareciendo en los casos que ya existían.
 func (a *app) helpDeskLabels() map[string]string {
 	labels := map[string]string{}
+	for code, label := range helpDeskRetiredReasons {
+		labels[code] = label
+	}
 	for _, m := range a.helpDeskReasons() {
 		labels[m.Code] = m.Label
 	}
@@ -229,7 +226,6 @@ func (a *app) routesHelpDeskTray(mux *http.ServeMux) {
 	mux.Handle("GET /api/mesa-ayuda/bandeja", tray(a.handleHelpDeskTray))
 	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/atender", tray(a.handleHelpDeskTake))
 	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/restablecer-contrasena", tray(a.handleHelpDeskResetPassword))
-	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/reiniciar-verificacion", tray(a.handleHelpDeskResetMFA))
 	mux.Handle("POST /api/mesa-ayuda/bandeja/{id}/cerrar", tray(a.handleHelpDeskClose))
 }
 
@@ -267,9 +263,9 @@ func (a *app) handleHelpDeskTray(w http.ResponseWriter, r *http.Request) {
 	offset := int64(page-1) * int64(pageSize)
 	if offset < total {
 		rows, err := a.pool.Query(ctx, helpDeskCaseSelect+`
-			 WHERE c.estado = ANY($2::text[])
+			 WHERE c.estado = ANY($1::text[])
 			 ORDER BY `+order+`
-			 LIMIT $3::int OFFSET $4::bigint`, mfaDefaultRequired, estados, pageSize, offset)
+			 LIMIT $2::int OFFSET $3::bigint`, estados, pageSize, offset)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
@@ -300,11 +296,11 @@ func (a *app) handleHelpDeskTray(w http.ResponseWriter, r *http.Request) {
 // loadHelpDeskCase lee un caso. Con lock, lo bloquea hasta el final de tx
 // para que nadie lo cierre mientras se atiende.
 func (a *app) loadHelpDeskCase(ctx context.Context, q pgx.Tx, id int64, lock bool) (helpDeskCaseView, helpDeskAccountRow, error) {
-	sql := helpDeskCaseSelect + `WHERE c.id = $2::bigint`
+	sql := helpDeskCaseSelect + `WHERE c.id = $1::bigint`
 	if lock {
 		sql += ` FOR UPDATE OF c`
 	}
-	return a.scanHelpDeskCase(q.QueryRow(ctx, sql, mfaDefaultRequired, id))
+	return a.scanHelpDeskCase(q.QueryRow(ctx, sql, id))
 }
 
 // helpDeskProblem es una respuesta de error de la bandeja.
@@ -394,7 +390,7 @@ func (a *app) helpDeskFailed(w http.ResponseWriter, r *http.Request, err error) 
 // con extra.
 func (a *app) respondHelpDeskCase(w http.ResponseWriter, r *http.Request, id int64, extra map[string]any) {
 	ctx := r.Context()
-	v, u, err := a.scanHelpDeskCase(a.pool.QueryRow(ctx, helpDeskCaseSelect+`WHERE c.id = $2::bigint`, mfaDefaultRequired, id))
+	v, u, err := a.scanHelpDeskCase(a.pool.QueryRow(ctx, helpDeskCaseSelect+`WHERE c.id = $1::bigint`, id))
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -441,25 +437,6 @@ func (a *app) handleHelpDeskResetPassword(w http.ResponseWriter, r *http.Request
 		return map[string]any{"username": v.Cedula, "temporary_password": password}, nil
 	})
 	// Las sesiones cerradas dejan de valer de inmediato.
-	a.sessions.Forget()
-}
-
-// handleHelpDeskResetMFA reinicia la verificación en dos pasos de la cuenta
-// del caso. Queda en el historial de la verificación con el número del caso.
-func (a *app) handleHelpDeskResetMFA(w http.ResponseWriter, r *http.Request) {
-	c := auth.From(r.Context())
-	a.attendCase(w, r, true, func(tx pgx.Tx, v helpDeskCaseView, u helpDeskAccountRow) (map[string]any, error) {
-		err := resetMFA(r.Context(), tx, mfaResetRequest{
-			Actor: c.UserID, Target: *u.ID, Role: *u.Role,
-			Enrolled: u.MFAEnrolled != nil && *u.MFAEnrolled,
-			Origen:   fmt.Sprintf("caso %d de la mesa de ayuda", v.ID), IP: httpx.ClientIP(r),
-		})
-		if err != nil {
-			return nil, err
-		}
-		slog.Info("mesa de ayuda: verificación en dos pasos reiniciada", "caso", v.ID, "por", c.UserID, "usuario", *u.ID)
-		return nil, nil
-	})
 	a.sessions.Forget()
 }
 

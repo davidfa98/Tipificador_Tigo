@@ -481,103 +481,8 @@ $$`,
 	Done: `SELECT to_regclass('solicitudes_nombre_idx') IS NULL`,
 }
 
-// TwoStepVerification crea lo que necesita la verificación en dos pasos con
-// una app autenticadora (TOTP):
-//
-//   - En users: el secreto TOTP cifrado (enc:v1:..., con DATA_ENCRYPTION_KEY),
-//     cuándo se enroló, el último paso de 30 segundos usado (para que un
-//     código no sirva dos veces) y los códigos errados seguidos.
-//   - mfa_role_settings: si cada rol la exige. Al inicio, obligatoria para el
-//     Administrador y el Líder. La del Administrador no se puede apagar, ni
-//     siquiera desde SQL.
-//   - mfa_exclusions: usuarios a quienes no se les pide aunque su rol la exija.
-//   - mfa_backup_codes: códigos de respaldo de un solo uso, guardados como
-//     huella (HMAC), nunca en claro.
-//   - mfa_audit: quién hizo qué y cuándo.
-//
-// Solo la usa gateway-auth-service.
-var TwoStepVerification = Step{
-	Name: "verificación en dos pasos",
-	SQL: `DO $$
-BEGIN
-  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
-  PERFORM set_config('lock_timeout', '5s', true);
-  ALTER TABLE users
-    ADD COLUMN IF NOT EXISTS mfa_secret          TEXT,
-    ADD COLUMN IF NOT EXISTS mfa_enrolled_at     TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS mfa_last_step       BIGINT,
-    ADD COLUMN IF NOT EXISTS mfa_failed_attempts INTEGER NOT NULL DEFAULT 0;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-     WHERE conname = 'users_mfa_secret_chk' AND conrelid = to_regclass('users')) THEN
-    ALTER TABLE users ADD CONSTRAINT users_mfa_secret_chk CHECK (
-      mfa_secret IS NULL OR mfa_secret ~ '^enc:v1:[A-Za-z0-9_-]{24,}$');
-  END IF;
-  CREATE TABLE IF NOT EXISTS mfa_role_settings (
-    role               TEXT        NOT NULL,
-    required           BOOLEAN     NOT NULL,
-    updated_by_user_id BIGINT      REFERENCES users (id),
-    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_role_settings_pkey PRIMARY KEY (role),
-    CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
-      'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
-      'ASESOR_CALL', 'ASESOR_TIENDA')),
-    CONSTRAINT mfa_role_settings_admin_chk CHECK (role <> 'ADMINISTRADOR' OR required)
-  );
-  CREATE TABLE IF NOT EXISTS mfa_exclusions (
-    user_id          BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    added_by_user_id BIGINT      NOT NULL REFERENCES users (id),
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_exclusions_pkey PRIMARY KEY (user_id)
-  );
-  CREATE TABLE IF NOT EXISTS mfa_backup_codes (
-    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    user_id    BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    code_hash  TEXT        NOT NULL,
-    used_at    TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_backup_codes_user_hash_key UNIQUE (user_id, code_hash)
-  );
-  CREATE TABLE IF NOT EXISTS mfa_audit (
-    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_user_id  BIGINT      NOT NULL REFERENCES users (id),
-    target_user_id BIGINT      REFERENCES users (id),
-    role           TEXT,
-    accion         TEXT        NOT NULL,
-    detalle        TEXT,
-    ip             TEXT,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_audit_accion_chk CHECK (accion IN (
-      'ROL_ACTIVADO', 'ROL_DESACTIVADO', 'EXCLUSION_AGREGADA', 'EXCLUSION_QUITADA',
-      'REINICIO', 'ENROLAMIENTO', 'CODIGO_RESPALDO'))
-  );
-  CREATE INDEX IF NOT EXISTS mfa_audit_created_idx
-    ON mfa_audit (created_at DESC, id DESC);
-  CREATE INDEX IF NOT EXISTS mfa_audit_target_idx
-    ON mfa_audit (target_user_id, created_at DESC) WHERE target_user_id IS NOT NULL;
-  ALTER TABLE mfa_role_settings ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE mfa_exclusions    ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE mfa_backup_codes  ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE mfa_audit         ENABLE ROW LEVEL SECURITY;
-  INSERT INTO mfa_role_settings (role, required) VALUES
-    ('ADMINISTRADOR', TRUE), ('LIDER', TRUE), ('SUPERVISOR_CALL', FALSE),
-    ('SUPERVISOR_TIENDA', FALSE), ('ASESOR_CALL', FALSE), ('ASESOR_TIENDA', FALSE)
-  ON CONFLICT (role) DO NOTHING;
-END
-$$`,
-	Done: `SELECT to_regclass('mfa_role_settings') IS NOT NULL
-	          AND to_regclass('mfa_exclusions') IS NOT NULL
-	          AND to_regclass('mfa_backup_codes') IS NOT NULL
-	          AND to_regclass('mfa_audit_target_idx') IS NOT NULL
-	          AND EXISTS (
-	                SELECT 1 FROM pg_constraint
-	                 WHERE conname = 'users_mfa_secret_chk' AND conrelid = to_regclass('users'))`,
-}
-
 // RoleBack admite en la base el rol Back de Accesos (BACK), dedicado a crear y
-// administrar usuarios: lo agrega a los roles válidos de un usuario y a los
-// de la verificación en dos pasos, donde nace exigida para él, porque quien
-// entrega los accesos de los demás debe entrar con el segundo paso.
+// administrar usuarios: lo agrega a los roles válidos de un usuario.
 //
 // No toca role_permissions: los módulos del Back de Accesos son fijos (solo
 // Usuarios) y, como los del Administrador, no se guardan en la matriz. Tampoco
@@ -585,8 +490,7 @@ $$`,
 // son fijas en el código (auth.Locked): lo guardado se conserva tal cual, por
 // si hay que volver a la versión anterior.
 //
-// Solo lo usa gateway-auth-service, y va después de "verificación en dos
-// pasos", que crea la tabla mfa_role_settings.
+// Solo lo usa gateway-auth-service.
 var RoleBack = Step{
 	Name: "rol Back de Accesos",
 	SQL: `DO $$
@@ -602,29 +506,12 @@ BEGIN
       'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
       'ASESOR_CALL', 'ASESOR_TIENDA'));
   END IF;
-  IF to_regclass('mfa_role_settings') IS NOT NULL THEN
-    IF NOT EXISTS (
-      SELECT 1 FROM pg_constraint
-       WHERE conname = 'mfa_role_settings_role_chk' AND conrelid = to_regclass('mfa_role_settings')
-         AND pg_get_constraintdef(oid) LIKE '%BACK%') THEN
-      ALTER TABLE mfa_role_settings DROP CONSTRAINT IF EXISTS mfa_role_settings_role_chk;
-      ALTER TABLE mfa_role_settings ADD CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
-        'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
-        'ASESOR_CALL', 'ASESOR_TIENDA'));
-    END IF;
-    INSERT INTO mfa_role_settings (role, required) VALUES ('BACK', TRUE)
-    ON CONFLICT (role) DO NOTHING;
-  END IF;
 END
 $$`,
 	Done: `SELECT EXISTS (
 		SELECT 1 FROM pg_constraint
 		 WHERE conname = 'users_role_chk' AND conrelid = to_regclass('users')
-		   AND pg_get_constraintdef(oid) LIKE '%BACK%')
-	   AND (to_regclass('mfa_role_settings') IS NULL OR EXISTS (
-		SELECT 1 FROM pg_constraint
-		 WHERE conname = 'mfa_role_settings_role_chk' AND conrelid = to_regclass('mfa_role_settings')
-		   AND pg_get_constraintdef(oid) LIKE '%BACK%'))`,
+		   AND pg_get_constraintdef(oid) LIKE '%BACK%')`,
 }
 
 // Common son los ajustes que necesitan todos los servicios: los permisos por

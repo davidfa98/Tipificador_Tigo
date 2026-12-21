@@ -46,21 +46,6 @@ export function roleLabel(role: string | null | undefined): string {
   return ROLE_LABEL[role as Role] ?? role;
 }
 
-/** Roles que administran la verificación en dos pasos (en el módulo Usuarios). */
-export function managesMfa(role: Role): boolean {
-  return role === 'ADMINISTRADOR' || role === 'LIDER';
-}
-
-export const MFA_ACCION_LABEL: Record<string, string> = {
-  ROL_ACTIVADO: 'Exigida para el rol',
-  ROL_DESACTIVADO: 'Ya no se exige para el rol',
-  EXCLUSION_AGREGADA: 'Agregado a la lista de exclusión',
-  EXCLUSION_QUITADA: 'Quitado de la lista de exclusión',
-  REINICIO: 'Verificación reiniciada',
-  ENROLAMIENTO: 'Celular enrolado',
-  CODIGO_RESPALDO: 'Ingreso con código de respaldo',
-};
-
 export const ESTADO_LABEL: Record<Estado, string> = {
   PENDIENTE: 'Pendiente',
   EN_GESTION: 'En gestión',

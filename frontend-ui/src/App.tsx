@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Dimmer, Icon, Loader } from 'semantic-ui-react';
 import { Suspense, lazy, useEffect, type ComponentType, type ReactElement } from 'react';
 import { useAuth } from './auth/AuthContext';
@@ -11,6 +11,7 @@ import { RESET_PATH, RestablecerClave } from './pages/RecuperarClave';
 import Formulario from './pages/Formulario';
 import Gestion from './pages/Gestion';
 import Busqueda from './pages/Busqueda';
+import { legalDocFor } from './legal/config';
 
 // Las pantallas de los asesores (Formulario, Gestión y Búsqueda) van en el
 // paquete principal: son el trabajo de todos los días y abren sin pedir nada
@@ -25,6 +26,9 @@ const pages = {
 const Informes = lazy(pages.INFORMES);
 const Usuarios = lazy(pages.USUARIOS);
 const Catalogos = lazy(pages.CATALOGOS);
+// Las páginas legales (datos personales, cookies y condiciones de uso) son
+// públicas y casi nadie las abre: tampoco van en el paquete principal.
+const Legal = lazy(() => import('./pages/Legal'));
 
 /** Baja el código de un módulo antes de que se abra. Los del paquete principal no piden nada. */
 function preload(module: Module | undefined) {
@@ -59,6 +63,7 @@ const cargando = (
 
 export default function App() {
   const { status, user } = useAuth();
+  const { pathname } = useLocation();
 
   // En cuanto hay sesión se bajan, en segundo plano, los módulos del rol:
   // cuando el usuario cambia de pantalla ya están en el navegador.
@@ -80,6 +85,15 @@ export default function App() {
   // El enlace del correo para crear la contraseña se atiende sin sesión, y
   // también si en este navegador quedó una abierta: al cambiarla se cierran todas.
   if (window.location.pathname === RESET_PATH) return <RestablecerClave />;
+  // Las páginas legales se leen con sesión o sin ella, sin esperar a saber si la hay.
+  const legal = legalDocFor(pathname);
+  if (legal) {
+    return (
+      <Suspense fallback={cargando}>
+        <Legal doc={legal} />
+      </Suspense>
+    );
+  }
   if (status === 'loading') return cargando;
   if (status === 'anonymous' || !user) return <Login />;
   // Primer ingreso o contraseña restablecida: no se muestra ningún módulo.
