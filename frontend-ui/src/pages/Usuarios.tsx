@@ -5,6 +5,7 @@ import type { Role, UserView, UsersPage } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
 import { ROLE_LABEL, entidadLabel, formatDateTime, managesMfa, usesEntidad } from '../lib/format';
+import CargarCorreos from './CargarCorreos';
 import MesaAyudaBandeja from './MesaAyudaBandeja';
 import RolesPermisos from './RolesPermisos';
 import VerificacionDosPasos from './VerificacionDosPasos';
@@ -114,6 +115,8 @@ export default function Usuarios() {
   const [credentials, setCredentials] = useState<Credentials | null>(null);
   const [copied, setCopied] = useState(false);
   const [confirmReset, setConfirmReset] = useState<UserView | null>(null);
+  // Carga de correos en bloque: solo quien administra a todos.
+  const [cargarCorreos, setCargarCorreos] = useState(false);
 
   // Edición de un usuario existente. El rol solo lo cambia el Administrador.
   const [editing, setEditing] = useState<UserView | null>(null);
@@ -364,6 +367,12 @@ export default function Usuarios() {
             ))}
           </div>
         )}
+        {tab === 'usuarios' && managesAll && (
+          <Button className="tt-hero-button" onClick={() => setCargarCorreos(true)}>
+            <Icon name="mail" />
+            Cargar correos
+          </Button>
+        )}
         {tab === 'usuarios' && (
           <Button className="tt-hero-button" onClick={openCreate}>
             <Icon name="user plus" />
@@ -371,6 +380,7 @@ export default function Usuarios() {
           </Button>
         )}
       </PageHeader>
+      {managesAll && <CargarCorreos open={cargarCorreos} onClose={() => setCargarCorreos(false)} onDone={load} />}
 
       {tab === 'mesa' && <MesaAyudaBandeja />}
       {isAdmin && tab === 'permisos' && <RolesPermisos />}

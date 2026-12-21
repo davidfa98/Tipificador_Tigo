@@ -46,6 +46,7 @@ const RUTAS = {
     ['POST', '/api/users', {}],
     ['PATCH', '/api/users/999999999', {}],
     ['POST', '/api/users/999999999/reset-password'],
+    ['POST', '/api/users/emails', { rows: [] }],
   ],
   CATALOGOS: [
     ['GET', '/api/catalogs/items?type=TIENDA'],
