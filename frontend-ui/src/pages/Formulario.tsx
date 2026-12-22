@@ -473,8 +473,8 @@ export default function Formulario() {
           {/* Aviso de privacidad en el momento de recoger los datos. El enlace
               abre en otra pestaña para no perder lo que ya se escribió. */}
           <p className="tt-hint tt-form-privacy">
-            Antes de registrar, cuéntale al cliente que sus datos se usan solo para gestionar esta solicitud y que puede
-            consultar la{' '}
+            Antes de registrar, infórmale al cliente que sus datos se guardan para atender esta solicitud y hacerle
+            seguimiento, y que puede consultar la{' '}
             <a href={LEGAL_PATHS.privacidad} target="_blank" rel="noopener noreferrer">
               política de tratamiento de datos
             </a>

@@ -79,6 +79,9 @@ type runner struct {
 	catalogs map[string][]catalogItem
 	created  atomic.Int64
 	closed   atomic.Int64
+	// closedAtEnd son los cierres de closed que se hicieron todos a la vez al
+	// acabarse el tiempo: no cuentan para el ritmo por hora.
+	closedAtEnd atomic.Int64
 }
 
 func main() {
@@ -206,10 +209,11 @@ func (r *runner) run() bool {
 	fmt.Printf("\nRegistradas: %d (%.1f por segundo). Cerradas por call: %d.\n",
 		r.created.Load(), float64(r.created.Load())/elapsed.Seconds(), r.closed.Load())
 	// El ritmo por hora permite comparar la corrida con la meta de la operación
-	// (por ejemplo, 1.000 gestiones por hora).
+	// (por ejemplo, 1.000 gestiones por hora). No cuenta los cierres que se
+	// hacen todos juntos al terminar: inflarían el ritmo.
 	perHour := func(n int64) float64 { return float64(n) / elapsed.Hours() }
 	fmt.Printf("Ritmo de la prueba: %.0f registros por hora y %.0f gestiones por hora.\n",
-		perHour(r.created.Load()), perHour(r.closed.Load()))
+		perHour(r.created.Load()), perHour(r.closed.Load()-r.closedAtEnd.Load()))
 	return r.stats.print(elapsed)
 }
 
@@ -344,6 +348,9 @@ func (r *runner) callWork(ctx context.Context, u *user) {
 		}
 		if status, _ := r.do(u, closeName, http.MethodPost, fmt.Sprintf("/api/gestion/%d/close", id), body, nil); status == http.StatusOK {
 			r.closed.Add(1)
+			if closeName == finalClose {
+				r.closedAtEnd.Add(1)
+			}
 		}
 	}
 }

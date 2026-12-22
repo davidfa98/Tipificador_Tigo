@@ -93,10 +93,11 @@ function Privacidad() {
       <h3>De las personas que usan la plataforma</h3>
       <p>
         Asesores, supervisores, líderes y administradores. Se guardan la cédula (es el usuario de ingreso), el nombre,
-        el correo, el rol, la tienda, regional u operación asignada, la huella cifrada de la contraseña (nunca la
-        contraseña), las sesiones abiertas y el registro de lo que cada persona hace: ingresos, solicitudes registradas,
-        tomas, gestiones y cambios de usuarios o permisos. Al pedir un enlace para la contraseña o escribir a la mesa de
-        ayuda también quedan la dirección IP y, si se deja, el celular de contacto.
+        el correo, el rol, la tienda, regional u operación asignada, la huella de la contraseña (nunca la contraseña),
+        las sesiones, con la fecha, la dirección IP y el navegador desde el que se abren, y el registro de lo que cada
+        persona hace: solicitudes registradas, tomas, gestiones y cambios de permisos. Al pedir un enlace para la
+        contraseña o escribir a la mesa de ayuda quedan además la dirección IP y los datos que se escriban, como el
+        celular de contacto.
       </p>
       <p>Se usan para:</p>
       <ul>
@@ -122,14 +123,13 @@ function Privacidad() {
         La plataforma no pide datos sensibles (salud, datos biométricos, orientación política o religiosa, entre otros)
         ni está dirigida a menores de edad. Quien registra una gestión no debe escribirlos en las observaciones.
       </p>
-      <p>Los datos no se venden ni se usan para publicidad.</p>
+      <p>La plataforma no vende estos datos ni los usa para publicidad.</p>
 
       <h2>3. Autorización</h2>
       <p>
         El tratamiento de datos personales requiere la autorización previa, expresa e informada de su titular, salvo las
-        excepciones de la ley. Esta plataforma no recoge por sí misma la autorización del cliente: el responsable la
-        obtiene y la conserva por sus propios canales, y debe poder demostrarla cuando el titular o la autoridad la
-        pidan.
+        excepciones de la ley. Esta plataforma no recoge por sí misma la autorización del cliente: le corresponde al
+        responsable obtenerla por sus propios canales, a más tardar al recoger los datos, y conservar la prueba.
       </p>
 
       <h2>4. Tus derechos</h2>
@@ -187,9 +187,9 @@ function Privacidad() {
 
       <h2>8. Cuánto tiempo se conservan</h2>
       <p>
-        Los datos se conservan mientras se necesiten para las finalidades de esta página y para cumplir las obligaciones
-        legales y contractuales del responsable. Cumplido ese tiempo se suprimen o se dejan sin datos que identifiquen
-        a la persona.
+        La base de datos está vigente mientras la plataforma se use para las finalidades de esta página. Cada dato se
+        conserva el tiempo razonable y necesario para esas finalidades y para las obligaciones legales y contractuales
+        del responsable, que debe suprimirlo cuando ya no se necesite.
       </p>
 
       <h2>9. Vigencia y cambios</h2>
@@ -303,8 +303,8 @@ function Terminos() {
 
       <h2>3. La actividad queda registrada</h2>
       <p>
-        Los ingresos, las solicitudes registradas, las tomas, las gestiones y los cambios de usuarios y permisos quedan
-        registrados con fecha y hora, y pueden revisarse en auditorías o investigaciones internas.
+        Los ingresos, las solicitudes registradas, las tomas, las gestiones y los cambios de permisos quedan registrados
+        con fecha y hora, y pueden revisarse en auditorías o investigaciones internas.
       </p>
 
       <h2>4. Si algo sale mal</h2>

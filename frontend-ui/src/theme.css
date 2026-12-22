@@ -1878,6 +1878,9 @@ code {
   .tt-legal-table td {
     padding: 4px 14px;
   }
+  .tt-legal-table tbody tr + tr td:not(:first-child) {
+    border-top: 0;
+  }
   .tt-legal-table td:first-child {
     padding-top: 12px;
   }

@@ -18,6 +18,7 @@ DigitalOcean, sin usar la terminal.
 - [Paso 9. Avisos](#paso-9-avisos)
 - [Paso 10. Respaldo semanal fuera de DigitalOcean](#paso-10-respaldo-semanal-fuera-de-digitalocean)
 - [Paso 11. Apagar Supabase](#paso-11-apagar-supabase)
+- [Datos de la empresa en las páginas legales](#datos-de-la-empresa-en-las-páginas-legales)
 - [Cómo crecer cuando haga falta](#cómo-crecer-cuando-haga-falta)
 - [Qué pasa si algo falla](#qué-pasa-si-algo-falla)
 - [Si algo no sale como dice la guía](#si-algo-no-sale-como-dice-la-guía)
@@ -214,7 +215,7 @@ real, para confirmar que aguanta. Se lanza desde GitHub, sin instalar nada.
 2. **Lanzar la prueba.** En GitHub, pestaña **Actions** > **Prueba de carga** >
    **Run workflow**. Escribe la dirección de la plataforma (con `https://`),
    pega la contraseña, marca la casilla de confirmación y pulsa **Run
-   workflow**. Tarda unos 7 minutos.
+   workflow**. Tarda unos 7 minutos, o 25 con la opción de 1480 usuarios.
 3. **Mirar DigitalOcean mientras corre.** En la app y en la base, pestaña
    **Insights**. El procesador de cada servicio y el de la base deberían
    quedarse por debajo del 60 %.
@@ -280,6 +281,27 @@ Ten en cuenta:
 Cuando la plataforma lleve unos días funcionando bien con la base nueva, pausa
 o borra el proyecto de Supabase para que no quede una copia olvidada de los
 datos de prueba.
+
+## Datos de la empresa en las páginas legales
+
+La política de datos personales (`/legal/privacidad`) debe decir quién responde
+por los datos. Esos datos los pones tú, una sola vez:
+
+1. En la app, abre el componente `frontend-ui` y entra a **Settings** >
+   **Environment Variables** > **Edit**.
+2. Agrega estas variables con los datos reales de la empresa:
+   `VITE_LEGAL_RAZON_SOCIAL`, `VITE_LEGAL_NIT`, `VITE_LEGAL_DOMICILIO` (ciudad),
+   `VITE_LEGAL_DIRECCION`, `VITE_LEGAL_CORREO`, `VITE_LEGAL_TELEFONO`,
+   `VITE_LEGAL_AREA` (quién atiende las solicitudes) y `VITE_LEGAL_VIGENCIA`
+   (desde cuándo rige). Si la empresa ya tiene una política publicada, agrega
+   también su dirección en `VITE_LEGAL_POLITICA_URL`.
+3. Guarda. El sitio se vuelve a compilar solo y en unos minutos la página muestra
+   los datos. Compruébalo en `https://tu-dominio/legal/privacidad`: ya no debe
+   salir el aviso de datos pendientes.
+
+Antes de darla por definitiva, pide a un abogado que revise el texto. Lo que
+falta resolver está en el
+[informe](INFORME_SEGURIDAD_RENDIMIENTO.md#pendientes-legales).
 
 ## Cómo crecer cuando haga falta
 
