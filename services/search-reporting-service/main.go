@@ -120,7 +120,10 @@ func run() error {
 // anterior como la espera este servicio.
 func schemaSteps() []dbschema.Step {
 	steps := append(dbschema.Common(), dbschema.Entities()...)
-	return append(steps, dbschema.FirstTake)
+	steps = append(steps, dbschema.FirstTake)
+	// Los índices de los informes van al final: usan columnas que crean los
+	// pasos anteriores. No son indispensables para arrancar.
+	return append(steps, dbschema.Performance()...)
 }
 
 // routes registra las rutas del servicio con el permiso que exige cada una.

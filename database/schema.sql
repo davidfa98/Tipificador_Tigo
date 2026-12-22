@@ -82,18 +82,9 @@ CREATE TABLE IF NOT EXISTS users (
   created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT users_username_chk CHECK (username ~ '^[0-9]{5,12}$'),
-  -- Verificación en dos pasos (sección 5.10): secreto TOTP cifrado por la
-  -- aplicación con DATA_ENCRYPTION_KEY, cuándo se enroló, último paso de 30
-  -- segundos usado (un código no sirve dos veces) y códigos errados seguidos.
-  mfa_secret           TEXT,
-  mfa_enrolled_at      TIMESTAMPTZ,
-  mfa_last_step        BIGINT,
-  mfa_failed_attempts  INTEGER     NOT NULL DEFAULT 0,
   CONSTRAINT users_role_chk CHECK (role IN (
     'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
     'ASESOR_CALL', 'ASESOR_TIENDA')),
-  CONSTRAINT users_mfa_secret_chk CHECK (
-    mfa_secret IS NULL OR mfa_secret ~ '^enc:v1:[A-Za-z0-9_-]{24,}$'),
   CONSTRAINT users_tienda_chk CHECK (
     role NOT IN ('ASESOR_TIENDA', 'SUPERVISOR_TIENDA') OR tienda_id IS NOT NULL)
 );
@@ -197,10 +188,10 @@ CREATE INDEX IF NOT EXISTS solicitudes_agente_idx
   ON solicitudes_cancelacion (assigned_agent_id) WHERE assigned_agent_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS solicitudes_creador_idx
   ON solicitudes_cancelacion (created_by_user_id, created_at);
-CREATE INDEX IF NOT EXISTS solicitudes_created_at_idx
-  ON solicitudes_cancelacion (created_at);
-CREATE INDEX IF NOT EXISTS solicitudes_managed_at_idx
-  ON solicitudes_cancelacion (managed_at) WHERE managed_at IS NOT NULL;
+-- Los índices por fecha de registro y de cierre que usan los informes se
+-- crean en la sección 9 (solicitudes_registro_informes_idx y
+-- solicitudes_cierre_informes_idx), junto con los de la cola pendiente y la
+-- gestión en curso.
 CREATE INDEX IF NOT EXISTS solicitudes_tienda_created_idx
   ON solicitudes_cancelacion (tienda_id, created_at);
 
@@ -535,76 +526,37 @@ BEGIN
 END
 $$;
 
--- 5.10 Verificación en dos pasos con app autenticadora (TOTP, compatible con
--- Google Authenticator y Microsoft Authenticator). Columnas del usuario, si
--- cada rol la exige (al inicio, obligatoria para Administrador y Líder; la del
--- Administrador no se puede apagar), la lista de exclusión por usuario, los
--- códigos de respaldo (solo su huella) y el historial de quién hizo qué.
+-- 5.10 Se retiró la verificación en dos pasos (2FA). La aplicación ya no la
+-- pide ni lee sus datos, y una base nueva no crea sus tablas ni sus columnas.
+-- En una base que viene de una versión anterior no se borra nada: las columnas
+-- mfa_* de users y las tablas mfa_role_settings, mfa_exclusions,
+-- mfa_backup_codes y mfa_audit se conservan con todos sus datos, como archivo,
+-- y solo se les deja una nota (COMMENT) que dice que están retiradas. Así se
+-- puede volver a la versión anterior sin perder nada. Borrarlas es una
+-- decisión aparte y manual: database/eliminar_datos_dos_pasos.sql.
 DO $$
+DECLARE
+  nota TEXT := 'RETIRADA el ' || to_char(now(), 'YYYY-MM-DD')
+            || ': la verificación en dos pasos ya no se usa. Se conserva como archivo; '
+            || 'para eliminarla, database/eliminar_datos_dos_pasos.sql';
+  obj  TEXT;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
   PERFORM set_config('lock_timeout', '5s', true);
-  ALTER TABLE users
-    ADD COLUMN IF NOT EXISTS mfa_secret          TEXT,
-    ADD COLUMN IF NOT EXISTS mfa_enrolled_at     TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS mfa_last_step       BIGINT,
-    ADD COLUMN IF NOT EXISTS mfa_failed_attempts INTEGER NOT NULL DEFAULT 0;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-     WHERE conname = 'users_mfa_secret_chk' AND conrelid = to_regclass('users')) THEN
-    ALTER TABLE users ADD CONSTRAINT users_mfa_secret_chk CHECK (
-      mfa_secret IS NULL OR mfa_secret ~ '^enc:v1:[A-Za-z0-9_-]{24,}$');
-  END IF;
-  CREATE TABLE IF NOT EXISTS mfa_role_settings (
-    role               TEXT        NOT NULL,
-    required           BOOLEAN     NOT NULL,
-    updated_by_user_id BIGINT      REFERENCES users (id),
-    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_role_settings_pkey PRIMARY KEY (role),
-    CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
-      'ADMINISTRADOR', 'LIDER', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
-      'ASESOR_CALL', 'ASESOR_TIENDA')),
-    CONSTRAINT mfa_role_settings_admin_chk CHECK (role <> 'ADMINISTRADOR' OR required)
-  );
-  CREATE TABLE IF NOT EXISTS mfa_exclusions (
-    user_id          BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    added_by_user_id BIGINT      NOT NULL REFERENCES users (id),
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_exclusions_pkey PRIMARY KEY (user_id)
-  );
-  CREATE TABLE IF NOT EXISTS mfa_backup_codes (
-    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    user_id    BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    code_hash  TEXT        NOT NULL,
-    used_at    TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_backup_codes_user_hash_key UNIQUE (user_id, code_hash)
-  );
-  CREATE TABLE IF NOT EXISTS mfa_audit (
-    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_user_id  BIGINT      NOT NULL REFERENCES users (id),
-    target_user_id BIGINT      REFERENCES users (id),
-    role           TEXT,
-    accion         TEXT        NOT NULL,
-    detalle        TEXT,
-    ip             TEXT,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT mfa_audit_accion_chk CHECK (accion IN (
-      'ROL_ACTIVADO', 'ROL_DESACTIVADO', 'EXCLUSION_AGREGADA', 'EXCLUSION_QUITADA',
-      'REINICIO', 'ENROLAMIENTO', 'CODIGO_RESPALDO'))
-  );
-  CREATE INDEX IF NOT EXISTS mfa_audit_created_idx
-    ON mfa_audit (created_at DESC, id DESC);
-  CREATE INDEX IF NOT EXISTS mfa_audit_target_idx
-    ON mfa_audit (target_user_id, created_at DESC) WHERE target_user_id IS NOT NULL;
-  ALTER TABLE mfa_role_settings ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE mfa_exclusions    ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE mfa_backup_codes  ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE mfa_audit         ENABLE ROW LEVEL SECURITY;
-  INSERT INTO mfa_role_settings (role, required) VALUES
-    ('ADMINISTRADOR', TRUE), ('LIDER', TRUE), ('SUPERVISOR_CALL', FALSE),
-    ('SUPERVISOR_TIENDA', FALSE), ('ASESOR_CALL', FALSE), ('ASESOR_TIENDA', FALSE)
-  ON CONFLICT (role) DO NOTHING;
+  FOREACH obj IN ARRAY ARRAY['mfa_role_settings', 'mfa_exclusions', 'mfa_backup_codes', 'mfa_audit'] LOOP
+    IF to_regclass(obj) IS NOT NULL
+       AND coalesce(obj_description(to_regclass(obj), 'pg_class'), '') NOT LIKE 'RETIRADA%' THEN
+      EXECUTE format('COMMENT ON TABLE %I IS %L', obj, nota);
+    END IF;
+  END LOOP;
+  FOR obj IN
+    SELECT a.attname FROM pg_attribute a
+     WHERE a.attrelid = to_regclass('users') AND NOT a.attisdropped
+       AND a.attname IN ('mfa_secret', 'mfa_enrolled_at', 'mfa_last_step', 'mfa_failed_attempts')
+       AND coalesce(col_description(a.attrelid, a.attnum), '') NOT LIKE 'RETIRADA%'
+  LOOP
+    EXECUTE format('COMMENT ON COLUMN users.%I IS %L', obj, nota);
+  END LOOP;
 END
 $$;
 
@@ -624,11 +576,10 @@ $$;
 -- 5.12 Rol Back de Accesos (BACK): un rol dedicado a crear y administrar
 -- usuarios. El control de accesos queda centralizado en el Administrador, el
 -- Líder y el Back de Accesos; los supervisores ya no administran usuarios. Se
--- agrega a los roles válidos de un usuario y a los de la verificación en dos
--- pasos, donde nace exigida para él. No tiene filas en role_permissions: sus
--- módulos son fijos (solo Usuarios). Las casillas de Usuarios de los
--- supervisores se conservan como estaban, pero ya no deciden nada: son fijas
--- en la aplicación.
+-- agrega a los roles válidos de un usuario. No tiene filas en
+-- role_permissions: sus módulos son fijos (solo Usuarios). Las casillas de
+-- Usuarios de los supervisores se conservan como estaban, pero ya no deciden
+-- nada: son fijas en la aplicación.
 DO $$
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
@@ -641,19 +592,6 @@ BEGIN
     ALTER TABLE users ADD CONSTRAINT users_role_chk CHECK (role IN (
       'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
       'ASESOR_CALL', 'ASESOR_TIENDA'));
-  END IF;
-  IF to_regclass('mfa_role_settings') IS NOT NULL THEN
-    IF NOT EXISTS (
-      SELECT 1 FROM pg_constraint
-       WHERE conname = 'mfa_role_settings_role_chk' AND conrelid = to_regclass('mfa_role_settings')
-         AND pg_get_constraintdef(oid) LIKE '%BACK%') THEN
-      ALTER TABLE mfa_role_settings DROP CONSTRAINT IF EXISTS mfa_role_settings_role_chk;
-      ALTER TABLE mfa_role_settings ADD CONSTRAINT mfa_role_settings_role_chk CHECK (role IN (
-        'ADMINISTRADOR', 'LIDER', 'BACK', 'SUPERVISOR_CALL', 'SUPERVISOR_TIENDA',
-        'ASESOR_CALL', 'ASESOR_TIENDA'));
-    END IF;
-    INSERT INTO mfa_role_settings (role, required) VALUES ('BACK', TRUE)
-    ON CONFLICT (role) DO NOTHING;
   END IF;
 END
 $$;
@@ -671,7 +609,7 @@ ALTER TABLE user_sessions           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE solicitudes_cancelacion ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gestion_historial       ENABLE ROW LEVEL SECURITY;
 -- role_permissions y permission_audit activan RLS en la sección 5.5,
--- schema_marks en la 5.8 y las tablas de la verificación en dos pasos en la 5.10.
+-- y schema_marks en la 5.8.
 
 -- -----------------------------------------------------------------------------
 -- 7. Mesa de ayuda
@@ -1053,5 +991,101 @@ BEGIN
     END IF;
     INSERT INTO schema_marks (name) VALUES ('primera_toma');
   END IF;
+END
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 9. Rendimiento con volumen
+-- Índices y ajustes que salieron de medir la plataforma con 1.480 usuarios, un
+-- millón de solicitudes y cinco millones de registros de historial
+-- (docs/INFORME_SEGURIDAD_RENDIMIENTO.md). No cambian datos ni resultados.
+-- leads-queue-service y search-reporting-service aplican estos mismos bloques
+-- al arrancar (dbschema.Performance). Crear un índice impide escribir en esa
+-- tabla mientras se construye: con poco volumen es instantáneo; con millones
+-- de filas, unos segundos por cada uno de los tres grandes.
+-- -----------------------------------------------------------------------------
+
+-- 9.1 Lo que está abierto. solicitudes_pendientes_idx lleva solo las
+-- PENDIENTE, por entidad y antigüedad, con las columnas del alcance dentro del
+-- índice: contar la cola de una entidad ya no visita la tabla. Con 15.000
+-- pendientes por entidad pasó de 22 a 30 ms a 4 ms. solicitudes_en_curso_idx
+-- lleva solo las EN_GESTION y RETOMAR, por entidad y asesor: de ahí salen "en
+-- gestión" y "por retomar" de cada asesor. Son parciales: una solicitud
+-- cerrada sale de ellos, así que no crecen con la tabla.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE INDEX IF NOT EXISTS solicitudes_pendientes_idx
+    ON solicitudes_cancelacion (operacion_id, created_at, id)
+    INCLUDE (entidad_call_id, regional_id, tienda_id, producto_id, motivo_escalamiento_id)
+    WHERE estado_gestion = 'PENDIENTE';
+  CREATE INDEX IF NOT EXISTS solicitudes_en_curso_idx
+    ON solicitudes_cancelacion (operacion_id, assigned_agent_id)
+    INCLUDE (estado_gestion, entidad_call_id, regional_id, tienda_id, producto_id, motivo_escalamiento_id)
+    WHERE estado_gestion IN ('EN_GESTION', 'RETOMAR');
+END
+$$;
+
+-- 9.2 Las acciones del historial que cuentan el resumen de Gestión y el
+-- informe por agente (cierres, seguimientos y tomas), por fecha y asesor, con
+-- la solicitud dentro del índice.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE INDEX IF NOT EXISTS gestion_historial_acciones_idx
+    ON gestion_historial (created_at, agent_id) INCLUDE (accion, solicitud_id)
+    WHERE accion IN ('CIERRE', 'SEGUIMIENTO', 'TOMA_MANUAL', 'TOMA_AUTOMATICA', 'RETOMA');
+END
+$$;
+
+-- 9.3 Informes por fecha de registro: el índice lleva dentro las columnas que
+-- leen los informes del periodo. Reemplaza a solicitudes_created_at_idx, que
+-- se retira aquí mismo para no mantener los dos en cada registro.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE INDEX IF NOT EXISTS solicitudes_registro_informes_idx
+    ON solicitudes_cancelacion (created_at)
+    INCLUDE (tienda_id, regional_id, operacion_id, producto_id, entidad_call_id, motivo_escalamiento_id,
+             primera_toma_at, created_by_user_id, estado_gestion);
+  DROP INDEX IF EXISTS solicitudes_created_at_idx;
+END
+$$;
+
+-- 9.4 Informes por fecha de cierre: lo mismo para las gestionadas en el
+-- rango. Reemplaza a solicitudes_managed_at_idx.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  CREATE INDEX IF NOT EXISTS solicitudes_cierre_informes_idx
+    ON solicitudes_cancelacion (managed_at)
+    INCLUDE (tienda_id, regional_id, operacion_id, producto_id, entidad_call_id, motivo_escalamiento_id,
+             assigned_at, created_at, assigned_agent_id, resultado_id, motivo_id)
+    WHERE managed_at IS NOT NULL;
+  DROP INDEX IF EXISTS solicitudes_managed_at_idx;
+END
+$$;
+
+-- 9.5 La limpieza automática pasa más seguido por las dos tablas que más se
+-- escriben (2 % en lugar del 20 % de fábrica). Los índices de arriba se leen
+-- sin visitar la tabla solo en las páginas que la limpieza ya marcó como
+-- visibles; sin este ajuste una tabla de millones de filas pasa días sin
+-- marcarse. No bloquea lecturas ni escrituras.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tipificador:schema', 0));
+  PERFORM set_config('lock_timeout', '5s', true);
+  ALTER TABLE solicitudes_cancelacion SET (
+    autovacuum_vacuum_scale_factor = 0.02,
+    autovacuum_vacuum_insert_scale_factor = 0.02,
+    autovacuum_analyze_scale_factor = 0.02);
+  ALTER TABLE gestion_historial SET (
+    autovacuum_vacuum_scale_factor = 0.02,
+    autovacuum_vacuum_insert_scale_factor = 0.02,
+    autovacuum_analyze_scale_factor = 0.02);
 END
 $$;

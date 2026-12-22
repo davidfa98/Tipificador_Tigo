@@ -18,8 +18,8 @@ export const CELULAR = {
 /**
  * Abre un contexto del navegador. Con userKey queda con la sesión de ese
  * usuario de prueba: se le entrega la cookie de sesión de un ingreso hecho por
- * la API (incluida la verificación en dos pasos), y la interfaz la renueva
- * sola al cargar, como cuando alguien vuelve a abrir la pestaña.
+ * la API, y la interfaz la renueva sola al cargar, como cuando alguien vuelve
+ * a abrir la pestaña.
  */
 export async function contexto(browser, { userKey, celular = false } = {}) {
   const context = await browser.newContext(celular ? { ...CELULAR.device } : { viewport: { width: 1366, height: 768 } });

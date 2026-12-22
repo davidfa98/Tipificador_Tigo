@@ -822,7 +822,7 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	//
 	// El cambio de rol también revoca las sesiones: el token lleva el rol, así
 	// que la persona vuelve a ingresar y entra ya con los módulos del rol
-	// nuevo (y con la verificación en dos pasos, si ese rol la exige).
+	// nuevo.
 	var released int64
 	ctx := r.Context()
 	err := db.InTx(ctx, a.pool, func(tx pgx.Tx) error {
@@ -840,20 +840,6 @@ func (a *app) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			released = n
-			// El Administrador no puede quedar en la lista de exclusión de
-			// la verificación en dos pasos.
-			if role == auth.RoleAdministrador {
-				tag, err := tx.Exec(ctx, `DELETE FROM mfa_exclusions WHERE user_id = $1::bigint`, target.ID)
-				if err != nil {
-					return err
-				}
-				if tag.RowsAffected() > 0 {
-					if err := mfaAudit(ctx, tx, mfaEvent{Actor: c.UserID, Target: &target.ID, Role: &role,
-						Accion: mfaExclusionQuitada, IP: httpx.ClientIP(r)}); err != nil {
-						return err
-					}
-				}
-			}
 		} else if _, err := tx.Exec(ctx, `
 			UPDATE solicitudes_cancelacion SET entidad_call_id = $2::bigint
 			 WHERE assigned_agent_id = $1::bigint AND estado_gestion <> 'GESTIONADO'

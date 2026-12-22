@@ -7,7 +7,7 @@ import { CallLink, Field } from '../components/SolicitudCard';
 import { ROLE_LABEL, ago, entidadLabel, formatDateTime } from '../lib/format';
 
 type Filtro = 'abiertos' | 'cerrados';
-type Accion = 'contrasena' | 'verificacion';
+type Accion = 'contrasena';
 
 const ESTADO: Record<HelpDeskEstado, { label: string; className: string; icon: 'clock outline' | 'headphones' | 'check' | 'ban' }> = {
   ABIERTO: { label: 'Abierto', className: 'tt-estado-pendiente', icon: 'clock outline' },
@@ -16,13 +16,12 @@ const ESTADO: Record<HelpDeskEstado, { label: string; className: string; icon: '
   DESCARTADO: { label: 'Descartado', className: '', icon: 'ban' },
 };
 
-// El ANS de desbloqueos, contraseñas y reinicios es de 2 horas hábiles: pasado
+// El ANS de desbloqueos y contraseñas es de 2 horas hábiles: pasado
 // ese tiempo el caso se marca para atenderlo primero.
 const ANS_MS = 2 * 60 * 60 * 1000;
 
 const NOTA_ACCION: Record<Accion, string> = {
   contrasena: 'Contraseña restablecida y entregada a la persona por llamada.',
-  verificacion: 'Verificación en dos pasos reiniciada: se configura de nuevo al ingresar.',
 };
 
 const abierto = (c: HelpDeskCase) => c.estado === 'ABIERTO' || c.estado === 'EN_PROCESO';
@@ -217,11 +216,6 @@ export default function MesaAyudaBandeja() {
       setTemporal({ username: res.username, password: res.temporary_password });
       hecha('contrasena');
     }
-  };
-
-  const reiniciar = async () => {
-    setConfirm(null);
-    if (await accion('verificacion', 'reiniciar-verificacion')) hecha('verificacion');
   };
 
   const cerrarCaso = async (e: FormEvent) => {
@@ -458,9 +452,6 @@ export default function MesaAyudaBandeja() {
                     {cuenta.is_active ? 'Activa' : 'Desactivada'}
                     {cuenta.locked && ' · bloqueada por intentos'}
                   </Field>
-                  <Field label="Verificación en dos pasos">
-                    {cuenta.mfa_enrolled ? 'Configurada' : cuenta.mfa_required ? 'Sin configurar' : 'No se le pide'}
-                  </Field>
                   <Field label="Último ingreso">{formatDateTime(cuenta.last_login_at)}</Field>
                 </dl>
                 {!cuenta.is_active ? (
@@ -486,18 +477,6 @@ export default function MesaAyudaBandeja() {
                           <Icon name="key" />
                           {cuenta.locked ? 'Restablecer contraseña y desbloquear' : 'Restablecer contraseña'}
                         </Button>
-                        {cuenta.mfa_enrolled && (
-                          <Button
-                            basic
-                            primary
-                            onClick={() => setConfirm('verificacion')}
-                            loading={busy === 'verificacion'}
-                            disabled={!!busy}
-                          >
-                            <Icon name="mobile alternate" />
-                            Reiniciar verificación en dos pasos
-                          </Button>
-                        )}
                       </div>
                     </>
                   )
@@ -611,16 +590,12 @@ export default function MesaAyudaBandeja() {
       <Confirm
         open={confirm != null}
         size="tiny"
-        header={confirm === 'verificacion' ? 'Reiniciar verificación en dos pasos' : 'Restablecer contraseña'}
-        content={
-          confirm === 'verificacion'
-            ? `Se borra la verificación de ${cuenta?.full_name ?? ''} y se cierran sus sesiones. En su próximo ingreso la configura de nuevo con su celular.`
-            : `Se generará una contraseña temporal para ${cuenta?.full_name ?? ''}, se cerrarán sus sesiones y se quitará cualquier bloqueo.`
-        }
+        header="Restablecer contraseña"
+        content={`Se generará una contraseña temporal para ${cuenta?.full_name ?? ''}, se cerrarán sus sesiones y se quitará cualquier bloqueo.`}
         cancelButton="Cancelar"
-        confirmButton={confirm === 'verificacion' ? 'Reiniciar' : 'Restablecer'}
+        confirmButton="Restablecer"
         onCancel={() => setConfirm(null)}
-        onConfirm={() => void (confirm === 'verificacion' ? reiniciar() : restablecer())}
+        onConfirm={() => void restablecer()}
       />
     </>
   );

@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { APP_NAME } from '../branding';
+import { LEGAL_PATHS } from '../legal/config';
 import Logo from './Logo';
 
 interface Props {
@@ -33,8 +35,8 @@ function saludoDe(now: Date): Saludo {
 }
 
 /**
- * Pantallas sin sesión: ingreso, verificación en dos pasos, recuperación de la
- * contraseña y cambio obligatorio.
+ * Pantallas sin sesión: ingreso, recuperación de la contraseña y cambio
+ * obligatorio.
  *
  * El fondo son los círculos de la marca girando en órbitas alrededor del logo.
  * Es solo CSS (transform y opacity), así que lo mueve el compositor del
@@ -112,6 +114,17 @@ export default function AuthShell({ title, subtitle, children, foot }: Props) {
             {children}
           </div>
           {foot && <p className="tt-login-foot">{foot}</p>}
+          {/* Aviso de cookies y enlaces legales, a la vista antes de ingresar.
+              Es un texto fijo y no un panel para aceptar: la única cookie es la
+              de la sesión, sin la cual no se puede ingresar. */}
+          <nav className="tt-login-legal" aria-label="Información legal">
+            <p>Esta plataforma solo usa una cookie técnica para mantener tu sesión. No usa cookies de publicidad ni de seguimiento.</p>
+            <p>
+              <Link to={LEGAL_PATHS.cookies}>Cookies</Link>
+              <Link to={LEGAL_PATHS.privacidad}>Datos personales</Link>
+              <Link to={LEGAL_PATHS.terminos}>Condiciones de uso</Link>
+            </p>
+          </nav>
         </div>
       </div>
     </div>

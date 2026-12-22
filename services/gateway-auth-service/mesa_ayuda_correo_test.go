@@ -300,7 +300,7 @@ func TestLaNotaNoLlevaContrasenas(t *testing.T) {
 	}
 	for _, nota := range []string{
 		"Contraseña restablecida y entregada a la persona por llamada.",
-		"Verificación en dos pasos reiniciada: se configura de nuevo al ingresar.",
+		"Usuario desbloqueado: ya puede ingresar con su contraseña de siempre.",
 		"Se validó con el jefe Juan Pérez, cédula 1023456789, celular 3001234567.",
 		"No se pudo confirmar que fuera la persona.",
 		"Caso MA-000123 duplicado del MA-000122.",

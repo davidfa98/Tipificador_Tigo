@@ -19,8 +19,8 @@ import (
 
 // Mesa de ayuda del ingreso.
 //
-// Quien no puede entrar (olvidó la contraseña, tiene el usuario bloqueado, no
-// le sirve el código de dos pasos) no tiene sesión con la que pedir ayuda. La
+// Quien no puede entrar (olvidó la contraseña, tiene el usuario bloqueado) no
+// tiene sesión con la que pedir ayuda. La
 // pantalla de ingreso le ofrece un formulario corto que guarda un caso en
 // mesa_ayuda_casos, para que el flujo interno de gestión lo atienda.
 //
@@ -87,12 +87,17 @@ func (a *app) helpDeskReasons() []helpDeskReason {
 		{Code: "OLVIDE_CONTRASENA", Label: "Olvidé mi contraseña"},
 		{Code: "USUARIO_BLOQUEADO", Label: "Mi usuario está bloqueado",
 			Ayuda: fmt.Sprintf("El bloqueo por intentos fallidos se quita solo a los %d minutos. Si ya esperaste y sigues sin poder entrar, envía el caso.", lock)},
-		{Code: "CODIGO_DOS_PASOS", Label: "Problema con el código de dos pasos",
-			Ayuda: "Revisa que la hora del celular esté en automático. Si guardaste tus códigos de respaldo, puedes entrar con uno."},
 		{Code: "ERROR_APLICACION", Label: "La aplicación muestra un error", DetalleObligatorio: true,
 			Ayuda: "Cuéntanos qué estabas haciendo y qué mensaje apareció."},
 		{Code: "OTRO", Label: "Otro motivo", DetalleObligatorio: true},
 	}
+}
+
+// helpDeskRetiredReasons son motivos que el formulario ya no ofrece pero que
+// pueden tener casos guardados: la bandeja y los avisos siguen mostrando su
+// texto. La verificación en dos pasos se retiró de la plataforma.
+var helpDeskRetiredReasons = map[string]string{
+	"CODIGO_DOS_PASOS": "Problema con el código de dos pasos (motivo retirado)",
 }
 
 // routesHelpDesk registra las rutas de la mesa de ayuda. Son públicas: las usa

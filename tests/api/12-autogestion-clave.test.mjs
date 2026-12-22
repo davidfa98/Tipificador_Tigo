@@ -1,7 +1,7 @@
 // Autogestión de la contraseña desde el ingreso, vista por fuera: pedir el
 // enlace responde siempre lo mismo (no sirve para adivinar usuarios) y un
 // enlace inventado no cambia nada. El ciclo completo con el correo (un solo
-// uso, vencimiento, desbloqueo, verificación en dos pasos, cierre de sesiones
+// uso, vencimiento, desbloqueo, cierre de sesiones
 // y límites) está en las pruebas del servicio:
 // services/gateway-auth-service/clave_autogestion_integration_test.go.
 
@@ -89,7 +89,7 @@ test('un enlace inventado no sirve, no cambia la contraseña y la respuesta no d
     const validar = await call('POST', VALIDAR, { body: { token } });
     assert.equal(validar.status, 400, `validar ${token.slice(0, 12)}: ${validar.status}`);
     assert.equal(validar.body.error.code, 'invalid_reset_token');
-    const cambiar = await call('POST', CAMBIAR, { body: { token, new_password: 'ClaveNueva2026x', code: '123456' } });
+    const cambiar = await call('POST', CAMBIAR, { body: { token, new_password: 'ClaveNueva2026x' } });
     assert.equal(cambiar.status, 400, `cambiar ${token.slice(0, 12)}: ${cambiar.status}`);
     assert.equal(cambiar.body.error.code, 'invalid_reset_token');
     assert.equal(cambiar.headers.get('set-cookie'), null);

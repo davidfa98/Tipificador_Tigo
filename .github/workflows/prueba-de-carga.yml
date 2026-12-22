@@ -26,6 +26,7 @@ on:
         options:
           - "200 usuarios y 10 registros por segundo (lo esperado)"
           - "400 usuarios y 20 registros por segundo (el doble)"
+          - "1480 usuarios conectados y 1800 registros por hora (toda la operación a la vez)"
       sin_operacion:
         description: "Confirmo que la plataforma NO está en operación con datos reales"
         required: true
@@ -44,7 +45,9 @@ jobs:
   carga:
     name: Prueba de carga
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # La opción de 1480 usuarios tarda cerca de 25 minutos: los ingresa en 15
+    # para no chocar con el límite de ingresos por minuto desde una dirección.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -73,8 +76,12 @@ jobs:
           echo "::add-mask::$CARGA_PASSWORD"
           export CARGA_PASSWORD
           case "$CARGA" in
-            400*) args="-tienda 160 -call 200 -sup 40 -rps 20 -ramp 4m" ;;
-            *)    args="-tienda 80 -call 100 -sup 20 -rps 10 -ramp 2m" ;;
+            # Toda la operación conectada a la vez, al ritmo real: cada asesor
+            # de call tarda unos 5 minutos por solicitud (unas 4200 gestiones
+            # por hora entre todos, cuatro veces la meta de 1000).
+            1480*) args="-tienda 900 -call 480 -sup 100 -rps 0.5 -think 5m -ramp 15m -duration 8m" ;;
+            400*)  args="-tienda 160 -call 200 -sup 40 -rps 20 -ramp 4m -duration 3m" ;;
+            *)     args="-tienda 80 -call 100 -sup 20 -rps 10 -ramp 2m -duration 3m" ;;
           esac
           go build -o "$RUNNER_TEMP/loadtest" ./loadtest
           {
@@ -84,7 +91,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           estado=0
           # shellcheck disable=SC2086
-          "$RUNNER_TEMP/loadtest" -url "$URL" $args -duration 3m 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || estado=$?
+          "$RUNNER_TEMP/loadtest" -url "$URL" $args 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || estado=$?
           {
             echo '```'
             echo

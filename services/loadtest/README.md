@@ -6,7 +6,7 @@ infraestructura aguanta la carga esperada antes de abrirla a la operación, y
 para volver a medir después de cambiar el tamaño de los servicios o de la base.
 
 > **Nunca con la plataforma en operación.** La prueba registra solicitudes de
-> mentira y crea 900 usuarios de carga. Córrela en un entorno local o de
+> mentira y crea 1.600 usuarios de carga. Córrela en un entorno local o de
 > pruebas, y en el despliegue real solo antes de abrirlo a la operación (o con
 > la operación detenida). Al terminar, borra siempre lo que dejó con
 > `limpiar.sql`.
@@ -34,7 +34,7 @@ para volver a medir después de cambiar el tamaño de los servicios o de la base
 Para probar el despliegue real. En el repositorio, pestaña **Actions** >
 **Prueba de carga** > **Run workflow**. Escribe la dirección de la plataforma y
 la contraseña del paso 1, marca la casilla de confirmación y pulsa **Run
-workflow**. Tarda unos 7 minutos. Al terminar, abre la corrida: la tabla de
+workflow**. Tarda unos 7 minutos, o 25 con la opción de 1.480 usuarios. Al terminar, abre la corrida: la tabla de
 resultados queda en la página de resumen. El paso a paso está en
 [`docs/DIGITALOCEAN.md`](../../docs/DIGITALOCEAN.md).
 
@@ -44,12 +44,15 @@ resultados queda en la página de resumen. El paso a paso está en
 cd services
 export CARGA_PASSWORD='la contraseña que mostró usuarios.sql'
 go run ./loadtest -url http://localhost:8080
+
+# Toda la operación conectada a la vez, al ritmo normal
+go run ./loadtest -url http://localhost:8080 -tienda 900 -call 480 -sup 100 -rps 0.5 -think 5m -ramp 5m -duration 8m
 ```
 
 | Opción | Por defecto | Para qué |
 | --- | --- | --- |
 | `-url` | `http://localhost:8080` | Dirección de la plataforma. Varias separadas por coma se usan por turnos. |
-| `-tienda`, `-call`, `-sup` | 80, 100, 20 | Usuarios conectados de cada tipo (máximo 400, 400 y 100). |
+| `-tienda`, `-call`, `-sup` | 80, 100, 20 | Usuarios conectados de cada tipo (máximo 1.000, 500 y 100). |
 | `-rps` | 10 | Solicitudes registradas por segundo, entre todos los asesores de tienda. |
 | `-duration` | `3m` | Duración de la operación simultánea. |
 | `-ramp` | `1m` | Tiempo en el que van ingresando los usuarios. |
@@ -110,6 +113,11 @@ RESULTADO: PASÓ. Ninguna petición falló.
   por debajo de 1000 (un segundo) en todas las filas.
 - En **Respuestas**, `404` y `409` al tomar o cerrar son normales: la cola
   estaba vacía o dos asesores fueron por la misma solicitud y ganó uno.
+- **Ritmo de la prueba** son los registros y las gestiones por hora mientras duró
+  la operación simulada, para compararlos con la meta. Lo fija la prueba
+  (`-rps` y `-think`), no el límite de la plataforma.
+- "Token vencido: renueva y repite" sale en pruebas de más de 10 minutos: la
+  sesión se renueva sola, como en el navegador. No es un fallo.
 - "Cierre al terminar la prueba" son los cierres que todos los asesores hacen a
   la vez cuando se acaba el tiempo. No representan la operación normal.
 
@@ -129,6 +137,10 @@ medición sobre el despliegue real.
 El p99 no incluye el ingreso, que tarda cerca de 230 ms por la comprobación de
 la contraseña. La primera fila se midió con los límites de ingreso de
 producción; las otras dos, con esos límites desactivados.
+
+El 21 de diciembre de 2026 se midió con 1.480 usuarios y 1 millón de
+solicitudes: 0 fallos al ritmo normal y en el pico. Las tablas están en
+[docs/INFORME_SEGURIDAD_RENDIMIENTO.md](../../docs/INFORME_SEGURIDAD_RENDIMIENTO.md).
 
 Reinicio de la base en plena prueba: unos 15 segundos de errores y recuperación
 automática, sin reiniciar ningún servicio.

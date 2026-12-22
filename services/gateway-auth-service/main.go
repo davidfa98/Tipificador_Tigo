@@ -64,11 +64,9 @@ type app struct {
 	// mixto indica si la entidad Mixto está activada (ENTIDAD_MIXTO_ENABLED).
 	// Desactivada, no se puede asignar a nadie.
 	mixto bool
-	// cipher cifra el secreto de la verificación en dos pasos y calcula la
-	// huella de los códigos de respaldo (DATA_ENCRYPTION_KEY).
+	// cipher cifra el correo de los usuarios y calcula su huella
+	// (DATA_ENCRYPTION_KEY).
 	cipher *pii.Cipher
-	// mfa es la configuración de la verificación en dos pasos.
-	mfa mfaConfig
 	// helpdesk son los límites de la mesa de ayuda del ingreso (mesa_ayuda.go).
 	helpdesk *helpDesk
 	// mailCfg y mailer son los avisos por correo de la mesa de ayuda
@@ -110,8 +108,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// La verificación en dos pasos guarda el secreto de cada usuario cifrado:
-	// sin la llave el servicio no arranca.
+	// El correo de cada usuario se guarda cifrado: sin la llave el servicio no
+	// arranca.
 	cipher, err := pii.FromEnv()
 	if err != nil {
 		return err
@@ -145,10 +143,6 @@ func run() error {
 		passwords: newPasswordGate(config.Int("LOGIN_CONCURRENCY", 1), passwordGateWait),
 		mixto:     scope.MixtoEnabled(),
 		cipher:    cipher,
-		mfa: mfaConfig{
-			issuer:       config.Get("MFA_ISSUER", "Tipificador Tigo"),
-			challengeTTL: config.Minutes("MFA_CHALLENGE_MINUTES", 5),
-		},
 	}
 	if !ts.enabled() && a.cfg.cookieSecure {
 		slog.Warn("verificación anti-bot desactivada: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY para activarla en el ingreso")
@@ -169,10 +163,9 @@ func run() error {
 		return err
 	}
 	// Una base creada con una versión anterior se actualiza sola al arrancar.
-	// Son indispensables para este servicio la entidad por usuario, el nombre
-	// nuevo del rol Líder y las tablas de la verificación en dos pasos: sin
-	// ellos no arranca y, en un despliegue, sigue atendiendo la versión
-	// anterior. La regla de la cédula puede quedar pendiente si aún hay algún
+	// Son indispensables para este servicio la entidad por usuario y el nombre
+	// nuevo del rol Líder: sin ellos no arranca y, en un despliegue, sigue
+	// atendiendo la versión anterior. La regla de la cédula puede quedar pendiente si aún hay algún
 	// usuario con letras: se reintenta hasta que lo corrijan y mientras tanto
 	// ese usuario no ingresa. El rol Back de Accesos tampoco frena el arranque:
 	// mientras la base no lo admita solo falla crear un usuario con ese rol. Y
@@ -181,10 +174,11 @@ func run() error {
 	// la mesa de ayuda fallan hasta que se creen.
 	steps := append([]dbschema.Step{dbschema.CedulaUsernames}, dbschema.Common()...)
 	steps = append(steps, dbschema.Entities()...)
-	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk, dbschema.HelpDeskMail,
-		dbschema.UserEmail, dbschema.PasswordReset)
-	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.TwoStepVerification.Name,
-		dbschema.CallEntities.Name}
+	// El retiro de la verificación en dos pasos no borra nada: deja anotado el
+	// retiro y conserva, como archivo, lo que guardaba la versión anterior.
+	steps = append(steps, dbschema.RoleBack, dbschema.HelpDesk, dbschema.HelpDeskMail,
+		dbschema.UserEmail, dbschema.PasswordReset, dbschema.TwoStepRetired)
+	required := []string{dbschema.UserEntity.Name, dbschema.RoleLider.Name, dbschema.CallEntities.Name}
 	if err := dbschema.Prepare(ctx, pool, steps, required, started, schemaRetryEvery); err != nil {
 		return err
 	}
@@ -219,10 +213,6 @@ func (a *app) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
 	mux.Handle("GET /api/auth/me", guard.RequireAuthAllowPending(a.handleMe))
 	mux.Handle("POST /api/auth/change-password", guard.RequireAuthAllowPending(a.handleChangePassword))
-	// Segundo paso del ingreso (verificación en dos pasos, mfa.go). No piden
-	// token: los protege el reto firmado que entrega el login.
-	mux.HandleFunc("POST /api/auth/mfa/verify", a.handleMFAVerify)
-	mux.HandleFunc("POST /api/auth/mfa/enroll", a.handleMFAEnroll)
 
 	// Usuarios: el control de accesos está centralizado. Solo tienen el módulo
 	// el Administrador, el Líder y el Back de Accesos (para los demás roles la
@@ -243,10 +233,6 @@ func (a *app) routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/permissions", guard.RequireRole(admin, a.handleGetPermissions))
 	mux.Handle("PUT /api/permissions", guard.RequireRole(admin, a.handleUpdatePermissions))
 	mux.Handle("GET /api/permissions/audit", guard.RequireRole(admin, a.handlePermissionsAudit))
-
-	// Verificación en dos pasos: interruptores por rol, lista de exclusión,
-	// reinicio e historial. Solo Administrador y Líder (mfa_admin.go).
-	a.routesMFA(mux)
 
 	// Mesa de ayuda del ingreso. Rutas públicas: quien no puede entrar no
 	// tiene sesión (mesa_ayuda.go).

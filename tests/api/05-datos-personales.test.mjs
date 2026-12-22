@@ -131,7 +131,7 @@ test('los mensajes de error no repiten la cédula ni los teléfonos', async () =
 
 test('las listas de usuarios no entregan contraseñas ni secretos', async () => {
   const admin = await as('admin');
-  for (const path of ['/api/users?page_size=100', '/api/mfa/users?page_size=100', '/api/auth/me', '/api/permissions/audit', '/api/mfa/audit']) {
+  for (const path of ['/api/users?page_size=100', '/api/auth/me', '/api/permissions/audit']) {
     const res = await admin.get(path);
     assert.equal(res.status, 200, path);
     const texto = JSON.stringify(res.body);

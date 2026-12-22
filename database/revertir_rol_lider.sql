@@ -1,7 +1,7 @@
 -- =============================================================================
 -- REVERTIR EL ROL LÍDER A COORDINADOR (SOLO SI SE VUELVE A LA VERSIÓN ANTERIOR)
 --
--- La versión con verificación en dos pasos cambia, al arrancar, el rol
+-- Desde la versión que trajo el rol Líder, al arrancar se cambia el rol
 -- COORDINADOR por LIDER en los usuarios, sus permisos y el historial de
 -- permisos. La versión anterior no conoce LIDER: con la base en LIDER, los
 -- Líderes no pueden entrar.
@@ -15,10 +15,8 @@
 -- reinicie vuelve a cambiar el rol a LIDER.
 --
 -- Es una sola instrucción: se aplica completa o no se aplica. Se puede
--- ejecutar más de una vez. No borra nada: los secretos, códigos de respaldo e
--- historial de la verificación en dos pasos quedan en sus tablas y la versión
--- anterior los ignora. Si después se vuelve a desplegar la versión nueva, el
--- rol pasa otra vez a LIDER solo y cada usuario conserva su celular enrolado.
+-- ejecutar más de una vez. No borra nada. Si después se vuelve a desplegar la
+-- versión nueva, el rol pasa otra vez a LIDER solo.
 -- =============================================================================
 
 DO $$

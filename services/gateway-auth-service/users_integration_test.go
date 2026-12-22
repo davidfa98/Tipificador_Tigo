@@ -54,8 +54,8 @@ func testApp(t *testing.T) (*app, context.Context) {
 	}
 	// La base de pruebas puede venir de una versión anterior del esquema.
 	steps := append(dbschema.Common(), dbschema.Entities()...)
-	steps = append(steps, dbschema.TwoStepVerification, dbschema.RoleBack, dbschema.HelpDesk,
-		dbschema.HelpDeskMail, dbschema.UserEmail, dbschema.PasswordReset)
+	steps = append(steps, dbschema.RoleBack, dbschema.HelpDesk,
+		dbschema.HelpDeskMail, dbschema.UserEmail, dbschema.PasswordReset, dbschema.TwoStepRetired)
 	if pending := dbschema.Apply(ctx, pool, steps, time.Hour); len(pending) > 0 {
 		t.Fatalf("la base de pruebas no quedó con el esquema actual: falta %q", pending[0].Name)
 	}
@@ -72,7 +72,6 @@ func testApp(t *testing.T) (*app, context.Context) {
 	}
 	return &app{
 		pool: pool, guard: guard, perms: perms, turnstile: ts, cipher: cipher,
-		mfa:     mfaConfig{issuer: "Tipificador Tigo", challengeTTL: 5 * time.Minute},
 		limiter: ratelimit.New(1000, time.Minute), failures: ratelimit.New(1000, 15*time.Minute),
 		passwords: newPasswordGate(4, 30*time.Second),
 		helpdesk:  newHelpDesk(1000, 0),
@@ -545,8 +544,9 @@ func TestLoginOnlyWithCedula(t *testing.T) {
 // comprobarlo sin esperas.
 func testPasswordReset() *passwordReset {
 	return &passwordReset{
-		ttl: 15 * time.Minute, perCedula: 3, perIP: 3, mfaAttempts: 5,
+		ttl: 15 * time.Minute, perCedula: 3, perIP: 3,
 		attempts: ratelimit.New(1000, time.Minute),
+		requests: ratelimit.New(1000, time.Minute),
 		async:    func(f func()) { f() },
 	}
 }

@@ -1,5 +1,12 @@
 # Auditoría de rendimiento y seguridad
 
+> **Documento histórico.** Es la auditoría de comienzos de diciembre de 2026 y se
+> conserva como estaba. La revisión posterior, con 1.480 usuarios conectados, un
+> millón de solicitudes, el retiro de la verificación en dos pasos y los avisos
+> legales, está en [INFORME_SEGURIDAD_RENDIMIENTO.md](INFORME_SEGURIDAD_RENDIMIENTO.md).
+> Donde este documento habla de la verificación en dos pasos, ya no aplica: se
+> retiró.
+
 Diciembre de 2026. Qué se midió, qué se cambió y cómo quedó la plataforma con
 100 veces el volumen de datos de hoy. Todo lo que aparece aquí se puede repetir
 con `tests/` y `services/loadtest` (ver [Cómo repetir las mediciones](#cómo-repetir-las-mediciones)).

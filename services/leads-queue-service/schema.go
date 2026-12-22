@@ -34,6 +34,9 @@ func schemaSteps() []dbschema.Step {
 	// que la anota exista desde que este servicio empieza a tomar solicitudes,
 	// sea cual sea el orden en que arranquen los servicios.
 	steps = append(steps, dbschema.FirstTake)
+	// Los índices de la cola y de los informes van al final: usan columnas que
+	// crean los pasos anteriores. No son indispensables para arrancar.
+	steps = append(steps, dbschema.Performance()...)
 	return append(steps, cleanup)
 }
 

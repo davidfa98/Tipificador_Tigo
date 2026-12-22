@@ -177,8 +177,7 @@ func TestSoloElAdministradorCambiaElRol(t *testing.T) {
 }
 
 // Al cambiar el rol se cierran las sesiones del usuario (el token lleva el
-// rol), sus gestiones abiertas vuelven a la cola y, si pasa a Administrador,
-// sale de la lista de exclusión de la verificación en dos pasos.
+// rol) y sus gestiones abiertas vuelven a la cola.
 func TestCambioDeRolCierraSesionesYLiberaGestiones(t *testing.T) {
 	a, ctx, f := permissionsFixture(t)
 	api := newUsersAPI(t, a, f)
@@ -192,9 +191,6 @@ func TestCambioDeRolCierraSesionesYLiberaGestiones(t *testing.T) {
 	var leads []int64
 	t.Cleanup(func() {
 		_, _ = a.pool.Exec(ctx, `DELETE FROM solicitudes_cancelacion WHERE id = ANY($1::bigint[])`, leads)
-		_, _ = a.pool.Exec(ctx, `DELETE FROM mfa_exclusions WHERE user_id = ANY($1::bigint[])`, f.ids)
-		_, _ = a.pool.Exec(ctx,
-			`DELETE FROM mfa_audit WHERE actor_user_id = ANY($1::bigint[]) OR target_user_id = ANY($1::bigint[])`, f.ids)
 	})
 	// lead crea una solicitud en ese estado a nombre del agente. previo es el
 	// estado del que venía una que está en gestión ('' si se tomó de la cola).
@@ -315,24 +311,8 @@ func TestCambioDeRolCierraSesionesYLiberaGestiones(t *testing.T) {
 		t.Errorf("las gestiones de otro asesor no debían cambiar: %+v", l)
 	}
 
-	// Quien pasa a Administrador sale de la lista de exclusión de la
-	// verificación en dos pasos, y queda en su historial.
-	if _, err := a.pool.Exec(ctx, `
-		INSERT INTO mfa_exclusions (user_id, added_by_user_id) VALUES ($1::bigint, $2::bigint)`, quieto, adminID); err != nil {
-		t.Fatal(err)
-	}
+	// Pasar a Administrador ya no depende de ninguna otra configuración.
 	if code, out := api.patch(adminTok, quieto, map[string]any{"role": auth.RoleAdministrador}); code != http.StatusOK {
 		t.Fatalf("pasar a Administrador: %d %v", code, out)
-	}
-	var excluido bool
-	var quitadas int
-	if err := a.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM mfa_exclusions WHERE user_id = $1::bigint),
-		       (SELECT count(*) FROM mfa_audit WHERE target_user_id = $1::bigint AND accion = $2)`,
-		quieto, mfaExclusionQuitada).Scan(&excluido, &quitadas); err != nil {
-		t.Fatal(err)
-	}
-	if excluido || quitadas != 1 {
-		t.Errorf("el Administrador nuevo no debía seguir en la lista de exclusión: excluido=%v registros=%d", excluido, quitadas)
 	}
 }

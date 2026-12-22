@@ -5,6 +5,7 @@ import { ApiError, errorMessage, get, post } from '../api/client';
 import type { CatalogItem, Estado, FormRules, Solicitud } from '../api/types';
 import { useUser } from '../auth/AuthContext';
 import PageHeader from '../components/PageHeader';
+import { LEGAL_PATHS } from '../legal/config';
 import { ESTADO_LABEL, formatDateTime } from '../lib/format';
 import { useCatalogs } from '../lib/useCatalogs';
 import {
@@ -468,6 +469,17 @@ export default function Formulario() {
               </div>
             </>
           )}
+
+          {/* Aviso de privacidad en el momento de recoger los datos. El enlace
+              abre en otra pestaña para no perder lo que ya se escribió. */}
+          <p className="tt-hint tt-form-privacy">
+            Antes de registrar, infórmale al cliente que sus datos se guardan para atender esta solicitud y hacerle
+            seguimiento, y que puede consultar la{' '}
+            <a href={LEGAL_PATHS.privacidad} target="_blank" rel="noopener noreferrer">
+              política de tratamiento de datos
+            </a>
+            .
+          </p>
 
           <div className="tt-form-actions">
             <Button

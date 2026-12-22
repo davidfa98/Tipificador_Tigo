@@ -137,7 +137,7 @@ export function SolicitarEnlace({
           Enviar enlace
         </Button>
         {waitingCheck && <p className="tt-hint tt-turnstile-hint">Completa la verificación de seguridad para continuar.</p>}
-        <div className="tt-mfa-links">
+        <div className="tt-auth-links">
           <button type="button" className="tt-link" onClick={onBack} disabled={loading}>
             Volver al ingreso
           </button>
@@ -183,7 +183,6 @@ export function RestablecerClave() {
   const [state, setState] = useState<ResetState>({ kind: 'checking' });
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -268,11 +267,10 @@ export function RestablecerClave() {
     );
   }
 
-  const mfa = state.link.mfa_required;
   // La cédula no se conoce en esta pantalla: esa regla la revisa el servidor.
   const problem = next ? passwordProblem(next, '') : '';
   const mismatch = confirm !== '' && confirm !== next;
-  const canSubmit = next !== '' && !problem && confirm === next && (!mfa || code.length === 6) && !loading;
+  const canSubmit = next !== '' && !problem && confirm === next && !loading;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -285,18 +283,17 @@ export function RestablecerClave() {
       const result = await post<PasswordResetResponse>('/api/auth/password/reset', {
         token,
         new_password: next,
-        ...(mfa ? { code } : {}),
       });
       setNext('');
       setConfirm('');
-      setCode('');
       setState({ kind: 'done', result });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'invalid_reset_token') {
         setState({ kind: 'invalid', message: err.message });
-      } else if (err instanceof ApiError && ['mfa_code_required', 'invalid_mfa_code', 'mfa_code_used'].includes(err.code)) {
-        setFields({ code: err.message });
-        setCode('');
+      } else if (err instanceof ApiError && err.code === 'mfa_code_required') {
+        // Solo mientras termina una actualización: una copia anterior del
+        // servidor todavía pide el código que esta versión ya no usa.
+        setError('La plataforma se está actualizando. Espera un minuto e intenta de nuevo.');
       } else if (err instanceof ApiError && Object.keys(err.fields).length > 0) {
         setFields(err.fields);
       } else {
@@ -311,11 +308,7 @@ export function RestablecerClave() {
   return (
     <AuthShell
       title="Crea tu contraseña nueva"
-      subtitle={
-        mfa
-          ? 'Escribe tu contraseña nueva y el código de tu app de verificación en dos pasos.'
-          : 'Escribe tu contraseña nueva. Si tu cuenta estaba bloqueada, queda desbloqueada.'
-      }
+      subtitle="Escribe tu contraseña nueva. Si tu cuenta estaba bloqueada, queda desbloqueada."
       foot="Al guardar se cierran todas tus sesiones abiertas."
     >
       <Form onSubmit={submit} error={!!error}>
@@ -343,33 +336,11 @@ export function RestablecerClave() {
           error={mismatch ? 'Las contraseñas no coinciden.' : undefined}
         />
         <p className="tt-hint">Mínimo 8 caracteres, con letras y números. No puede ser igual a tu cédula.</p>
-        {mfa && (
-          <>
-            <Form.Input
-              id="tt-clave-codigo"
-              label="Código de 6 dígitos de tu app de verificación"
-              placeholder="000000"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={6}
-              value={code}
-              input={{ className: 'tt-mfa-input' }}
-              onChange={(_, d) => {
-                setCode(d.value.replace(/\D/g, '').slice(0, 6));
-                setFields((f) => ({ ...f, code: '' }));
-              }}
-              error={fields.code || undefined}
-            />
-            <p className="tt-hint">
-              Aquí no sirven los códigos de respaldo. Si no tienes el celular, escribe a la mesa de ayuda.
-            </p>
-          </>
-        )}
         <Message error size="small" content={error} />
         <Button primary fluid size="large" type="submit" loading={loading} disabled={!canSubmit}>
           Guardar contraseña
         </Button>
-        <div className="tt-mfa-links">
+        <div className="tt-auth-links">
           <button type="button" className="tt-link" onClick={goToLogin} disabled={loading}>
             Ir al ingreso
           </button>

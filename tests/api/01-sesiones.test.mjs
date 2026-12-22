@@ -21,13 +21,6 @@ const PROTEGIDAS = [
   ['GET', '/api/permissions'],
   ['PUT', '/api/permissions'],
   ['GET', '/api/permissions/audit'],
-  ['GET', '/api/mfa/settings'],
-  ['PUT', '/api/mfa/roles'],
-  ['GET', '/api/mfa/users'],
-  ['POST', '/api/mfa/exclusions'],
-  ['DELETE', '/api/mfa/exclusions/1'],
-  ['POST', '/api/mfa/users/1/reset'],
-  ['GET', '/api/mfa/audit'],
   ['GET', '/api/catalogs'],
   ['GET', '/api/catalogs/items?type=TIENDA'],
   ['POST', '/api/catalogs/items'],
@@ -84,14 +77,31 @@ test('un token alterado o firmado por otro no sirve', async () => {
   }
 });
 
-test('el reto de la verificación en dos pasos no sirve como token de acceso', async () => {
-  const res = await call('POST', '/api/auth/login', { body: { username: USERS.lider, password: PASSWORD } });
-  assert.equal(res.status, 200);
-  assert.equal(res.body.mfa_required, true, 'al Líder se le exige la verificación en dos pasos');
-  assert.equal(res.body.access_token, undefined, 'sin el segundo paso no hay token de acceso');
-  for (const path of ['/api/users', '/api/auth/me', '/api/reports/dashboard', '/api/catalogs']) {
-    const intento = await call('GET', path, { token: res.body.mfa.challenge });
-    assert.equal(intento.status, 401, `el reto abrió ${path}`);
+test('la verificación en dos pasos se retiró: todos ingresan en un solo paso y sus rutas ya no existen', async () => {
+  // Quienes antes debían dar el código de su app reciben la sesión de una vez.
+  for (const quien of ['admin', 'lider', 'back']) {
+    const res = await call('POST', '/api/auth/login', { body: { username: USERS[quien], password: PASSWORD } });
+    assert.equal(res.status, 200, `ingreso de ${quien}`);
+    assert.ok(res.body.access_token, `${quien} recibe el token de acceso con solo la contraseña`);
+    assert.equal(res.body.mfa_required, undefined);
+    assert.equal(res.body.mfa, undefined);
+    assert.equal(res.body.backup_codes, undefined);
+    assert.match(res.headers.get('set-cookie') || '', /^tt_refresh=/);
+    await call('POST', '/api/auth/logout', { headers: { Cookie: (res.headers.get('set-cookie') || '').split(';')[0] } });
+  }
+  const admin = await as('admin');
+  for (const [method, path] of [
+    ['POST', '/api/auth/mfa/verify'],
+    ['POST', '/api/auth/mfa/enroll'],
+    ['GET', '/api/mfa/settings'],
+    ['PUT', '/api/mfa/roles'],
+    ['GET', '/api/mfa/users'],
+    ['POST', '/api/mfa/exclusions'],
+    ['POST', `/api/mfa/users/${admin.user.id}/reset`],
+    ['GET', '/api/mfa/audit'],
+  ]) {
+    const res = await call(method, path, { token: admin.token, body: method === 'GET' ? undefined : {} });
+    assert.equal(res.status, 404, `${method} ${path} respondió ${res.status}`);
   }
 });
 

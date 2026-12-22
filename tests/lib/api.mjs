@@ -1,20 +1,9 @@
-// Cliente mínimo para las pruebas: ingresa con cada usuario de prueba (incluida
-// la verificación en dos pasos) y llama a la API a través del gateway, igual
-// que el navegador. No usa ninguna dependencia: solo Node 22.
-
-import { createHmac } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Cliente mínimo para las pruebas: ingresa con cada usuario de prueba y llama
+// a la API a través del gateway, igual que el navegador. No usa ninguna
+// dependencia: solo Node 22.
 
 /** Dirección de la plataforma (la interfaz o el gateway). */
 export const BASE = (process.env.E2E_URL || 'http://localhost:8080').replace(/\/$/, '');
-/**
- * Nombre del entorno bajo el que se guardan los secretos de la verificación en
- * dos pasos. Por defecto es la dirección; se fija cuando la misma plataforma
- * se prueba por dos direcciones (el gateway y la interfaz).
- */
-const ENTORNO = (process.env.E2E_ENTORNO || BASE).replace(/\/$/, '');
 /** Contraseña de los usuarios de database/seed_dev_users.sql. */
 export const PASSWORD = process.env.E2E_PASSWORD || 'Prueba2026*';
 
@@ -48,51 +37,6 @@ export const ACCESOS = 'back';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---- Verificación en dos pasos (TOTP, RFC 6238) ------------------------------
-
-function base32Decode(text) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  let bits = '';
-  for (const ch of text.replace(/[\s=]/g, '').toUpperCase()) {
-    const v = alphabet.indexOf(ch);
-    if (v < 0) throw new Error('secreto TOTP inválido');
-    bits += v.toString(2).padStart(5, '0');
-  }
-  const bytes = [];
-  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
-  return Buffer.from(bytes);
-}
-
-/** Código de 6 dígitos del secreto (en base32) para el instante dado. */
-export function totp(secret, at = Date.now()) {
-  const msg = Buffer.alloc(8);
-  msg.writeBigUInt64BE(BigInt(Math.floor(at / 30000)));
-  const sum = createHmac('sha1', base32Decode(secret)).update(msg).digest();
-  const off = sum[sum.length - 1] & 0x0f;
-  return String((sum.readUInt32BE(off) & 0x7fffffff) % 1_000_000).padStart(6, '0');
-}
-
-// Los secretos de quienes se enrolan durante las pruebas se guardan aquí, para
-// que la siguiente corrida pueda volver a ingresar con ellos. Es un archivo
-// local de pruebas: está en .gitignore.
-const STATE_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '.estado', 'mfa.json');
-
-function readSecrets() {
-  return existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : {};
-}
-
-function saveSecret(key, secret) {
-  const all = readSecrets();
-  all[key] = secret;
-  mkdirSync(dirname(STATE_FILE), { recursive: true });
-  writeFileSync(STATE_FILE, JSON.stringify(all, null, 2));
-}
-
-/** Secreto de la verificación en dos pasos de un usuario de prueba ya enrolado. */
-export function secretoMfa(username) {
-  return readSecrets()[`${ENTORNO}|${username}`] || null;
-}
-
 // ---- Peticiones -------------------------------------------------------------
 
 /**
@@ -125,12 +69,10 @@ const sessions = new Map();
 
 /**
  * Ingresa con la cédula indicada y devuelve { token, user, cookie }. Las
- * sesiones se reutilizan dentro de la misma corrida. Si al usuario se le exige
- * la verificación en dos pasos, la completa: se enrola la primera vez y luego
- * usa el secreto guardado.
+ * sesiones se reutilizan dentro de la misma corrida.
  */
 export async function login(username, password = PASSWORD) {
-  const key = `${ENTORNO}|${username}`;
+  const key = username;
   if (sessions.has(key)) return sessions.get(key);
   let res;
   for (let attempt = 0; ; attempt++) {
@@ -144,7 +86,7 @@ export async function login(username, password = PASSWORD) {
     break;
   }
   if (res.status !== 200) throw new Error(`ingreso de ${username}: ${res.status} ${JSON.stringify(res.body)}`);
-  if (res.body.mfa_required) res = await secondStep(key, res.body.mfa);
+  if (!res.body.access_token) throw new Error(`ingreso de ${username}: la respuesta no trae la sesión`);
   const session = {
     token: res.body.access_token,
     user: res.body.user,
@@ -152,31 +94,6 @@ export async function login(username, password = PASSWORD) {
   };
   sessions.set(key, session);
   return session;
-}
-
-async function secondStep(key, mfa) {
-  let secret = readSecrets()[key];
-  if (mfa.mode === 'enroll') {
-    secret = mfa.secret.replace(/\s/g, '');
-    saveSecret(key, secret);
-  } else if (!secret) {
-    throw new Error(
-      `${key} ya tiene la verificación en dos pasos y esta carpeta no guarda su secreto. ` +
-        'Reiníciala en Usuarios > Verificación en dos pasos (o con una base nueva) y vuelve a correr la prueba.',
-    );
-  }
-  const path = mfa.mode === 'enroll' ? '/api/auth/mfa/enroll' : '/api/auth/mfa/verify';
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await call('POST', path, { body: { challenge: mfa.challenge, code: totp(secret) } });
-    if (res.status === 200) return res;
-    // Un código sirve una sola vez: si ya se usó en este intervalo de 30
-    // segundos se espera al siguiente.
-    if (res.body?.error?.code !== 'mfa_code_used' && res.body?.error?.code !== 'invalid_mfa_code') {
-      throw new Error(`segundo paso de ${key}: ${res.status} ${JSON.stringify(res.body)}`);
-    }
-    await sleep(30000 - (Date.now() % 30000) + 500);
-  }
-  throw new Error(`segundo paso de ${key}: el código no fue aceptado`);
 }
 
 /** Olvida las sesiones guardadas (para probar el ingreso de nuevo). */

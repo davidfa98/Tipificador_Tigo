@@ -57,9 +57,9 @@ envs:
     scope: RUN_TIME
     type: SECRET
     value: "REEMPLAZAR_EN_DIGITALOCEAN"
-  # Llave de cifrado de la cédula, los teléfonos y el secreto de la
-  # verificación en dos pasos (openssl rand -base64 32). La usan el gateway,
-  # la cola y la búsqueda. Guarda una copia segura: si se pierde, los datos
+  # Llave de cifrado de la cédula y los teléfonos de los clientes y del correo
+  # de los usuarios (openssl rand -base64 32). La usan el gateway, la cola y
+  # la búsqueda. Guarda una copia segura: si se pierde, los datos
   # cifrados y los respaldos no se pueden leer.
   - key: DATA_ENCRYPTION_KEY
     scope: RUN_TIME
@@ -177,15 +177,6 @@ services:
       # agrega las dos variables en el panel para activarla, o ninguna.
       #   TURNSTILE_SITE_KEY    (llave pública)
       #   TURNSTILE_SECRET_KEY  (secreta, marcada como Encrypt)
-      # Verificación en dos pasos. Nombre que muestra la app autenticadora del
-      # celular y minutos para escribir el código después de la contraseña.
-      # Qué roles la exigen se configura en Usuarios > Verificación en dos pasos.
-      - key: MFA_ISSUER
-        scope: RUN_TIME
-        value: "Tipificador Tigo"
-      - key: MFA_CHALLENGE_MINUTES
-        scope: RUN_TIME
-        value: "5"
       # Mesa de ayuda de la pantalla de ingreso. Envíos por hora desde una
       # misma dirección IP, por copia del servicio (una sede completa sale por
       # una sola dirección), y tope de casos nuevos en 24 horas entre todas.
@@ -229,6 +220,11 @@ services:
       - key: PASSWORD_RESET_ATTEMPTS_PER_MINUTE
         scope: RUN_TIME
         value: "20"
+      # Solicitudes de enlace por dirección IP y por minuto, por copia. Corta
+      # antes de consultar la base. Opcional: sin la variable vale 10.
+      - key: PASSWORD_RESET_REQUESTS_PER_MINUTE
+        scope: RUN_TIME
+        value: "10"
       # Cédula del primer Administrador, solo números. Solo se usa si todavía no
       # existe ningún Administrador (por ejemplo, con una base recién creada).
       - key: BOOTSTRAP_ADMIN_USERNAME
@@ -431,6 +427,44 @@ static_sites:
       - key: VITE_APP_NAME
         scope: BUILD_TIME
         value: Gestión de Cancelaciones
+      # Datos del responsable del tratamiento de datos personales. Los muestran
+      # las páginas /legal/privacidad, /legal/cookies y /legal/terminos, que se
+      # enlazan desde el ingreso. La política debe identificar al responsable
+      # (Ley 1581 de 2012 y Decreto 1377 de 2013, artículo 13): mientras falten
+      # la razón social, el domicilio, la dirección, el correo y el teléfono, la
+      # página muestra un aviso de "datos pendientes de publicar".
+      # Quita el "#" de cada una y escribe el dato real de la empresa. Cambian
+      # con una compilación nueva del sitio (son de BUILD_TIME).
+      # - key: VITE_LEGAL_RAZON_SOCIAL
+      #   scope: BUILD_TIME
+      #   value: "Razón social de la empresa S.A.S."
+      # - key: VITE_LEGAL_NIT
+      #   scope: BUILD_TIME
+      #   value: "900.000.000-0"
+      # - key: VITE_LEGAL_DOMICILIO
+      #   scope: BUILD_TIME
+      #   value: "Bogotá D.C., Colombia"
+      # - key: VITE_LEGAL_DIRECCION
+      #   scope: BUILD_TIME
+      #   value: "Dirección de la sede principal"
+      # - key: VITE_LEGAL_CORREO
+      #   scope: BUILD_TIME
+      #   value: "correo-de-datos-personales@empresa.example"
+      # - key: VITE_LEGAL_TELEFONO
+      #   scope: BUILD_TIME
+      #   value: "Teléfono de contacto"
+      # Área o persona que atiende las consultas y reclamos de los titulares.
+      # - key: VITE_LEGAL_AREA
+      #   scope: BUILD_TIME
+      #   value: "Oficial de protección de datos"
+      # Fecha desde la que rige la política, como se quiera mostrar.
+      # - key: VITE_LEGAL_VIGENCIA
+      #   scope: BUILD_TIME
+      #   value: "1 de enero de 2027"
+      # Opcional: dirección https de la política corporativa completa.
+      # - key: VITE_LEGAL_POLITICA_URL
+      #   scope: BUILD_TIME
+      #   value: "https://empresa.example/politica-de-datos"
 
 ingress:
   rules:

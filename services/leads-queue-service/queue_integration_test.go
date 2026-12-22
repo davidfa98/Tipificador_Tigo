@@ -372,13 +372,16 @@ func TestLaColaYLosFiltrosPorAlcanceUsanIndices(t *testing.T) {
 			t.Errorf("%s no debía recorrer toda la tabla:\n%s", what, plan)
 		}
 	}
-	// uses exige, además, que la resuelva ese índice.
-	uses := func(what, plan, index string) {
+	// uses exige, además, que la resuelva uno de esos índices.
+	uses := func(what, plan string, indexes ...string) {
 		t.Helper()
 		indexed(what, plan)
-		if !strings.Contains(plan, "Scan using "+index+" on") {
-			t.Errorf("%s debía resolverse con el índice %s:\n%s", what, index, plan)
+		for _, index := range indexes {
+			if strings.Contains(plan, "Scan using "+index+" on") {
+				return
+			}
 		}
+		t.Errorf("%s debía resolverse con el índice %s:\n%s", what, strings.Join(indexes, " o "), plan)
 	}
 	// ordered exige que no haya que ordenar: el índice ya entrega el orden.
 	ordered := func(what, plan string) {
@@ -390,17 +393,21 @@ func TestLaColaYLosFiltrosPorAlcanceUsanIndices(t *testing.T) {
 
 	// La cola FIFO: la siguiente pendiente, con entidad y sin ella. Es la
 	// consulta real de la toma automática.
+	// Con entidad la resuelve el índice de pendientes (parcial y ordenado por
+	// entidad y antigüedad) o, si la base lo prefiere, el general de la cola
+	// por entidad: los dos entregan el mismo orden.
+	porEntidad := []string{"solicitudes_pendientes_idx", "solicitudes_cola_entidad_idx"}
 	for name, c := range map[string]struct {
-		f     scope.Filter
-		index string
+		f       scope.Filter
+		indexes []string
 	}{
-		"la toma automática de un asesor de Tigo":   {scope.Filter{OperacionID: &tigo}, "solicitudes_cola_entidad_idx"},
-		"la toma automática de un asesor de Coltel": {scope.Filter{OperacionID: &coltel}, "solicitudes_cola_entidad_idx"},
-		"la toma automática sin límite de entidad":  {scope.Filter{}, "solicitudes_cola_fifo_idx"},
+		"la toma automática de un asesor de Tigo":   {scope.Filter{OperacionID: &tigo}, porEntidad},
+		"la toma automática de un asesor de Coltel": {scope.Filter{OperacionID: &coltel}, porEntidad},
+		"la toma automática sin límite de entidad":  {scope.Filter{}, []string{"solicitudes_cola_fifo_idx"}},
 	} {
 		sql, args := nextPendingSQL(c.f, "", 1)
 		plan := explainIn(t, ctx, tx, sql, args...)
-		uses(name, plan, c.index)
+		uses(name, plan, c.indexes...)
 		ordered(name, plan)
 	}
 	// La página de la cola que ve el asesor (las pendientes más antiguas): con
@@ -419,10 +426,26 @@ func TestLaColaYLosFiltrosPorAlcanceUsanIndices(t *testing.T) {
 	// salen del índice, sin tocar la tabla.
 	plan := explainIn(t, ctx, tx, `SELECT min(created_at) FROM solicitudes_cancelacion
 		 WHERE estado_gestion = 'PENDIENTE' AND operacion_id = $1::bigint`, tigo)
-	uses("la pendiente más antigua de una entidad", plan, "solicitudes_cola_entidad_idx")
+	uses("la pendiente más antigua de una entidad", plan, porEntidad...)
 	plan = explainIn(t, ctx, tx, `SELECT min(created_at) FROM solicitudes_cancelacion
 		 WHERE estado_gestion = 'PENDIENTE' AND regional_id = $1::bigint`, regionales[0])
 	uses("la pendiente más antigua de una regional", plan, "solicitudes_abiertas_regional_idx")
+
+	// Contar la cola de una entidad, que es lo que la pantalla de Gestión pide
+	// una y otra vez, nunca recorre la tabla, tampoco con el límite por entidad
+	// de Call Center de un aliado. Con estas pocas filas la base puede elegir
+	// cualquier índice de la cola; con volumen usa el de pendientes, que se
+	// resuelve sin visitar la tabla (ver el informe).
+	aliado := int64(1)
+	for name, f := range map[string]scope.Filter{
+		"contar la cola de una entidad":             {OperacionID: &tigo},
+		"contar la cola de un aliado en su entidad": {OperacionID: &tigo, EntidadCallID: &aliado},
+	} {
+		where, args := f.Where("s", 1)
+		plan := explainIn(t, ctx, tx,
+			`SELECT count(*) FROM solicitudes_cancelacion s WHERE s.estado_gestion = 'PENDIENTE'`+where, args...)
+		indexed(name, plan)
+	}
 
 	// El resto de filtros por alcance de informes y búsqueda: lo abierto y lo
 	// creado o gestionado en el periodo, por entidad y por regional. Ninguno

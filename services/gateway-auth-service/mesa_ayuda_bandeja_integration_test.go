@@ -13,13 +13,13 @@ import (
 // TEST_DATABASE_URL. Crean sus usuarios y casos y los borran al terminar.
 
 type trayFixture struct {
-	*mfaFixture
+	*accountFixture
 	cedulas []string
 }
 
 func newTrayFixture(t *testing.T) *trayFixture {
 	t.Helper()
-	tf := &trayFixture{mfaFixture: newMFAFixture(t)}
+	tf := &trayFixture{accountFixture: newAccountFixture(t)}
 	// Se registra después que el de los usuarios, así que corre antes.
 	t.Cleanup(func() {
 		if _, err := tf.a.pool.Exec(tf.ctx, `DELETE FROM mesa_ayuda_casos WHERE cedula = ANY($1::text[])`, tf.cedulas); err != nil {
@@ -176,7 +176,7 @@ func TestBandejaAtiendeRestableceYCierra(t *testing.T) {
 		t.Fatal("el caso cerrado debía pasar a la bandeja de cerrados")
 	}
 	// Cerrado no se toca más.
-	for _, what := range []string{"atender", "restablecer-contrasena", "reiniciar-verificacion"} {
+	for _, what := range []string{"atender", "restablecer-contrasena"} {
 		if code, out := tf.action(back, id, what, nil); code != http.StatusConflict || errorCode(out) != "case_closed" {
 			t.Errorf("%s con el caso cerrado: %d %v", what, code, out)
 		}
@@ -193,44 +193,49 @@ func TestBandejaAtiendeRestableceYCierra(t *testing.T) {
 	}
 }
 
-func TestBandejaReiniciaLaVerificacionDesdeElCaso(t *testing.T) {
+// La verificación en dos pasos se retiró: la bandeja ya no la reinicia ni la
+// muestra, y un caso que quedó guardado con ese motivo se sigue viendo y
+// atendiendo como cualquier otro.
+func TestBandejaSinVerificacionEnDosPasos(t *testing.T) {
 	tf := newTrayFixture(t)
-	// La verificación se exige a los supervisores para poder enrolar a uno.
-	if _, err := tf.a.pool.Exec(tf.ctx, `UPDATE mfa_role_settings SET required = TRUE WHERE role = 'SUPERVISOR_CALL'`); err != nil {
-		t.Fatal(err)
+	_, sup, _ := tf.user(auth.RoleSupervisorCall)
+	_, _, back := tf.user(auth.RoleBack)
+	// El formulario ya no recibe ese motivo.
+	body := helpDeskCase(sup)
+	body["motivo"] = "CODIGO_DOS_PASOS"
+	if code, out, _ := helpDeskPost(t, tf.a, "198.51.100.7", body); code != http.StatusUnprocessableEntity {
+		t.Fatalf("el motivo retirado no debía recibirse: %d %v", code, out)
 	}
-	supID, sup, _ := tf.user(auth.RoleSupervisorCall)
-	tf.enroll(sup)
-	backID, _, back := tf.user(auth.RoleBack)
-	id := tf.newCase(sup, "CODIGO_DOS_PASOS")
-
-	if c := cuentaDe(tf.tray(back, "abiertos", id)); c["mfa_enrolled"] != true || c["mfa_required"] != true {
-		t.Fatalf("la cuenta debía mostrar la verificación configurada: %v", c)
-	}
-	code, out := tf.action(back, id, "reiniciar-verificacion", nil)
-	if code != http.StatusOK || cuentaDe(casoDe(out))["mfa_enrolled"] != false || casoDe(out)["estado"] != "EN_PROCESO" {
-		t.Fatalf("reiniciar: %d %v", code, out)
-	}
-	var codes int
-	tf.column(`SELECT count(*) FROM mfa_backup_codes WHERE user_id = $1::bigint`, supID, &codes)
-	if codes != 0 {
-		t.Fatal("los códigos de respaldo debían borrarse")
-	}
-	var actor int64
-	var detalle string
+	// Un caso de antes del retiro.
+	tf.cedulas = append(tf.cedulas, sup)
+	var id int64
 	if err := tf.a.pool.QueryRow(tf.ctx, `
-		SELECT actor_user_id, detalle FROM mfa_audit WHERE target_user_id = $1::bigint AND accion = 'REINICIO'`, supID).
-		Scan(&actor, &detalle); err != nil {
+		INSERT INTO mesa_ayuda_casos (motivo, cedula, nombre, telefono_contacto, detalle)
+		VALUES ('CODIGO_DOS_PASOS', $1, 'Persona De Antes', '3001234567', 'No me llega el código de la app.')
+		RETURNING id`, sup).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if actor != backID || !strings.Contains(detalle, fmt.Sprintf("caso %d de la mesa de ayuda", id)) {
-		t.Fatalf("el historial debía decir quién y desde qué caso: %d %q", actor, detalle)
+	caso := tf.tray(back, "abiertos", id)
+	if caso == nil || !strings.Contains(fmt.Sprint(caso["motivo_label"]), "dos pasos") {
+		t.Fatalf("el caso anterior debía verse con el texto de su motivo: %v", caso)
 	}
-	// En el siguiente ingreso se enrola otra vez.
-	tf.challenge(sup, mfaModeEnroll)
-	// Fuera de la bandeja el Back de Accesos sigue sin administrar la verificación.
-	if code, _ := request(t, tf.h, back, http.MethodPost, fmt.Sprintf("/api/mfa/users/%d/reset", supID), nil); code != http.StatusForbidden {
-		t.Fatalf("el reinicio fuera de un caso es del Administrador y el Líder: %d", code)
+	c := cuentaDe(caso)
+	if c["administrable"] != true {
+		t.Fatalf("el Back de Accesos administra al supervisor: %v", c)
+	}
+	for _, campo := range []string{"mfa_required", "mfa_enrolled"} {
+		if _, ok := c[campo]; ok {
+			t.Errorf("la cuenta ya no debe traer %s: %v", campo, c)
+		}
+	}
+	// La ruta del reinicio ya no existe.
+	noRoute(t, tf.h, back, fmt.Sprintf("/api/mesa-ayuda/bandeja/%d/reiniciar-verificacion", id))
+	// El caso se atiende y se cierra como cualquier otro.
+	if code, out := tf.action(back, id, "restablecer-contrasena", nil); code != http.StatusOK || out["temporary_password"] == nil {
+		t.Fatalf("restablecer desde un caso anterior: %d %v", code, out)
+	}
+	if code, out := tf.action(back, id, "cerrar", map[string]string{"resultado": "RESUELTO", "nota": "Ya ingresa sin el segundo paso."}); code != http.StatusOK {
+		t.Fatalf("cerrar un caso anterior: %d %v", code, out)
 	}
 }
 
@@ -251,10 +256,8 @@ func TestBandejaSoloCambiaCuentasQueAdministra(t *testing.T) {
 	if c["administrable"] != false || c["role"] != auth.RoleLider || c["full_name"] != nil || c["id"] != nil {
 		t.Fatalf("de una cuenta que no administra solo debía ver el rol: %v", c)
 	}
-	for _, what := range []string{"restablecer-contrasena", "reiniciar-verificacion"} {
-		if code, out := tf.action(back, casoLider, what, nil); code != http.StatusForbidden {
-			t.Errorf("%s de un Líder por el Back: %d %v", what, code, out)
-		}
+	if code, out := tf.action(back, casoLider, "restablecer-contrasena", nil); code != http.StatusForbidden {
+		t.Errorf("restablecer-contrasena de un Líder por el Back: %d %v", code, out)
 	}
 	// Lo atiende el Administrador.
 	if code, out := tf.action(admin, casoLider, "restablecer-contrasena", nil); code != http.StatusOK {

@@ -113,13 +113,10 @@ export function refreshSession(): Promise<Session | null> {
 /** Hace la petición y, si el token venció, renueva la sesión y la repite una vez. */
 async function request(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<Response> {
   let res = await send(method, path, body, extra);
-  // El ingreso (incluido el segundo paso de la verificación) no tiene sesión que renovar.
-  // Tampoco la autogestión de contraseña, que se usa sin sesión.
+  // El ingreso no tiene sesión que renovar. Tampoco la autogestión de
+  // contraseña, que se usa sin sesión.
   const isAuthCall =
-    path === '/api/auth/login' ||
-    path === '/api/auth/refresh' ||
-    path.startsWith('/api/auth/mfa/') ||
-    path.startsWith('/api/auth/password/');
+    path === '/api/auth/login' || path === '/api/auth/refresh' || path.startsWith('/api/auth/password/');
   if (res.status === 401 && !isAuthCall) {
     discard(res);
     const session = await refreshSession();

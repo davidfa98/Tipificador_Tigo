@@ -132,6 +132,7 @@ func postCase(t *testing.T, a *app, cedula, motivo string) int64 {
 	t.Helper()
 	body := helpDeskCase(cedula)
 	body["motivo"] = motivo
+	body["detalle"] = "La pantalla muestra un aviso y no deja seguir."
 	if code, out, _ := helpDeskPost(t, a, "198.51.100.30", body); code != http.StatusCreated {
 		t.Fatalf("el caso debía recibirse: %d %v", code, out)
 	}
@@ -344,7 +345,7 @@ func TestAvisosTopePorDireccion(t *testing.T) {
 	cedula := fmt.Sprintf("%d81", tf.f.base)
 	registered(t, tf.a, cedula, "Persona Con Tope", "tope."+cedula+"@correo.com")
 	var casos []int64
-	for _, motivo := range []string{"OLVIDE_CONTRASENA", "USUARIO_BLOQUEADO", "CODIGO_DOS_PASOS"} {
+	for _, motivo := range []string{"OLVIDE_CONTRASENA", "USUARIO_BLOQUEADO", "ERROR_APLICACION"} {
 		casos = append(casos, postCase(t, tf.a, cedula, motivo))
 	}
 	for i, want := range []string{mailPendiente, mailPendiente, mailOmitido} {

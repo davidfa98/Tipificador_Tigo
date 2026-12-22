@@ -25,7 +25,7 @@ test('los motivos se leen sin sesión y son las causas comunes de soporte', asyn
   assert.equal(res.status, 200);
   assert.deepEqual(
     res.body.motivos.map((m) => m.code),
-    ['OLVIDE_CONTRASENA', 'USUARIO_BLOQUEADO', 'CODIGO_DOS_PASOS', 'ERROR_APLICACION', 'OTRO'],
+    ['OLVIDE_CONTRASENA', 'USUARIO_BLOQUEADO', 'ERROR_APLICACION', 'OTRO'],
   );
   for (const m of res.body.motivos) assert.ok(m.label, `el motivo ${m.code} trae su texto`);
   assert.ok(res.body.detalle_min > 0 && res.body.detalle_max >= res.body.detalle_min);

@@ -18,6 +18,7 @@ DigitalOcean, sin usar la terminal.
 - [Paso 9. Avisos](#paso-9-avisos)
 - [Paso 10. Respaldo semanal fuera de DigitalOcean](#paso-10-respaldo-semanal-fuera-de-digitalocean)
 - [Paso 11. Apagar Supabase](#paso-11-apagar-supabase)
+- [Datos de la empresa en las páginas legales](#datos-de-la-empresa-en-las-páginas-legales)
 - [Cómo crecer cuando haga falta](#cómo-crecer-cuando-haga-falta)
 - [Qué pasa si algo falla](#qué-pasa-si-algo-falla)
 - [Si algo no sale como dice la guía](#si-algo-no-sale-como-dice-la-guía)
@@ -175,17 +176,12 @@ Nunca escribas las llaves ni las contraseñas en el archivo del repositorio.
 ## Paso 7. Primer ingreso y datos de prueba
 
 1. Abre la plataforma y entra con la cédula del Administrador y la contraseña
-   temporal. Ten a mano el celular con Google Authenticator o Microsoft
-   Authenticator: la plataforma te pide escanear un QR, escribir el código que
-   aparece en la app y guardar tus 10 códigos de respaldo. Después te pide
-   cambiar la contraseña. La guía para el usuario está en
-   [GUIA_VERIFICACION_DOS_PASOS.md](GUIA_VERIFICACION_DOS_PASOS.md).
+   temporal. La plataforma te pide cambiar la contraseña en ese primer
+   ingreso.
 2. En la app, pestaña **Overview**, cada servicio debe mostrar 2 copias
    funcionando.
 3. Crea al Líder. El Líder crea a los supervisores y cada supervisor
-   a sus asesores. El Líder también enrola su celular en su primer ingreso.
-4. Si quieres exigir la verificación a otros roles, o dejar por fuera a una
-   persona, entra a **Usuarios > Verificación en dos pasos**.
+   a sus asesores.
 
 Para cargar los datos de prueba, ejecuta en DBeaver (con Alt + X) los mismos
 archivos que se usaban en Supabase, en este orden: primero
@@ -219,7 +215,7 @@ real, para confirmar que aguanta. Se lanza desde GitHub, sin instalar nada.
 2. **Lanzar la prueba.** En GitHub, pestaña **Actions** > **Prueba de carga** >
    **Run workflow**. Escribe la dirección de la plataforma (con `https://`),
    pega la contraseña, marca la casilla de confirmación y pulsa **Run
-   workflow**. Tarda unos 7 minutos.
+   workflow**. Tarda unos 7 minutos, o 25 con la opción de 1480 usuarios.
 3. **Mirar DigitalOcean mientras corre.** En la app y en la base, pestaña
    **Insights**. El procesador de cada servicio y el de la base deberían
    quedarse por debajo del 60 %.
@@ -228,7 +224,7 @@ real, para confirmar que aguanta. Se lanza desde GitHub, sin instalar nada.
    todas las filas.
 5. **Borrar lo que dejó la prueba.** En DBeaver ejecuta
    [`services/loadtest/limpiar.sql`](../services/loadtest/limpiar.sql). No te
-   saltes este paso: borra los 900 usuarios de la prueba y sus solicitudes.
+   saltes este paso: borra los 1.600 usuarios de la prueba y sus solicitudes.
 
 Si el resultado dice `FALLÓ`, o el procesador pasa del 80 %, revisa
 [Cómo crecer cuando haga falta](#cómo-crecer-cuando-haga-falta) y repite la
@@ -286,6 +282,27 @@ Cuando la plataforma lleve unos días funcionando bien con la base nueva, pausa
 o borra el proyecto de Supabase para que no quede una copia olvidada de los
 datos de prueba.
 
+## Datos de la empresa en las páginas legales
+
+La política de datos personales (`/legal/privacidad`) debe decir quién responde
+por los datos. Esos datos los pones tú, una sola vez:
+
+1. En la app, abre el componente `frontend-ui` y entra a **Settings** >
+   **Environment Variables** > **Edit**.
+2. Agrega estas variables con los datos reales de la empresa:
+   `VITE_LEGAL_RAZON_SOCIAL`, `VITE_LEGAL_NIT`, `VITE_LEGAL_DOMICILIO` (ciudad),
+   `VITE_LEGAL_DIRECCION`, `VITE_LEGAL_CORREO`, `VITE_LEGAL_TELEFONO`,
+   `VITE_LEGAL_AREA` (quién atiende las solicitudes) y `VITE_LEGAL_VIGENCIA`
+   (desde cuándo rige). Si la empresa ya tiene una política publicada, agrega
+   también su dirección en `VITE_LEGAL_POLITICA_URL`.
+3. Guarda. El sitio se vuelve a compilar solo y en unos minutos la página muestra
+   los datos. Compruébalo en `https://tu-dominio/legal/privacidad`: ya no debe
+   salir el aviso de datos pendientes.
+
+Antes de darla por definitiva, pide a un abogado que revise el texto. Lo que
+falta resolver está en el
+[informe](INFORME_SEGURIDAD_RENDIMIENTO.md#pendientes-legales).
+
 ## Cómo crecer cuando haga falta
 
 Señales de que hace falta: llegan avisos de procesador, la prueba de carga
@@ -340,8 +357,6 @@ base o si hay que crear una nueva y copiar los datos.
 | `function gen_salt does not exist` al cargar usuarios de prueba | Ejecuta antes `CREATE EXTENSION IF NOT EXISTS pgcrypto;` |
 | La prueba de carga dice que el primer usuario no pudo ingresar | Falta ejecutar `usuarios.sql`, la contraseña no es la de la última vez que lo ejecutaste, o la dirección está mal. |
 | No aparece **Prueba de carga** en Actions | Todavía no se ha fusionado el pull request (paso 5). |
-| La plataforma dice que el código de verificación no es correcto | La hora del celular no está en automático. En el celular, activa fecha y hora automáticas y vuelve a intentar con el código que se ve en ese momento. |
-| Un usuario perdió o cambió el celular | Un Líder o el Administrador entra a **Usuarios > Verificación en dos pasos**, busca al usuario y pulsa **Reiniciar verificación**. En su siguiente ingreso escanea un QR nuevo. |
 
 Esta configuración se preparó con la documentación vigente de DigitalOcean y se
 probó en una réplica local, pero no se ha validado todavía contra una cuenta

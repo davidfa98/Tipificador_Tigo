@@ -59,7 +59,6 @@ test('inyección SQL en parámetros de búsqueda, informes, usuarios y catálogo
       [lider, `/api/users?entidad=${e}`],
       [lider, `/api/users?page=${e}&page_size=${e}`],
       [lider, `/api/catalogs/items?type=${e}`],
-      [lider, `/api/mfa/users?q=${e}&page=${e}`],
       [asesor, `/api/queue?x=${e}`],
       [tienda, `/api/solicitudes/abierta?tipo_documento_id=${e}&numero_documento=${e}`],
     ];

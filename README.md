@@ -9,10 +9,10 @@ No es un sitio comercial: no tiene landing, banners ni comparadores. Es una herr
 - [Celular y escritorio](#celular-y-escritorio)
 - [Arquitectura](#arquitectura)
 - [Roles y permisos](#roles-y-permisos)
-- [Verificación en dos pasos](#verificación-en-dos-pasos)
 - [Entidades de Call Center](#entidades-de-call-center)
 - [Mesa de ayuda](#mesa-de-ayuda)
 - [Recuperar la contraseña](#recuperar-la-contraseña)
+- [Datos personales, cookies y avisos legales](#datos-personales-cookies-y-avisos-legales)
 - [Reglas de negocio](#reglas-de-negocio)
 - [Ejecutar en local](#ejecutar-en-local)
 - [Pruebas](#pruebas)
@@ -34,7 +34,7 @@ La interfaz se adapta sola al tamaño de la pantalla, sin instalar nada: se entr
 
 Todo el tema visual (paleta Tigo, encabezados, tarjetas y reglas de celular) vive en `frontend-ui/src/theme.css`.
 
-El ingreso y sus variantes (verificación en dos pasos, recuperar la contraseña y cambio obligatorio) comparten `frontend-ui/src/components/AuthShell.tsx`: fondo azul con los círculos de la marca girando en órbitas alrededor del logo, y el formulario en una tarjeta blanca con el saludo y la fecha. La animación es solo CSS (`transform` y `opacity`), así que la mueve el compositor del navegador sin ejecutar código en cada cuadro; se queda quieta si el sistema pide reducir el movimiento y descansa sola tras tres minutos sin actividad.
+El ingreso y sus variantes (recuperar la contraseña y cambio obligatorio) comparten `frontend-ui/src/components/AuthShell.tsx`: fondo azul con los círculos de la marca girando en órbitas alrededor del logo, y el formulario en una tarjeta blanca con el saludo y la fecha. La animación es solo CSS (`transform` y `opacity`), así que la mueve el compositor del navegador sin ejecutar código en cada cuadro; se queda quieta si el sistema pide reducir el movimiento y descansa sola tras tres minutos sin actividad.
 
 ![Ingreso en escritorio](docs/capturas/escritorio-1-ingreso.png)
 
@@ -88,6 +88,7 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 │   ├── seed_catalogs.sql     Catálogos iniciales
 │   ├── revertir_motivo_autogestion_entidades.sql   Vuelta atrás del motivo, las entidades y los enlaces de contraseña
 │   ├── revertir_primera_toma.sql   Vuelta atrás de la primera toma que usan los informes
+│   ├── eliminar_datos_dos_pasos.sql   Borrado opcional y manual de los datos archivados de la verificación en dos pasos
 │   └── seed_dev_users.sql    Usuarios de prueba (solo local)
 ├── services/                 Microservicios en Go
 │   └── loadtest/             Herramienta de prueba de carga
@@ -96,7 +97,8 @@ Cada servicio es un binario y una imagen independientes. Todos validan el token 
 └── docs/
     ├── API.md                Contratos REST
     ├── DIGITALOCEAN.md       Guía de despliegue paso a paso
-    └── AUDITORIA_RENDIMIENTO_SEGURIDAD.md   Mediciones antes y después, y hallazgos de seguridad
+    ├── INFORME_SEGURIDAD_RENDIMIENTO.md     Revisión de diciembre de 2026: seguridad, rendimiento con 1.480 usuarios, retiro de los dos pasos y pendientes legales
+    └── AUDITORIA_RENDIMIENTO_SEGURIDAD.md   Auditoría anterior: mediciones antes y después, y hallazgos de seguridad
 ```
 
 ## Roles y permisos
@@ -166,31 +168,6 @@ Mixto era la entidad "todas las operaciones": un usuario de Call Center sin enti
 
 Mientras esté desactivada, un Asesor Call Center o un Supervisor Call que siga sin entidad no ve solicitudes ni informes: la pantalla le avisa que le falta la entidad. Nada se reasigna solo. `database/usuarios_en_mixto.sql` lista esos usuarios, con lo que ha gestionado cada uno por entidad, y trae las plantillas para pasarlos a Tigo o a Coltel. También se puede hacer en **Usuarios**, con el filtro "Sin entidad".
 
-## Verificación en dos pasos
-
-Además de la cédula y la contraseña, la plataforma puede pedir un código de 6 dígitos de una app autenticadora en el celular: **Google Authenticator** o **Microsoft Authenticator** (TOTP estándar, RFC 6238). No usa SMS, correo ni servicios externos, y no tiene costo. La guía de una página para el usuario está en [docs/GUIA_VERIFICACION_DOS_PASOS.md](docs/GUIA_VERIFICACION_DOS_PASOS.md).
-
-**Ingreso.** Cédula y contraseña, y luego el código que muestra la app. La primera vez la pantalla muestra un QR para enrolar el celular (y la clave para escribirla a mano si la cámara no lo lee), pide un código para confirmar y entrega **10 códigos de respaldo** de un solo uso, que el usuario debe guardar antes de entrar. Si no tiene el celular a mano, entra con uno de esos códigos.
-
-- Se acepta el código del momento y el de 30 segundos antes o después, por si la hora del celular está un poco corrida. Cada código sirve una sola vez.
-- Los códigos errados se cuentan como la contraseña: con `LOGIN_MAX_ATTEMPTS` (5) errados la cuenta se bloquea `LOGIN_LOCK_MINUTES` (15) minutos, y también suman al bloqueo por dirección IP.
-- Después de la contraseña hay `MFA_CHALLENGE_MINUTES` (5) minutos para escribir el código; luego hay que empezar de nuevo.
-- El secreto de cada usuario se guarda cifrado con `DATA_ENCRYPTION_KEY` (AES-256-GCM) y los códigos de respaldo solo como huella HMAC; ninguno queda legible en la base.
-
-**Configuración.** En **Usuarios > Verificación en dos pasos**, que solo ven el Administrador y el Líder (cualquier otro rol recibe `403` del backend aunque llame a la API):
-
-| Rol | Estado inicial |
-| --- | --- |
-| Administrador | Obligatoria. No se puede apagar |
-| Líder | Obligatoria |
-| Back de Accesos | Obligatoria |
-| Supervisor Call, Supervisor Tienda, Asesor Call Center, Asesor Tienda | Apagada |
-
-- **Interruptor por rol.** Encenderlo hace que todos los usuarios de ese rol enrolen su celular en su siguiente ingreso. Apagarlo no borra lo que ya enrolaron: si se vuelve a encender, siguen usando la misma app.
-- **Lista de exclusión.** A quien esté en ella no se le pide el código aunque su rol lo exija. El Administrador no puede quedar en la lista.
-- **Reiniciar verificación** (celular perdido o cambiado). Borra el secreto y los códigos de respaldo del usuario, le quita el bloqueo por intentos y cierra sus sesiones. En su siguiente ingreso enrola el celular de nuevo. Un Líder no puede reiniciar la de un Administrador.
-- **Historial.** Al final de la misma pantalla queda quién, cuándo y qué: cambios de los interruptores, altas y bajas en la lista de exclusión, reinicios, enrolamientos y uso de códigos de respaldo (tabla `mfa_audit`).
-
 ## Entidades de Call Center
 
 Cada Asesor Call Center y cada Supervisor Call pertenece a una **entidad de Call Center**, además de su operación (Tigo o Coltel). Las entidades son un catálogo en la base (`ENTIDAD`), así que se agregan sin tocar código:
@@ -226,7 +203,6 @@ En la pantalla de ingreso, debajo del botón **Ingresar**, está el botón **Mes
 | --- | --- |
 | Olvidé mi contraseña | Opcional |
 | Mi usuario está bloqueado | Opcional. El formulario recuerda que el bloqueo se quita solo a los 15 minutos |
-| Problema con el código de dos pasos | Opcional. El formulario recuerda revisar la hora del celular y los códigos de respaldo |
 | La aplicación muestra un error | Obligatoria |
 | Otro motivo | Obligatoria |
 
@@ -236,12 +212,12 @@ Para agregar o cambiar un motivo se edita la lista `helpDeskReasons` de `service
 
 - **Se consulta al abrirla y con el botón Actualizar.** No pregunta sola cada pocos segundos, así que no carga el servidor.
 - **Abiertos**, del más antiguo al más reciente, que es el orden en que se atienden. Los que llevan más de 2 horas (el ANS de contraseñas, desbloqueos y reinicios) se marcan en ámbar. **Cerrados**, los últimos cerrados primero, con quién lo cerró y su nota.
-- **Cada caso trae la cuenta de esa cédula**, si existe: nombre en la plataforma, rol, tienda o entidad, si está activa o bloqueada, si tiene la verificación en dos pasos y su último ingreso. Así se compara con lo que escribió la persona antes de tocar nada. De una cuenta que quien atiende no administra solo se ve el rol.
-- **Atender ahí mismo.** "Lo atiendo yo" pone el caso `EN_PROCESO` a su nombre, para que los demás lo vean. Desde el caso se **restablece la contraseña** (también quita el bloqueo y cierra sus sesiones; la temporal se muestra una vez para dictarla por llamada) o se **reinicia la verificación en dos pasos** (queda en su historial con el número del caso).
+- **Cada caso trae la cuenta de esa cédula**, si existe: nombre en la plataforma, rol, tienda o entidad, si está activa o bloqueada y su último ingreso. Así se compara con lo que escribió la persona antes de tocar nada. De una cuenta que quien atiende no administra solo se ve el rol.
+- **Atender ahí mismo.** "Lo atiendo yo" pone el caso `EN_PROCESO` a su nombre, para que los demás lo vean. Desde el caso se **restablece la contraseña** (también quita el bloqueo y cierra sus sesiones; la temporal se muestra una vez para dictarla por llamada).
 - **Solo cuentas que administra, activas y ajenas.** El Back de Accesos y el Líder atienden supervisores y asesores; el Administrador, todos. Nadie se atiende a sí mismo. Una cuenta desactivada no se restablece: su jefe pide la reactivación. El Back de Accesos solo reinicia la verificación desde un caso abierto: fuera de la bandeja sigue siendo del Administrador y el Líder.
 - **Cerrar** pide el resultado (resuelto o descartado) y una nota de qué se hizo, que se llena sola con lo que se hizo en el caso. La nota le llega a la persona en el aviso de cierre, así que la bandeja rechaza una nota que contenga una contraseña temporal. Restablecer, reiniciar y cerrar los puede hacer cualquiera de los tres aunque otra persona tenga el caso, para que no quede atascado. Un caso cerrado no se reabre: si la persona vuelve a escribir, llega como caso nuevo.
 
-**Lo que el formulario no hace, a propósito.** No restablece contraseñas, no desbloquea cuentas y no reinicia la verificación en dos pasos: solo guarda el caso. Sus datos los escribe cualquiera que abra la pantalla de ingreso, sin verificar. **Quien atienda un caso debe confirmar la identidad de la persona** (por ejemplo, con su supervisor) antes de cambiarle algo, y no entregar una contraseña temporal al celular del formulario sin esa confirmación. La bandeja lo recuerda encima de los botones.
+**Lo que el formulario no hace, a propósito.** No restablece contraseñas ni desbloquea cuentas: solo guarda el caso. Sus datos los escribe cualquiera que abra la pantalla de ingreso, sin verificar. **Quien atienda un caso debe confirmar la identidad de la persona** (por ejemplo, con su supervisor) antes de cambiarle algo, y no entregar una contraseña temporal al celular del formulario sin esa confirmación. La bandeja lo recuerda encima de los botones.
 
 **Protecciones.**
 
@@ -300,7 +276,7 @@ En la pantalla de ingreso, el enlace **¿Olvidaste tu contraseña o estás bloqu
 
 1. Pide **solo la cédula**. La respuesta es siempre la misma, exista o no la cédula y tenga o no correo: "Si la cédula tiene un correo registrado, te llegará un enlace…". El trabajo que depende de la cuenta se hace después de responder, así que tampoco tarda distinto. Nadie puede usarla para adivinar usuarios.
 2. Al correo registrado del usuario (el que puso el equipo de accesos en **Usuarios**) llega un **enlace de un solo uso que vence en 15 minutos**. En la base solo se guarda la huella (hash) del token; el token completo solo existe en ese correo. Pedir otro enlace anula el anterior, y usarlo lo gasta.
-3. Con el enlace (`/restablecer`), la persona escribe su contraseña nueva, **con las mismas reglas de siempre**. Si tiene activa la verificación en dos pasos, debe dar además el código de su app (los códigos de respaldo no sirven aquí). El token viaja en el fragmento de la dirección, que el navegador no envía al servidor ni a otros sitios, y la pantalla lo quita de la barra en cuanto lo lee.
+3. Con el enlace (`/restablecer`), la persona escribe su contraseña nueva, **con las mismas reglas de siempre**. El token viaja en el fragmento de la dirección, que el navegador no envía al servidor ni a otros sitios, y la pantalla lo quita de la barra en cuanto lo lee.
 4. Al cambiarla **se cierran todas sus sesiones abiertas** y se quita el bloqueo si lo tenía. La pantalla lo confirma y el cambio queda en la auditoría; no se envía un correo de confirmación, así que **cada recuperación gasta un solo correo**: el del enlace.
 
 **Si la cédula no tiene correo registrado** (o la cuenta está desactivada) no se envía nada. El mensaje, que es el mismo para todos, invita a escribir a la [Mesa de ayuda](#mesa-de-ayuda), cuyo botón queda en la misma pantalla.
@@ -308,13 +284,32 @@ En la pantalla de ingreso, el enlace **¿Olvidaste tu contraseña o estás bloqu
 **Límites.**
 
 - `PASSWORD_RESET_PER_HOUR` (3) solicitudes por cédula por hora y `PASSWORD_RESET_IP_PER_HOUR` (20) por dirección IP por hora. Pasado el límite la respuesta no cambia: simplemente no sale otro correo. Se cuentan en la base, así que valen igual con varias copias del servicio. Una sede completa sale a internet por una sola dirección: sube el de la IP si su gente llega al tope.
-- `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20) intentos de usar un enlace por dirección IP por minuto. Además, un enlace se anula a los pocos intentos fallidos del código de dos pasos.
+- `PASSWORD_RESET_ATTEMPTS_PER_MINUTE` (20) intentos de usar un enlace por dirección IP por minuto.
+- `PASSWORD_RESET_REQUESTS_PER_MINUTE` (10) solicitudes de enlace por dirección IP por minuto, por copia. Se cuenta en memoria y responde `429` antes de consultar la base, para que nadie ocupe las conexiones del ingreso ni llene la auditoría repitiendo la llamada.
 - `PASSWORD_RESET_MINUTES` (15) es la vigencia del enlace.
 - La misma verificación anti-bot del ingreso (Turnstile), si está activa, y solo se acepta el envío desde la propia interfaz.
 
 **Auditoría.** Cada paso queda en `password_reset_audit`, con fecha, dirección IP y resultado: solicitud, límite alcanzado, enlace enviado o envío fallido, cédula sin usuario, sin correo o inactiva, enlace inválido, verificación fallida, contraseña cambiada y cuenta desbloqueada. La cédula de una solicitud se guarda como huella, no en claro.
 
 **Correos.** Usan la misma plataforma (Resend) y la misma plantilla de la mesa de ayuda, con `RESEND_API_KEY`, `MAIL_FROM` y `APP_PUBLIC_URL`. Sin `RESEND_API_KEY` o sin `APP_PUBLIC_URL` no se envía ningún enlace (queda en la auditoría como envío fallido) y la pantalla responde igual: en ese caso la recuperación la sigue atendiendo la mesa de ayuda.
+
+## Datos personales, cookies y avisos legales
+
+La plataforma guarda datos personales de clientes (nombre, documento, teléfonos) y del personal (cédula, nombre, correo, actividad). En Colombia eso lo rigen la Ley 1581 de 2012 y el Decreto 1377 de 2013 (compilado en el Decreto 1074 de 2015); no hay una ley específica de cookies, así que estas se tratan dentro de la misma política.
+
+**Qué trae la plataforma.** Tres páginas públicas, enlazadas desde la pantalla de ingreso y desde el menú del usuario:
+
+| Página | Contenido |
+| --- | --- |
+| `/legal/privacidad` | Quién responde por los datos, qué se guarda y para qué, derechos del titular, cómo ejercerlos y en qué plazos (consultas: 10 días hábiles; reclamos: 15), dónde están los datos, cómo se protegen y vigencia. |
+| `/legal/cookies` | Lo único que se guarda en el navegador: la cookie de sesión `tt_refresh` (técnica, `HttpOnly`, `Secure`, `SameSite=Strict`) y la ruta de inicio en `localStorage` (`tt:inicio`, sin datos personales). Explica la verificación anti-bot de Cloudflare cuando está activa. |
+| `/legal/terminos` | Condiciones de uso para el personal: cuenta personal, confidencialidad de los datos de clientes, registro de la actividad y consecuencias del mal uso. |
+
+En el ingreso hay además un aviso fijo: la plataforma solo usa una cookie técnica para la sesión. **No hay un panel para aceptar o rechazar cookies porque no hay cookies opcionales**: ni analítica, ni publicidad, ni redes sociales, ni peticiones a terceros (salvo Cloudflare Turnstile si se activa). Si algún día se agrega analítica, antes hay que pedir consentimiento.
+
+**Qué tiene que poner la empresa.** La política debe identificar al responsable (artículo 13 del Decreto 1377). Esos datos no están en el repositorio: se configuran con `VITE_LEGAL_RAZON_SOCIAL`, `VITE_LEGAL_NIT`, `VITE_LEGAL_DOMICILIO`, `VITE_LEGAL_DIRECCION`, `VITE_LEGAL_CORREO`, `VITE_LEGAL_TELEFONO`, `VITE_LEGAL_AREA`, `VITE_LEGAL_VIGENCIA` y, si la empresa ya tiene una política publicada, `VITE_LEGAL_POLITICA_URL`. En DigitalOcean van en el sitio estático `frontend-ui` como variables de compilación (están comentadas en `.do/app.yaml`); con Docker, en `.env` como `LEGAL_*`. También se pueden inyectar sin recompilar con `window.__APP_CONFIG__ = { legal: { razonSocial: '…', … } }`. **Mientras falten la razón social, el domicilio, la dirección, el correo y el teléfono, la página muestra un aviso de "datos del responsable pendientes de publicar".**
+
+Los textos están en `frontend-ui/src/pages/Legal.tsx`. Describen lo que hace el código (qué datos, qué cookie, qué proveedores): si eso cambia, hay que cambiarlos. Son una base de trabajo, **no reemplazan la revisión de un abogado**. Lo que el código no puede resolver está en [Pendientes y límites conocidos](#pendientes-y-límites-conocidos).
 
 ## Reglas de negocio
 
@@ -372,7 +367,7 @@ Abre <http://localhost:8080>. La base de datos se crea sola con el esquema, los 
 
 Son cédulas inventadas, solo para desarrollo.
 
-El Administrador, el Líder y el Back de Accesos tienen la [verificación en dos pasos](#verificación-en-dos-pasos) obligatoria: en su primer ingreso piden escanear un QR con Google Authenticator o Microsoft Authenticator. Los demás usuarios de prueba entran solo con la contraseña.
+Todos los usuarios de prueba entran solo con su cédula y su contraseña.
 
 Para empezar de cero: `docker compose down -v`.
 
@@ -425,7 +420,7 @@ Las pruebas de integración lanzan 20 asesores a la vez contra la cola y comprue
 
 En producción los servicios llegan a la base por un pool de conexiones en modo transacción (PgBouncer), que no admite funciones de sesión. Por eso GitHub Actions repite las pruebas de integración de los cuatro servicios a través de un PgBouncer real.
 
-**Pruebas por fuera.** `tests/api` (61 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que solo el Administrador, el Líder y el Back de Accesos administran usuarios, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (26 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que el ingreso con cédula y la verificación en dos pasos no tienen pasos nuevos. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
+**Pruebas por fuera.** `tests/api` (77 pruebas) llama a la API con cada rol y comprueba, entre otras cosas, que Asesor Tienda y Supervisor Tienda nunca gestionan ni cambian estados, que solo el Administrador, el Líder y el Back de Accesos administran usuarios, que los catálogos solo los administra el Líder, que nadie ve datos de otra entidad u otra regional, que un token deja de servir al cerrar la sesión, y que la inyección SQL y el texto malicioso no pasan. `tests/navegador` (43 pruebas) abre cada pantalla en un navegador real, en escritorio y en celular, y comprueba que todos los roles ingresan en un solo paso, con cédula y contraseña. GitHub Actions las corre contra la plataforma levantada con Docker Compose. `tests/medicion` mide el tiempo de cada endpoint y de cada pantalla y la memoria de la pestaña en un turno completo. Ver [tests/README.md](tests/README.md).
 
 **Prueba de carga.** `services/loadtest` simula asesores de tienda, asesores de call y supervisores conectados a la vez, y mide tiempos y fallos. Se corre desde un computador o, sin instalar nada, desde la pestaña Actions de GitHub. Nunca con la plataforma en operación. Ver [services/loadtest/README.md](services/loadtest/README.md).
 
@@ -447,7 +442,7 @@ Toda la plataforma corre en DigitalOcean. **La guía paso a paso, pensada para s
    | Variable | Dónde | Valor |
    | --- | --- | --- |
    | `JWT_SECRET` | Nivel de app | Genera una con `openssl rand -base64 48` |
-   | `DATA_ENCRYPTION_KEY` | Nivel de app | Llave de cifrado de cédula, teléfonos y verificación en dos pasos. Genera una con `openssl rand -base64 32` y **guarda una copia en un lugar seguro** |
+   | `DATA_ENCRYPTION_KEY` | Nivel de app | Llave de cifrado de la cédula y los teléfonos de los clientes y del correo de los usuarios. Genera una con `openssl rand -base64 32` y **guarda una copia en un lugar seguro** |
    | `BOOTSTRAP_ADMIN_USERNAME` | `gateway-auth-service` | Cédula del primer Administrador, solo números |
    | `BOOTSTRAP_ADMIN_PASSWORD` | `gateway-auth-service` | Contraseña temporal del primer Administrador (8 o más caracteres, con letras y números) |
 
@@ -457,7 +452,7 @@ El despliegue falla a propósito mientras esas variables tengan el texto `REEMPL
 
 **Guardar el App Spec reemplaza toda la configuración.** En una app que ya existe, copia primero el bloque `domains:` y las variables cifradas (`EV[...]`) de la configuración anterior; lo que no esté en el archivo nuevo se pierde.
 
-**Llave de cifrado.** Si `DATA_ENCRYPTION_KEY` se pierde, la cédula y los teléfonos ya guardados no se pueden recuperar, tampoco los de un respaldo, y todos los usuarios con verificación en dos pasos tendrían que enrolar el celular de nuevo. No la cambies después de salir en vivo: la plataforma no tiene rotación de llave.
+**Llave de cifrado.** Si `DATA_ENCRYPTION_KEY` se pierde, la cédula y los teléfonos ya guardados no se pueden recuperar, tampoco los de un respaldo. No la cambies después de salir en vivo: la plataforma no tiene rotación de llave.
 
 **Verificación anti-bot (opcional).** En el panel de Cloudflare, sección **Turnstile**, crea un widget para el dominio de la app. Agrega en `gateway-auth-service` las variables `TURNSTILE_SITE_KEY` (pública) y `TURNSTILE_SECRET_KEY` (cifrada). Con las dos definidas, el ingreso exige la verificación; sin ellas, no la pide. Deben ir las dos o ninguna.
 
@@ -469,13 +464,29 @@ El despliegue falla a propósito mientras esas variables tengan el texto `REEMPL
 
 ### Primer ingreso
 
-1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. Ten a mano el celular con Google Authenticator o Microsoft Authenticator: la plataforma te pide escanear el QR, confirmar un código y guardar tus 10 códigos de respaldo, y después te obliga a cambiar la contraseña. Esa variable debe ser una cédula (solo números): con otro valor el servicio no arranca mientras no exista un Administrador.
+1. Entra con la cédula que pusiste en `BOOTSTRAP_ADMIN_USERNAME` y la contraseña temporal. La plataforma te obliga a cambiar la contraseña en ese primer ingreso. Esa variable debe ser una cédula (solo números): con otro valor el servicio no arranca mientras no exista un Administrador.
 2. Crea al Líder y al usuario Back de Accesos. Ellos crean a los supervisores y a los asesores con las solicitudes que lleguen por el formato de accesos. Ambos también enrolan su celular en su primer ingreso.
 3. Cuando el Administrador ya exista puedes borrar `BOOTSTRAP_ADMIN_PASSWORD` en DigitalOcean; solo se usa si no hay ningún Administrador.
 
 ### Actualizar la versión
 
 Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base al arrancar (tablas de permisos, entidad por usuario y columnas de cifrado); no hay que ejecutar SQL a mano. `.do/app.yaml` solo se usa cuando se pega en el panel: si una versión trae variables nuevas, agrégalas en **Settings** antes de fusionarla.
+
+**Si la base viene de una versión con verificación en dos pasos** (el código del celular para el Administrador, el Líder y el Back de Accesos):
+
+1. No hay SQL manual. La verificación en dos pasos se retiró: desde esta versión todos los roles ingresan solo con su cédula y su contraseña. Desaparecen la pantalla del código, el QR, los códigos de respaldo, la pestaña **Usuarios > Verificación en dos pasos** y el botón de reiniciarla en la mesa de ayuda.
+2. **No se borra ningún dato.** Las columnas `mfa_*` de `users` y las tablas `mfa_role_settings`, `mfa_exclusions`, `mfa_backup_codes` y `mfa_audit` quedan en la base con todo su contenido, como archivo: la aplicación ya no las lee ni las escribe. Al arrancar, `gateway-auth-service` solo les deja una nota (`COMMENT`) que dice que están retiradas. Los usuarios, sus contraseñas y sus sesiones no cambian. Una base nueva ya no crea esas tablas ni columnas.
+3. Borra de **Settings** las variables `MFA_ISSUER` y `MFA_CHALLENGE_MINUTES` de `gateway-auth-service`: ya no se leen (dejarlas no hace daño).
+4. Avisa al Administrador, a los Líderes y al Back de Accesos: ya no necesitan la app del celular para entrar. Durante los minutos del despliegue, si la pantalla les dice que la plataforma se está actualizando, basta esperar un minuto e intentar de nuevo.
+5. Los casos de la mesa de ayuda que ya existían con el motivo "Problema con el código de dos pasos" se siguen viendo y cerrando; el formulario ya no ofrece ese motivo.
+6. Para volver a la versión anterior basta desplegarla: como nada se borró, cada quien sigue con el celular que tenía enrolado.
+7. Cuando ya no se vaya a volver atrás (por ejemplo, un mes después), conviene borrar ese archivo con `database/eliminar_datos_dos_pasos.sql`, a mano y conectado directo a la base. **Ese archivo sí borra datos** (los secretos, los códigos de respaldo, la configuración y el historial de la verificación) y no tiene vuelta atrás; no toca usuarios ni contraseñas.
+
+La misma versión que retira los dos pasos trae además:
+
+- **Índices nuevos** para la cola, el resumen por agente y los informes. Se crean solos al arrancar y reemplazan a los dos índices de fecha que había. Mientras se crean no se puede registrar ni gestionar: con el volumen de hoy es instantáneo; medido con 1 millón de solicitudes y 5 millones de registros de historial tardó 3 segundos en total. Para volver a la versión anterior no hay que quitarlos.
+- **`PASSWORD_RESET_REQUESTS_PER_MINUTE`** (10), opcional, solo de `gateway-auth-service`: tope por dirección IP al pedir el enlace de contraseña.
+- **Páginas legales.** Configura las variables `VITE_LEGAL_*` del sitio `frontend-ui`; ver [Datos personales, cookies y avisos legales](#datos-personales-cookies-y-avisos-legales).
 
 **Si la base viene de una versión anterior a la primera toma en la solicitud** (la que aceleró Informes):
 
@@ -502,19 +513,17 @@ Cada cambio fusionado en `main` se despliega solo. Los servicios ajustan la base
 
 **Si la base viene de una versión anterior al control de accesos centralizado** (los supervisores creaban a sus asesores):
 
-1. No hay SQL manual ni variables nuevas. Al arrancar, `gateway-auth-service` agrega el rol `BACK` a los roles que admite la base y le deja la verificación en dos pasos obligatoria. No cambia usuarios, contraseñas ni la matriz de permisos.
+1. No hay SQL manual ni variables nuevas. Al arrancar, `gateway-auth-service` agrega el rol `BACK` a los roles que admite la base. No cambia usuarios, contraseñas ni la matriz de permisos.
 2. Avisa antes a los supervisores: al desplegar dejan de ver el módulo Usuarios y ya no crean asesores ni restablecen contraseñas. Desde ese momento todo se pide con el formato de solicitud de accesos.
 3. Después de desplegar, el Administrador crea al usuario (o los usuarios) **Back de Accesos** en **Usuarios**. Mientras no exista, las solicitudes las atienden el Administrador y el Líder.
 4. Para volver a la versión anterior: desactiva primero a los usuarios Back de Accesos (la versión anterior no conoce el rol y los dejaría sin módulos) y despliega la versión anterior. No hay SQL que revertir: las casillas de Usuarios de los supervisores siguen guardadas en `role_permissions` como estaban y la versión anterior las vuelve a usar.
 
-**Si la base viene de una versión anterior a la verificación en dos pasos** (rol Coordinador):
+**Si la base viene de una versión anterior al rol Líder** (rol Coordinador):
 
-1. No hay SQL manual. Al arrancar, los servicios cambian en una sola transacción el rol `COORDINADOR` por `LIDER` en los usuarios, en sus permisos (incluidos los que el Administrador haya cambiado) y en el historial de permisos, y crean las tablas de la verificación en dos pasos. Los usuarios, sus contraseñas y sus permisos quedan iguales.
+1. No hay SQL manual. Al arrancar, los servicios cambian en una sola transacción el rol `COORDINADOR` por `LIDER` en los usuarios, en sus permisos (incluidos los que el Administrador haya cambiado) y en el historial de permisos. Los usuarios, sus contraseñas y sus permisos quedan iguales.
 2. `gateway-auth-service` ahora usa `DATA_ENCRYPTION_KEY`. En DigitalOcean ya está a nivel de app, así que no hay que agregarla; en otro entorno, dásela al gateway con el mismo valor que la cola y la búsqueda.
-3. Variables nuevas opcionales en `gateway-auth-service`: `MFA_ISSUER` (por defecto "Tipificador Tigo") y `MFA_CHALLENGE_MINUTES` (por defecto 5).
-4. Avisa antes al Administrador y a los Líderes: en su siguiente ingreso la plataforma les pide enrolar el celular. Comparte con ellos la [guía de una página](docs/GUIA_VERIFICACION_DOS_PASOS.md).
-5. Mientras App Platform cambia las copias viejas por las nuevas (un par de minutos), un Líder que esté dentro puede tener que volver a entrar. Hazlo en un horario tranquilo. Al terminar, las sesiones que sigan abiertas funcionan: un token con el rol anterior se acepta como Líder.
-6. Para volver a la versión anterior: despliega la versión anterior y, apenas termine, ejecuta `database/revertir_rol_lider.sql`, que devuelve el rol a `COORDINADOR`. No borra nada: las tablas de la verificación quedan y la versión anterior las ignora.
+3. Mientras App Platform cambia las copias viejas por las nuevas (un par de minutos), un Líder que esté dentro puede tener que volver a entrar. Hazlo en un horario tranquilo. Al terminar, las sesiones que sigan abiertas funcionan: un token con el rol anterior se acepta como Líder.
+4. Para volver a la versión anterior: despliega la versión anterior y, apenas termine, ejecuta `database/revertir_rol_lider.sql`, que devuelve el rol a `COORDINADOR`. No borra nada.
 
 ## Operación diaria
 
@@ -532,11 +541,9 @@ UPDATE catalog_items SET is_active = FALSE
 
 Los resultados y motivos incluidos son **simulados**. Reemplázalos cuando el cliente entregue la lista final. Los cambios hechos por SQL tardan hasta 30 segundos en verse por la caché de catálogos.
 
-**Celular perdido o cambiado.** El Líder o el Administrador entra a **Usuarios > Verificación en dos pasos**, busca al usuario y pulsa **Reiniciar verificación**. En su siguiente ingreso el usuario escanea un QR nuevo. Si solo olvidó el celular ese día, puede entrar con uno de sus códigos de respaldo.
-
 **Exigir la verificación a otro rol.** En la misma pantalla, enciende el interruptor del rol. Para dejar por fuera a una persona puntual, búscala y pulsa **Excluir**.
 
-**Cambiar el rol de un usuario.** El Administrador entra a **Usuarios**, pulsa **Editar** en el usuario y elige el rol nuevo. Si pasa a un rol de tienda, la pantalla pide la regional y la tienda; si pasa a uno de Call Center, la entidad y la operación. Al guardar se cierran las sesiones de la persona: vuelve a ingresar con la misma contraseña y ve los módulos del rol nuevo (y enrola la verificación en dos pasos si ese rol la exige). Las gestiones que tuviera abiertas vuelven a la cola: la que estaba en curso recupera su lugar y las que tenía por retomar las asume otro asesor desde **Búsqueda**. El Líder y el Back de Accesos no ven el selector de rol.
+**Cambiar el rol de un usuario.** El Administrador entra a **Usuarios**, pulsa **Editar** en el usuario y elige el rol nuevo. Si pasa a un rol de tienda, la pantalla pide la regional y la tienda; si pasa a uno de Call Center, la entidad y la operación. Al guardar se cierran las sesiones de la persona: vuelve a ingresar con la misma contraseña y ve los módulos del rol nuevo. Las gestiones que tuviera abiertas vuelven a la cola: la que estaba en curso recupera su lugar y las que tenía por retomar las asume otro asesor desde **Búsqueda**. El Líder y el Back de Accesos no ven el selector de rol.
 
 **Cambiar permisos de un rol.** El Administrador entra a **Usuarios > Roles y permisos**, marca o desmarca las casillas y guarda. La pantalla muestra los cambios antes de confirmarlos y el historial queda al final de la misma página.
 
@@ -569,20 +576,21 @@ La meta es atender 200 usuarios conectados y 10 solicitudes por segundo, con cer
 
 **Con 100 veces el volumen.** En diciembre de 2026 se midió con 200 000 solicitudes y un millón de registros de historial: ningún endpoint ni pantalla pasó de 300 ms, la prueba de 200 usuarios terminó sin fallos, hubo 7 951 tomas sin una sola colisión y la memoria de los servicios y de la pestaña se mantuvo estable. Las tablas de antes y después están en [docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md](docs/AUDITORIA_RENDIMIENTO_SEGURIDAD.md). El 17 de diciembre se repitió la medición después del tablero visual de Informes, las entidades de Call Center y la mesa de ayuda: calcular Informes a 30 días había subido a entre 1,6 y 2,3 segundos y volvió a quedar entre 0,35 y 0,5 (quien consulta lo recibe de memoria en milisegundos), y la prueba de 200 usuarios volvió a pasar sin fallos.
 
+**Con toda la operación conectada.** El 21 de diciembre se midió con 1.480 usuarios a la vez y 1 millón de solicitudes: unas 4.200 gestiones por hora al ritmo normal y 9.100 en el pico, sin fallos, con la base por debajo del 25 % de uso. Lo primero que se llena es el ingreso, si todos entran en menos de 5 minutos. Las tablas están en [docs/INFORME_SEGURIDAD_RENDIMIENTO.md](docs/INFORME_SEGURIDAD_RENDIMIENTO.md).
+
 Para crecer: más copias del servicio que lo necesite (`instance_count` en el App Spec, 12 USD por copia), empezando por `leads-queue-service` y `gateway-auth-service`, por el que pasan todas las peticiones. El escalado automático queda preparado y comentado en `.do/app.yaml`; exige copias de procesador dedicado. La base Standard llega hasta 4 GB; el paso siguiente, igual que el nodo en espera, exige la edición Advanced. Ver [docs/DIGITALOCEAN.md](docs/DIGITALOCEAN.md#cómo-crecer-cuando-haga-falta).
 
 ## Seguridad
 
 - Contraseñas con bcrypt (costo 12). Las contraseñas temporales se muestran una sola vez y nunca se guardan en claro.
-- **Verificación en dos pasos** con app autenticadora (TOTP), obligatoria para quienes administran usuarios (Administrador, Líder y Back de Accesos) y configurable para los demás roles. Ver [Verificación en dos pasos](#verificación-en-dos-pasos).
 - Token de acceso de 10 minutos que vive solo en la memoria del navegador. La sesión se renueva con una cookie `HttpOnly`, `Secure` y `SameSite=Strict` que JavaScript no puede leer.
 - Cierre de sesión a los 30 minutos de inactividad y tope de 8 horas por sesión. Desactivar un usuario o restablecer su contraseña cierra sus sesiones.
-- **Un token no sobrevive a su sesión:** al cerrar sesión, desactivar a un usuario, cambiarle el rol o restablecer su contraseña o su verificación en dos pasos, el token que tenía deja de servir de inmediato en el ingreso y en máximo 10 segundos en los demás servicios (`SESSION_CHECK_SECONDS`), aunque le quedaran minutos de vigencia.
+- **Un token no sobrevive a su sesión:** al cerrar sesión, desactivar a un usuario, cambiarle el rol o restablecer su contraseña, el token que tenía deja de servir de inmediato en el ingreso y en máximo 10 segundos en los demás servicios (`SESSION_CHECK_SECONDS`), aunque le quedaran minutos de vigencia.
 - **El ingreso no revela quién tiene cuenta:** una cédula que no existe responde igual que una que sí, incluido el bloqueo tras los intentos fallidos. Los registros de los servicios identifican a las personas por su id interno, no por la cédula.
 - **Cabeceras de seguridad** en toda respuesta de la API (`nosniff`, `X-Frame-Options: DENY`, política de contenido que no permite cargar nada ni mostrarse en un marco, `Cross-Origin-Resource-Policy`). La interfaz no pide nada a terceros y se niega a mostrarse dentro de un marco de otra página.
 - **Ingreso protegido contra bots:** bloqueo de la cuenta 15 minutos tras 5 intentos fallidos; límite de intentos por minuto por dirección IP (20 por defecto, 120 por copia en producción); bloqueo de 15 minutos de la dirección IP que acumule 100 fallos en 15 minutos aunque pruebe con cédulas distintas; y verificación anti-bot con Cloudflare Turnstile cuando se configuran sus llaves.
 - **Límite de envíos:** cada usuario puede registrar hasta 10 solicitudes por minuto en el formulario y hacer hasta 30 búsquedas por minuto. Al pasarse recibe `429` y un aviso para esperar.
-- **Recuperación de contraseña sin abrir huecos en el ingreso:** pedir el enlace responde siempre lo mismo, exista o no la cédula; el enlace es de un solo uso, vence en 15 minutos y en la base solo queda su huella; exige el código de dos pasos a quien lo tiene activo; cierra todas las sesiones al cambiar la contraseña; con límites por cédula y por dirección IP, y auditoría de cada paso. Ver [Recuperar la contraseña](#recuperar-la-contraseña).
+- **Recuperación de contraseña sin abrir huecos en el ingreso:** pedir el enlace responde siempre lo mismo, exista o no la cédula; el enlace es de un solo uso, vence en 15 minutos y en la base solo queda su huella; cierra todas las sesiones al cambiar la contraseña; con límites por cédula y por dirección IP, y auditoría de cada paso. Ver [Recuperar la contraseña](#recuperar-la-contraseña).
 - **Alcance por entidad de Call Center en el servidor:** un aliado (ABAI, Emtelco) no ve ni toca gestiones, agentes, informes ni usuarios de otro, aunque cambie la dirección o llame a la API directamente. Ver [Entidades de Call Center](#entidades-de-call-center).
 - **Mesa de ayuda sin abrir huecos en el ingreso:** el formulario público solo guarda un caso. No dice si una cédula tiene cuenta, no cambia ninguna cuenta y tiene límite de envíos por dirección IP, tope diario y un solo caso abierto por persona y motivo. Ver [Mesa de ayuda](#mesa-de-ayuda).
 - **Permisos validados en el servidor:** cada servicio consulta la matriz de Roles y permisos en cada petición. Quitarle un módulo a un rol lo bloquea también para quien llame a la API directamente.
@@ -595,7 +603,14 @@ Para crecer: más copias del servicio que lo necesite (`instance_count` en el Ap
 
 ## Pendientes y límites conocidos
 
-- **Tratamiento de datos:** la plataforma no registra la autorización de tratamiento de datos del cliente (Ley 1581 de 2012). Se retiró a pedido de la operación; si más adelante se necesita, hay que volver a incluirla.
+- **Tratamiento de datos (legal).** La plataforma publica la política, el aviso de cookies y las condiciones de uso (ver [Datos personales, cookies y avisos legales](#datos-personales-cookies-y-avisos-legales)), pero estos puntos dependen de la empresa y siguen abiertos:
+  - **Autorización del cliente.** La plataforma no registra la autorización de tratamiento de datos del cliente (Ley 1581 de 2012, artículo 9); se retiró a pedido de la operación. Hay que confirmar con el área jurídica que el responsable la obtiene por otro canal (contrato del servicio, formato en tienda) y puede probarla. Si no, hay que volver a incluirla en el formulario.
+  - **Responsable o encargado.** Definir por escrito si la empresa que opera la plataforma trata los datos de los clientes como responsable o como encargada del operador (Tigo, Coltel), con el contrato de transmisión correspondiente (Decreto 1377 de 2013, artículo 25).
+  - **Proveedores en el exterior.** La base y los servicios están en DigitalOcean (Estados Unidos), los correos salen por Resend y el ingreso puede usar Cloudflare Turnstile. Hay que tener firmados sus acuerdos de tratamiento de datos y dejar la transmisión internacional cubierta por contrato.
+  - **Datos del responsable.** Configurar las variables `VITE_LEGAL_*`; sin ellas la política no identifica a nadie.
+  - **Registro Nacional de Bases de Datos.** Revisar si la empresa está obligada a registrar sus bases ante la SIC (sociedades con activos superiores a 100.000 UVT) y, de serlo, incluir esta.
+  - **Autorización del personal.** El uso de la cédula, el correo y el registro de actividad de los empleados debe estar cubierto por la autorización que firman con su empleador.
+  - **Datos archivados de la verificación en dos pasos.** Los secretos y códigos de respaldo que quedaron en la base ya no se usan: conviene borrarlos con `database/eliminar_datos_dos_pasos.sql` cuando la versión nueva esté estable.
 - **Catálogos de resultados y motivos:** son simulados.
 - **Verificación anti-bot:** la integración con Cloudflare Turnstile está probada con un servidor simulado, no contra Cloudflare real. Hay que crear las llaves y probar el ingreso una vez en el dominio definitivo.
 - **Llave de cifrado:** no hay rotación de llave. El nombre del cliente y las observaciones no se cifran.
